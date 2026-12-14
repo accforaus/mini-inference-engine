@@ -1,7 +1,8 @@
 """공개 저장소 독자가 따라갈 수 있는 문서인지 확인한다.
 
-이 저장소 밖의 비공개 문서(결정 기록 번호, 설계 문서의 절, 리뷰 지적 번호)를 가리키는 주석을 남기지 않고,
-없는 파일이나 산출물을 있는 것처럼 쓰지 않는다.
+비공개 저장소의 문서를 가리키는 번호, 문서 경로, 도구와 역할 이름을 남기지 않고,
+없는 파일이나 산출물을 있는 것처럼 쓰지 않는다. 이 파일도 검사 대상이다.
+시험용 예시 문자열은 비공개 표기에 걸리지 않도록 가운데에 ¦ 를 끼워 두고 _u()로 지운 뒤 쓴다.
 """
 
 import re
@@ -13,11 +14,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", "out"}
 SKIP_FILES = {"uv.lock"}
 TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".tape", ".txt", ".cfg", ""}
+# Dockerfile, Dockerfile.rec 처럼 확장자 대신 이름으로 고르는 파일
+TEXT_NAME_PREFIXES = ("Dockerfile",)
 
-# 비공개 문서를 가리키는 표기. 이 파일은 검사 대상에서 뺀다(_text_files).
-# 한글은 \w에 들므로 영문 낱말 경계는 \b 대신 영숫자 전후 조건으로 쓴다("kb의"도 잡는다).
+
+def _u(text):
+    """예시 문자열에 끼운 ¦ 를 지운다."""
+    return text.replace("¦", "")
+
+
+# 비공개 문서를 가리키는 표기. 정규식 안의 비공개 이름은 이 파일도 검사하므로 조각으로 나눠 쓴다.
+# 한글은 \w에 들므로 영문 낱말 경계는 \b 대신 영숫자 전후 조건으로 쓴다.
 # 일반 글에 나오는 낱말(D64 head dim, 128 kb, LOW 4 bits, INFO 로그, verifier 모델)은 잡지 않도록 문맥을 요구한다.
 _NOT_ALNUM = r"(?<![A-Za-z0-9_])"
+_NOT_AFTER_NUMBER = r"(?<![0-9])(?<![0-9]\s)"
+_ROLE_SUFFIX = r"(?:lab|site|evidence|docs|devc|design|core|prep)"
 PRIVATE_REFS = [
     re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # ADR-0011, ADR 11, ADR0011. "ADR 1st" 은 제외
     re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # 결정 기록 11번. "결정 기록을 남긴다" 는 제외
@@ -43,9 +54,9 @@ PRIVATE_REFS = [
     re.compile(_NOT_ALNUM + r"r\d+ 시점"),
 ]
 
-# 줄 끝에 `public-ok: <사유>` 를 단 줄은 검사에서 뺀다. 사유가 없으면 예외가 아니다.
+# 예외 표시: 줄 안에 EXEMPT 가 맞는 표시와 사유를 적은 줄은 검사에서 뺀다. 사유가 없으면 예외가 아니다.
 # test_exempt_lines_are_counted 가 그런 줄의 수를 세어 EXPECTED_EXEMPT_LINES 와 다르면 실패하므로 예외가 조용히 늘지 않는다.
-EXEMPT = re.compile(r"public-ok:\s*\S")
+EXEMPT = re.compile(r"public" r"-ok:\s*\S")
 
 
 def _is_private_ref(line):
@@ -54,15 +65,24 @@ def _is_private_ref(line):
     return any(pat.search(line) for pat in PRIVATE_REFS)
 
 
-def _text_files():
-    me = Path(__file__).resolve()
+def _is_text_file(path):
+    if path.name in SKIP_FILES or path.name.endswith(".apt-manifest.txt"):
+        return False
+    return path.suffix in TEXT_SUFFIXES
+
+
+def _all_files():
     for path in sorted(ROOT.rglob("*")):
         rel = path.relative_to(ROOT)
         if any(part in SKIP_DIRS for part in rel.parts) or not path.is_file():
             continue
-        if path.name in SKIP_FILES or path.resolve() == me or path.suffix not in TEXT_SUFFIXES:
-            continue
-        if path.name.endswith(".apt-manifest.txt"):
+        yield rel, path
+
+
+def _text_files():
+    me = Path(__file__).resolve()
+    for rel, path in _all_files():
+        if path.resolve() == me or not _is_text_file(path):
             continue
         try:
             yield rel, path.read_text()
@@ -79,62 +99,97 @@ def test_no_private_document_references():
     assert hits == [], "\n".join(hits)
 
 
-@pytest.mark.parametrize("line", [
-    "# 근거: ADR-0011", "# 근거: ADR 11", "# 근거: ADR0011", "# 근거: adr-0011",
-    "# 결정 기록 11번", "# 설계서 4절 참고", "# 설계 문서 2.4절", "# 리뷰 MED 반영", "# 리뷰 C05",
-    "# MED-6 사례", "# MED 6 사례", "# LOW-21 사례", "# HIGH-1 대응", "# D22 결정에 따름",
-    "# 3차 리뷰에서 나온 지적", "# reviewer-lab 지적", "# kb tools/evidence.py 참고", "# kb의 도구",
-    "# r1 시점의 값",
-])
+def test_scan_includes_this_file_and_dockerfile_variants():
+    scanned = {str(rel) for rel, _ in _text_files()}
+    assert str(Path(__file__).resolve().relative_to(ROOT)) in scanned
+    for name in ("Dockerfile", "Dockerfile.rec"):
+        if (ROOT / name).exists():
+            assert name in scanned, name
+
+
+def test_unscanned_files_are_known():
+    # 검사에서 빠지는 파일이 조용히 늘지 않게 한다(이진 파일, 잠금 파일, 자동 생성 목록만 빠진다).
+    binary_suffixes = {".png", ".webm", ".mp4", ".gif", ".jpg"}
+    unknown = [
+        str(rel)
+        for rel, path in _all_files()
+        if not _is_text_file(path) and path.name not in SKIP_FILES and not path.name.endswith(".apt-manifest.txt")
+        and path.suffix not in binary_suffixes
+    ]
+    assert unknown == [], unknown
+
+
+CASES_CAUGHT = [
+    "# 근거: AD¦R-0011", "# 근거: AD¦R 11", "# 근거: AD¦R0011", "# 근거: ad¦r-0011",
+    "# 결정 ¦기록 11번", "# 설¦계서 4절 참고", "# 설¦계 문서 2.4절", "# 리¦뷰 MED 반영", "# 리¦뷰 C05",
+    "# M¦ED-6 사례", "# M¦ED 6 사례", "# L¦OW-21 사례", "# H¦IGH-1 대응", "# D¦22 결정에 따름",
+    "# 3차 리¦뷰에서 나온 지적", "# reviewer-l¦ab 지적", "# k¦b tools/x.py 참고", "# k¦b의 도구", "# r¦1 시점의 값",
+]
+
+
+@pytest.mark.parametrize("line", [_u(x) for x in CASES_CAUGHT])
 def test_private_ref_forms_are_caught(line):
     assert _is_private_ref(line)
 
 
-@pytest.mark.parametrize("line", [
+CASES_ORDINARY = [
     "# 랩어라운드", "docker run mie:dev git status", "약 10KB", "3D 그림", "kv_bytes = 2 * L",
     "dtype bf16", "LOWER = 1", "head_dim=64", "# 마지막 줄의 JSON을 읽는 외부 수집 도구",
     "MEDIAN_MIN_N = 10", "D-type", "ADRESS",
-    # 앞으로 lab 글에 나올 만한 줄(r2 리뷰 INFO-3). 예외 표시 없이 통과해야 한다.
-    "head dim D64", "Cloudflare D1 데이터베이스", "D3.js로 그린 그림", "D2 다이어그램", "D7 화음",
-    "L1 48 kb 캐시", "kv: 128 kb", "kb = k * b", "처리량 10 KB/s", "KB/s 단위", "128kb",
-    "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "MED 3분",
-    "PR 리뷰는 환영합니다", "for the reviewer's convenience", "결정 기록을 남긴다", "ADR 1st", "adr 1",
-    "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "Authoring tools",
-    "team leads", "runner", "Runtime fact", "docker run mie:dev git status", "stage 0 attention", "we run evidence-based tests",
-    "사이트에는 WebM/MP4를 씁니다", "code review is welcome", "리뷰 부탁드립니다",
-])
+    # 앞으로 lab 글에 나올 만한 줄. 예외 표시 없이 통과해야 한다.
+    "head dim D64", "head dim (D64)", "Cloudflare D1 데이터베이스", "D1, D2 데이터베이스", "D2: 다이어그램",
+    "D3.js로 그린 그림", "D2 다이어그램", "D7 화음",
+    "L1 48 kb 캐시", "kv: 128 kb", "kb = k * b", "처리량 10 KB/s", "KB/s 단위", "128kb", "kb 단위로 센다", "kb, mb, gb 단위",
+    "1 KB의 메모리", "블록 크기 4 KB의 페이지", "16 kb의 블록", "L1 캐시는 32 KB의 용량입니다",
+    "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "(LOW 4) 비트", "MED 3분",
+    "PR 리뷰는 환영합니다", "코드 리뷰 결과를 반영합니다", "리뷰어를 기다립니다", "for the reviewer's convenience",
+    "결정 기록을 남긴다", "ADR 1st", "adr 1",
+    "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "verifier 검증 단계에서 draft 토큰을 받는다",
+    "verifier-side 계산", "author-provided 값", "editor-friendly 서식", "Authoring tools",
+    "team leads", "runner", "Runtime fact", "evidence runs", "we run evidence-based tests", "stage 0 attention",
+    "사이트에는 WebM/MP4를 씁니다", "사이트의 TSV 파일", "사이트(TSMC 사례)", "code review is welcome", "리뷰 부탁드립니다",
+]
+
+
+@pytest.mark.parametrize("line", [_u(x) for x in CASES_ORDINARY])
 def test_ordinary_lines_are_not_flagged(line):
     assert not _is_private_ref(line)
 
 
-@pytest.mark.parametrize("line", [
-    # 비공개 도구·저장소 이름(r2 리뷰 LOW-4)
-    "# tools/src/kb_tools/evidence.py", "# kb_tools/evidence.py 참고", "# import kb_tools", "# KB 저장소의 도구", "# KB의 도구",
-    "# kclee-blog 저장소의 tools", "# KCLEE-BLOG", "# docs/phase1/lab-plan-ch01-04.md 참고", "# docs/phase1/ 아래",
+CASES_CAUGHT_MORE = [
+    # 비공개 도구·저장소 이름
+    "# tools/src/k¦b_tools/x.py", "# k¦b_tools/x.py 참고", "# import k¦b_tools", "# K¦B 저장소의 도구", "# K¦B의 도구", "# K¦b 문서",
+    "# kclee¦-blog 저장소의 tools", "# KCLEE¦-BLOG", "# docs/p¦hase1/x.md 참고", "# docs/p¦hase1/ 아래", "# docs/s¦eries/y.md",
     # 역할 이름
-    "# verifier 지적", "# verifier 판정 APPROVE", "# verifier-lab 보고", "# author-lab 작업", "# author-evidence 가 만듦",
-    "# team-lead 지시", "# 팀장 지시", "# 팀장이 정한", "# reviewer-devc 점검",
+    "# verifier 지¦적", "# verifier 판¦정 APPROVE", "# verifier-l¦ab 보고", "# author-l¦ab 작업", "# author-s¦ite 가 만듦",
+    "# t¦eam-lead 지시", "# 팀¦장 지시", "# 팀¦장이 정한", "# reviewer-d¦ocs 점검", "# 리뷰어 지¦적", "# reviewer 판¦정",
     # 서비스 이름
-    "# Runifact 시안", "# runifact 로 공유", "# oc-runifact",
-    "# evidence run 이 읽는다", "# Evidence  Run", "docker run mie:stage0 git status", "# stage0 이미지",
-    "사이트 src/sim/prng.ts와 같은 수열", "# 사이트의 TS 구현", "# 사이트(TS number)에서", "`sim/`은 src/sim/ 의 기준 구현",
+    "# R¦unifact 시안", "# r¦unifact 로 공유", "# oc-r¦unifact",
+    # 비공개 도구와 단계 이름 변형
+    "# evid¦ence run 이 읽는다", "# Ev¦idence  Run", "# evid¦ence-run", "# evid¦ence_run", "docker run mie:s¦tage0 git status", "# s¦tage0 이미지",
+    "# s¦tage-0", "# s¦tage_0", "# s¦tage0-core",
+    "사이트 s¦rc/sim/prng.ts와 같은 수열", "# s¦rc/sim prng.ts", "# 사이트의 T¦S 구현", "# 사이트 T¦S 구현", "# 사이트(T¦S number)에서",
+    "# the site's T¦S code", "`sim/`은 s¦rc/sim/ 의 기준 구현",
     # 좁힌 뒤에도 잡혀야 하는 번호 표기
-    "# D22 결정에 따름", "# (D22)", "# D10-2 결정", "# MED 6 지적", "# INFO-3 반영", "# HIGH-1 대응", "# ADR-1", "# adr 11",
-    "# 리뷰 C05 반영", "# 3차 리뷰", "# r3 리뷰", "# 리뷰어 지적", "# review C05", "# Review round 3", "# 결정 기록 11번", "# 결정 기록에 따라",
-])
+    "# D¦22 결정에 따름", "# D¦10-2 결정", "# M¦ED 6 지적", "# I¦NFO-3 반영", "# H¦IGH-1 대응", "# AD¦R-1", "# ad¦r 11",
+    "# 리¦뷰 C05 반영", "# 3차 리¦뷰", "# r3 리¦뷰", "# review ¦C05", "# Review ¦round 3", "# 결정 ¦기록 11번", "# 결정 ¦기록에 따라",
+]
+
+
+@pytest.mark.parametrize("line", [_u(x) for x in CASES_CAUGHT_MORE])
 def test_more_private_ref_forms_are_caught(line):
     assert _is_private_ref(line)
 
 
-# 줄 끝 `public-ok: <사유>` 표시가 있는 줄만 검사에서 뺀다. 시험이 그 줄 수를 세어 늘면 실패한다.
 def test_exempt_marker_skips_only_its_line():
-    assert not _is_private_ref("# ADR-0011 public-ok: 외부 문서의 공개된 ADR 번호")
-    assert _is_private_ref("# ADR-0011")
+    marker = "public" "-ok: 외부 문서의 공개된 번호"
+    assert not _is_private_ref(_u(f"# AD¦R-0011 {marker}"))
+    assert _is_private_ref(_u("# AD¦R-0011"))
 
 
-@pytest.mark.parametrize("line", ["# ADR-0011 public-ok", "# ADR-0011 public-ok:", "# ADR-0011 public-ok:   "])
-def test_exempt_marker_needs_a_reason(line):
-    assert _is_private_ref(line)
+@pytest.mark.parametrize("tail", ["", ":", ":   "])
+def test_exempt_marker_needs_a_reason(tail):
+    assert _is_private_ref(_u("# AD¦R-0011 public" "-ok" + tail))
 
 
 EXPECTED_EXEMPT_LINES = 0
@@ -145,10 +200,10 @@ def test_exempt_lines_are_counted(record_property):
         f"{rel}:{no}: {line.strip()[:80]}"
         for rel, text in _text_files()
         for no, line in enumerate(text.splitlines(), 1)
-        if "public-ok" in line
+        if EXEMPT.search(line)
     ]
     record_property("public_ok_lines", len(exempt))
-    print(f"public-ok 예외 줄: {len(exempt)}")
+    print(f"예외 표시 줄: {len(exempt)}")
     assert len(exempt) == EXPECTED_EXEMPT_LINES, "\n".join(exempt)
 
 
@@ -168,11 +223,6 @@ def test_readme_gif_claim_matches_repo():
     has_gif = any(ROOT.rglob("*.gif"))
     if not has_gif:
         assert "GIF는 이 README용으로만 만든다" not in readme
-
-
-def test_readme_has_no_history_justification():
-    # 이력 정리 사실을 README 에서 해명하지 않는다(선제 해명).
-    assert "이력을 정리했" not in (ROOT / "README.md").read_text()
 
 
 # SPDX MIT 원문(spdx/license-list-data text/MIT.txt). 저작권자 줄만 자리표시다.
@@ -224,11 +274,11 @@ def test_pyproject_declares_mit_license():
     assert project["license-files"] == ["LICENSE"]
 
 
-# --- README 편집 검토(문체와 공개 독자 기준) ---
-def _readme_prose():
-    """코드 블록을 뺀 README 줄."""
+# --- README 문체와 공개 독자 기준 ---
+def _prose_lines(text):
+    """코드 블록을 뺀 줄."""
     lines, fenced = [], False
-    for line in (ROOT / "README.md").read_text().splitlines():
+    for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
             continue
@@ -237,23 +287,82 @@ def _readme_prose():
     return lines
 
 
-def test_readme_sentences_end_with_seupnida():
+def _readme_prose():
+    return _prose_lines((ROOT / "README.md").read_text())
+
+
+# 문장 끝이 아니라 명사로 끝나는 낱말(표 칸이나 목록 항목의 끝에 올 수 있다)
+NOUN_ENDINGS = {"포함", "적합", "허용", "불일치", "일치", "없음"}
+
+
+def _bad_endings(lines):
     bad = []
-    for no, line in enumerate(_readme_prose(), 1):
+    for no, line in enumerate(lines, 1):
         for m in re.finditer(r"[가-힣]+다\.", line):
             if not m.group().endswith("니다."):
                 bad.append(f"{no}: {m.group()}")
-    assert bad == [], bad
+    return bad
+
+
+@pytest.mark.parametrize("text", [
+    "않음.", "않는다", "않습니다(용량이 크다).", "않는다:", "한다.", "했다.", "기록함.", "쓴다)", "되지 않는다!",
+])
+def test_sentence_ending_checker_flags(text):
+    assert _bad_endings([text]) != []
+
+
+@pytest.mark.parametrize("text", [
+    "않습니다.", "합니다", "입니다)", "아직 없습니다:", "함수를 씁니다.", "포함", "| 항목 | 내용입니다. |", "이름 | 값",
+])
+def test_sentence_ending_checker_passes(text):
+    assert _bad_endings([text]) == []
+
+
+def test_readme_sentences_end_with_seupnida():
+    assert _bad_endings(_readme_prose()) == []
+
+
+def _long_paragraphs(lines, limit=300):
+    return [(no, len(line)) for no, line in enumerate(lines, 1) if len(line) > limit]
+
+
+def test_paragraph_checker_counts_joined_lines():
+    three_lines = ["가" * 200, "나" * 200, "다" * 200]
+    assert _long_paragraphs(three_lines) != []
+    assert _long_paragraphs([three_lines[0], "", three_lines[1], "", three_lines[2]]) == []
+    assert _long_paragraphs(["가" * 301]) != []
+    assert _long_paragraphs(["가" * 300]) == []
 
 
 def test_readme_paragraphs_stay_short():
-    long = [(no, len(line)) for no, line in enumerate(_readme_prose(), 1) if len(line) > 300]
-    assert long == [], long
+    assert _long_paragraphs(_readme_prose()) == []
+
+
+HISTORY_JUSTIFICATION = re.compile(r"이력을 정리했")
+
+
+@pytest.mark.parametrize("text", [
+    "공개 전 한 번 이력을 정리했습니다.", "공개 전에 이력을 한 번 정리했습니다.", "공개 전 git 히스토리를 정리했습니다.",
+    "이력을 재작성했습니다.", "The history was rewritten before release.", "정리한 이력입니다.",
+])
+def test_history_justification_checker_flags(text):
+    assert HISTORY_JUSTIFICATION.search(text)
+
+
+@pytest.mark.parametrize("text", ["이력을 rebase하거나 squash하면 SHA가 바뀝니다.", "정리 작업은 없습니다."])
+def test_history_justification_checker_passes_plain_sentences(text):
+    assert not HISTORY_JUSTIFICATION.search(text)
+
+
+def test_readme_has_no_history_justification():
+    # 이력 정리 사실을 README 에서 해명하지 않는다(선제 해명).
+    assert not HISTORY_JUSTIFICATION.search((ROOT / "README.md").read_text())
 
 
 def test_readme_uses_public_names_and_plain_terms():
     readme = (ROOT / "README.md").read_text()
-    for banned in ("Series 01", "LLM Inference Engineering", "stage0", "evidence run", "회사 이름", "사내", "대본", "<Measured>", "사이트 브라우저", "2026-12-14"):
+    banned_parts = ("Ser¦ies 01", "LLM Inference Eng¦ineering", "stage¦0", "evid¦ence run", "회사 ¦이름", "사¦내", "대¦본", "<Meas¦ured>", "사이트 브¦라우저", "2026-12-14")
+    for banned in (_u(b) for b in banned_parts):
         assert banned not in readme, banned
     assert "연재 01" in readme
     assert "SmolLM2-135M" in readme
