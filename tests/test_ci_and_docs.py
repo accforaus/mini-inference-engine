@@ -44,6 +44,6 @@ def test_ci_checks_recording_test_count_floor():
     # 경로를 좁히거나 -k로 0개를 선택해도 통과하지 않게 수집 수 하한을 본다(리뷰 C04, C08).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert re.search(r"pytest -o cache_dir=/tmp/pytest-cache --co -q recordings", ci)
-    assert re.search(r'test "\$n" -ge 75', ci)
+    assert re.search(r'test "\$n" -ge 82', ci)
     run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln) and "--co" not in ln]
     assert run_lines and all(ln.rstrip().endswith(" recordings") for ln in run_lines), run_lines
