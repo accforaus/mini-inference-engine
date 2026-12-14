@@ -18,7 +18,7 @@ def test_readme_documents_mount_rule_and_apt_record():
     readme = (ROOT / "README.md").read_text()
     # safe.directory는 /app, /workspace만 연다. 다른 경로에 root로 마운트하면 git이 거부한다.
     # root 서식은 읽기 전용으로 마운트한다(호스트 저장소에 root 소유 파일을 남기지 않는다).
-    assert '-v "$PWD:/workspace:ro" -w /workspace mie:stage0 git status' in readme
+    assert '-v "$PWD:/workspace:ro" -w /workspace mie:dev git status' in readme
     assert "apt_manifest_sha256" in readme.split("## 녹화")[0]
 
 

@@ -36,6 +36,9 @@ PRIVATE_REFS = [
     re.compile(r"docs/(?:phase1|series)/"),                           # 비공개 저장소의 문서 경로
     re.compile(r"(?i)" + _NOT_ALNUM + r"(?:verifier\s*(?:지적|판정|보고|검증|APPROVE|CHANGES)|(?:verifier|author|reviewer|editor)-[a-z]+|team-lead)"),
     re.compile(r"팀장"),
+    re.compile(r"(?i)evidence\s+run"),                                # 이 저장소에 없는 비공개 도구
+    re.compile(r"(?i)(?<![A-Za-z0-9_])stage0(?![A-Za-z0-9_])"),       # 내부 진행 단계 이름
+    re.compile(r"src/sim/|사이트\s*(?:의\s*)?(?:TS|src/)|사이트\(TS"),    # 비공개 사이트 저장소의 경로와 구현
     re.compile(r"(?i)runifact"),
     re.compile(_NOT_ALNUM + r"r\d+ 시점"),
 ]
@@ -88,7 +91,7 @@ def test_private_ref_forms_are_caught(line):
 
 
 @pytest.mark.parametrize("line", [
-    "# 랩어라운드", "docker run mie:stage0 git status", "약 10KB", "3D 그림", "kv_bytes = 2 * L",
+    "# 랩어라운드", "docker run mie:dev git status", "약 10KB", "3D 그림", "kv_bytes = 2 * L",
     "dtype bf16", "LOWER = 1", "head_dim=64", "# 마지막 줄의 JSON을 읽는 외부 수집 도구",
     "MEDIAN_MIN_N = 10", "D-type", "ADRESS",
     # 앞으로 lab 글에 나올 만한 줄(r2 리뷰 INFO-3). 예외 표시 없이 통과해야 한다.
@@ -97,7 +100,8 @@ def test_private_ref_forms_are_caught(line):
     "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "MED 3분",
     "PR 리뷰는 환영합니다", "for the reviewer's convenience", "결정 기록을 남긴다", "ADR 1st", "adr 1",
     "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "Authoring tools",
-    "team leads", "runner", "Runtime fact", "code review is welcome", "리뷰 부탁드립니다",
+    "team leads", "runner", "Runtime fact", "docker run mie:dev git status", "stage 0 attention", "we run evidence-based tests",
+    "사이트에는 WebM/MP4를 씁니다", "code review is welcome", "리뷰 부탁드립니다",
 ])
 def test_ordinary_lines_are_not_flagged(line):
     assert not _is_private_ref(line)
@@ -112,6 +116,8 @@ def test_ordinary_lines_are_not_flagged(line):
     "# team-lead 지시", "# 팀장 지시", "# 팀장이 정한", "# reviewer-devc 점검",
     # 서비스 이름
     "# Runifact 시안", "# runifact 로 공유", "# oc-runifact",
+    "# evidence run 이 읽는다", "# Evidence  Run", "docker run mie:stage0 git status", "# stage0 이미지",
+    "사이트 src/sim/prng.ts와 같은 수열", "# 사이트의 TS 구현", "# 사이트(TS number)에서", "`sim/`은 src/sim/ 의 기준 구현",
     # 좁힌 뒤에도 잡혀야 하는 번호 표기
     "# D22 결정에 따름", "# (D22)", "# D10-2 결정", "# MED 6 지적", "# INFO-3 반영", "# HIGH-1 대응", "# ADR-1", "# adr 11",
     "# 리뷰 C05 반영", "# 3차 리뷰", "# r3 리뷰", "# 리뷰어 지적", "# review C05", "# Review round 3", "# 결정 기록 11번", "# 결정 기록에 따라",
@@ -147,15 +153,13 @@ def test_exempt_lines_are_counted(record_property):
 
 
 def test_gpu_image_reference_matches_repo():
-    # GPU 이미지(Dockerfile.gpu)가 없으면 있는 것처럼 쓰지 않고, 추가 예정이라고 쓴다.
+    # GPU 이미지(Dockerfile.gpu)가 없으면 있는 것처럼도, 곧 생길 것처럼도 쓰지 않는다.
     if (ROOT / "Dockerfile.gpu").exists():
         return
-    pyproject = (ROOT / "pyproject.toml").read_text()
-    readme = (ROOT / "README.md").read_text()
-    for name, text in (("pyproject.toml", pyproject), ("README.md", readme)):
-        for line in text.splitlines():
-            if "Dockerfile.gpu" in line or "GPU 이미지" in line:
-                assert "추가 예정" in line, (name, line)
+    for name in ("pyproject.toml", "README.md"):
+        text = (ROOT / name).read_text()
+        assert "Dockerfile.gpu" not in text and "GPU 이미지" not in text and "추가 예정" not in text, name
+    assert "GPU 시험은 아직 없습니다" in (ROOT / "README.md").read_text()
 
 
 def test_readme_gif_claim_matches_repo():
@@ -166,8 +170,9 @@ def test_readme_gif_claim_matches_repo():
         assert "GIF는 이 README용으로만 만든다" not in readme
 
 
-def test_readme_records_history_cleanup():
-    assert "공개 전 한 번 이력을 정리했다" in (ROOT / "README.md").read_text()
+def test_readme_has_no_history_justification():
+    # 이력 정리 사실을 README 에서 해명하지 않는다(선제 해명).
+    assert "이력을 정리했" not in (ROOT / "README.md").read_text()
 
 
 # SPDX MIT 원문(spdx/license-list-data text/MIT.txt). 저작권자 줄만 자리표시다.
@@ -217,3 +222,54 @@ def test_pyproject_declares_mit_license():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
+
+
+# --- README 편집 검토(문체와 공개 독자 기준) ---
+def _readme_prose():
+    """코드 블록을 뺀 README 줄."""
+    lines, fenced = [], False
+    for line in (ROOT / "README.md").read_text().splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if not fenced:
+            lines.append(line)
+    return lines
+
+
+def test_readme_sentences_end_with_seupnida():
+    bad = []
+    for no, line in enumerate(_readme_prose(), 1):
+        for m in re.finditer(r"[가-힣]+다\.", line):
+            if not m.group().endswith("니다."):
+                bad.append(f"{no}: {m.group()}")
+    assert bad == [], bad
+
+
+def test_readme_paragraphs_stay_short():
+    long = [(no, len(line)) for no, line in enumerate(_readme_prose(), 1) if len(line) > 300]
+    assert long == [], long
+
+
+def test_readme_uses_public_names_and_plain_terms():
+    readme = (ROOT / "README.md").read_text()
+    for banned in ("Series 01", "LLM Inference Engineering", "stage0", "evidence run", "회사 이름", "사내", "대본", "<Measured>", "사이트 브라우저", "2026-12-14"):
+        assert banned not in readme, banned
+    assert "연재 01" in readme
+    assert "SmolLM2-135M" in readme
+    assert "첫 태그는 ch01 글과 함께 겁니다" in readme
+    assert "그 도구는 이 저장소에 없습니다" in readme
+    first = readme.split("## 챕터 태그")[0]
+    assert "호스트에서 docker를 부르는 명령은 예외" in first
+
+
+def test_pyproject_description_uses_public_name():
+    import tomllib
+
+    desc = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["description"]
+    assert "Series 01" not in desc and "연재 01" in desc
+
+
+def test_build_rec_image_comment_names_the_flag():
+    head = (ROOT / "scripts" / "build-rec-image.sh").read_text().splitlines()[:5]
+    assert any("--provenance=false" in line and line.startswith("#") for line in head)
