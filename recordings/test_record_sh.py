@@ -261,3 +261,19 @@ def test_relative_path_from_subdirectory_works(lab):
 def test_bad_tape_path_exits_2(lab, bad):
     (lab[0].parent / "outside.tape").write_text(TAPE)
     assert record(lab, tape=bad).returncode == 2
+
+
+def test_unrelated_recordings_file_makes_dirty_true(lab):
+    (lab[0] / "recordings/notes.txt").write_text("n\n")
+    assert record(lab).returncode == 0
+    assert read_meta(lab[0])["lab_ref"]["dirty"] is True
+
+
+def test_oversized_video_leaves_tracked_apt_manifest_untouched(lab):
+    repo = lab[0]
+    (repo / "recordings/s.apt-manifest.txt").write_text("old\n")
+    git(repo, "add", "recordings/s.apt-manifest.txt")
+    git(repo, "commit", "-q", "-m", "manifest")
+    assert record(lab, FAKE_VIDEO_BYTES="3000001").returncode == 1
+    assert (repo / "recordings/s.apt-manifest.txt").read_text() == "old\n"
+    assert git(repo, "status", "--porcelain", "--", "recordings/s.apt-manifest.txt") == ""
