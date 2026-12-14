@@ -35,7 +35,8 @@ run=(docker run --rm --name "$cname" --network none --hostname lab -u "$(id -u):
 
 while read -r out; do mkdir -p "$(dirname "$out")"; done < <(sed -n 's/^Output //p' "$tape")
 "${run[@]}" vhs "$tape"
+"${run[@]}" python3 -I recordings/meta.py check "$tape"
+# 추적되는 apt 목록은 크기 검사를 통과한 뒤에만 덮어쓴다.
 manifest="${tape%.tape}.apt-manifest.txt"
 "${run[@]}" sh -c "dpkg-query -W > '$manifest'"
-"${run[@]}" python3 -I recordings/meta.py check "$tape"
 "${run[@]}" python3 -I recordings/meta.py make "$tape"
