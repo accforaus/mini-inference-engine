@@ -69,7 +69,15 @@ def test_readme_gif_claim_matches_repo():
         assert "GIF는 이 README용으로만 만든다" not in readme
 
 
-def test_readme_records_history_cleanup_and_license_pending():
+def test_readme_records_history_cleanup():
+    assert "공개 전 한 번 이력을 정리했다" in (ROOT / "README.md").read_text()
+
+
+def test_license_is_mit_and_readme_points_to_it():
+    text = (ROOT / "LICENSE").read_text()
+    assert text.startswith("MIT License\n")
+    assert "Permission is hereby granted, free of charge" in text
     readme = (ROOT / "README.md").read_text()
-    assert "공개 전 한 번 이력을 정리했다" in readme
-    assert "## 라이선스\n\n미정" in readme
+    section = readme.split("## 라이선스", 1)[1]
+    assert "MIT" in section and "LICENSE" in section
+    assert "미정" not in section
