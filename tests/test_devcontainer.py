@@ -131,6 +131,11 @@ DETECTOR_CASES = [
     ("RUN time -p apt-get install -y git=1\n", True),
     ('RUN ["bash", "-c", "if true; then apt-get install -y git=1; fi"]\n', True),
     ("RUN if true; then apt-get install -y git; fi\n", False),
+    # LOW-21: reinstall도 설치 하위 명령이다
+    ("RUN apt reinstall -y git=1\n", True),
+    ("RUN apt-get reinstall -y git/trixie\n", True),
+    ("RUN apt reinstall -y 'git=1\n", True),
+    ("RUN apt-get reinstall -y git\n", False),
     ("RUN --mount=type=cache,target=/var/cache/apt apt-get install -y git\n", False),
 ]
 
@@ -191,6 +196,7 @@ def test_detector_limits_are_documented():
     # 정적 검사로 막지 못하는 형태는 한계로 적어 둔다.
     header = (ROOT / "tests" / "_dockerfile.py").read_text().split('"""')[1]
     readme = (ROOT / "README.md").read_text().split("## 태그 규칙")[0]
-    for word in ("eval", "ONBUILD", "xargs", "셸 함수", "env -S", "stdbuf", "ionice", "nohup", "pkgs/x.deb"):
+    for word in ("eval", "ONBUILD", "xargs", "셸 함수", "env -S", "stdbuf", "ionice", "nohup", "pkgs/x.deb",
+                 "${I:-install}", "Don't apt-get install here"):
         assert word in header, word
         assert word in readme, word
