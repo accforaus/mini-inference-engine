@@ -5,14 +5,18 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 tar -C "$src" --exclude=./.git --exclude=./.venv -cf - . | tar -C "$work" -xf -
-mkdir -p "$work/secrets" "$work/.venv"
+mkdir -p "$work/secrets" "$work/.venv" "$work/sub/secrets"
 echo "DUMMY=probe" > "$work/.env"
 echo "DUMMY=probe" > "$work/.env.probe"
 echo "probe" > "$work/secrets/probe.txt"
 echo "probe" > "$work/.venv/probe.txt"
+echo "DUMMY=probe" > "$work/sub/.env"
+echo "DUMMY=probe" > "$work/sub/.env.local"
+echo "probe" > "$work/sub/secrets/probe.txt"
 docker build -q -t mie:context-probe -f "$work/Dockerfile" "$work" > /dev/null
 docker run --rm --network none mie:context-probe sh -c '
-  for f in /app/.env /app/.env.probe /app/secrets /app/.venv/probe.txt; do
+  for f in /app/.env /app/.env.probe /app/secrets /app/.venv/probe.txt \
+           /app/sub/.env /app/sub/.env.local /app/sub/secrets; do
     if [ -e "$f" ]; then echo "leaked into image: $f"; exit 1; fi
   done
   echo "context probe ok"'

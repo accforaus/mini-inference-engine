@@ -12,13 +12,16 @@ ENV UV_PYTHON_DOWNLOADS=0 \
     PYTHONDONTWRITEBYTECODE=1
 
 # evidence run이 컨테이너 안에서 git으로 lab 커밋과 작업 트리 상태를 읽는다.
-# 버전은 베이스(Debian 13.8) trixie/main 후보로 고정한다(2026-12-14 apt-cache policy).
-# 마운트한 저장소는 소유 uid가 컨테이너 사용자와 다를 수 있다. 단일 사용자 컨테이너라
-# 소유자 검사(safe.directory)는 막을 대상이 없어서 끈다.
+# apt 버전은 고정하지 않는다. Debian 미러는 현재 버전만 제공해 고정하면 옛 태그를 다시 빌드할 수 없다.
+# 대신 설치 목록(dpkg-query -W)을 이미지에 남기고 mie env가 그 sha256을 출력한다(ADR-0011 개정).
+# safe.directory는 실제로 쓰는 경로만 연다: /app(이미지 소스), /workspace(dev container 작업 경로).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git=1:2.47.3-0+deb13u1 \
+    && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
-    && git config --system --add safe.directory '*'
+    && git config --system --add safe.directory /app \
+    && git config --system --add safe.directory /workspace \
+    && mkdir -p /etc/mie \
+    && dpkg-query -W > /etc/mie/apt-manifest.txt
 
 WORKDIR /app
 

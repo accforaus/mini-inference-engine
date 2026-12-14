@@ -54,6 +54,8 @@ def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int,
 
 def kv_breakdown(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> dict:
     """전체와 K/V, 토큰당(한 시퀀스, 전 레이어), 레이어당(전 토큰, 전 배치) 바이트."""
+    # 2^53-1 검사는 필드마다 한다. 그래서 seq=0이면 kv_bytes는 0을 돌려주지만,
+    # per_token_bytes가 상한을 넘는 입력은 여기서 거부된다(정의역이 kv_bytes보다 좁다).
     per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
     total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
     return {

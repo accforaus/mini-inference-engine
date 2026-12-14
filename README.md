@@ -19,7 +19,7 @@ docker build -t mie:stage0 -f Dockerfile .
 mkdir -p "$HOME/.cache/huggingface" bench/traces
 ```
 
-`bench/traces`는 저장소에 들어 있지만, 마운트 전에 한 번 더 만들어 두면 Docker가 root 소유 폴더를 만들지 않습니다. 실행은 호스트 사용자의 uid로 합니다. 이미지 안의 HOME은 쓸 수 있는 `/tmp`로 두고, Hugging Face 캐시는 호스트 디렉터리를 `/hf`에 마운트해 재사용합니다.
+`bench/traces`는 트레이스를 쓰는 장(ch08~)의 명령에서만 `-v "$PWD/bench/traces:/app/bench/traces"`로 마운트합니다. 아래 단계 0 명령은 마운트하지 않습니다. 폴더를 미리 만들어 두는 것은 마운트할 때 Docker가 root 소유 폴더를 만들지 않게 하려는 것입니다. 실행은 호스트 사용자의 uid로 합니다. 이미지 안의 HOME은 쓸 수 있는 `/tmp`로 두고, Hugging Face 캐시는 호스트 디렉터리를 `/hf`에 마운트해 재사용합니다.
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \

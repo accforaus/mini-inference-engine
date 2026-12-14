@@ -1,5 +1,6 @@
 """실험 환경 정보 수집. 읽지 못한 항목은 null로 두고 notes에 이유를 적는다."""
 
+import hashlib
 import math
 import os
 import platform
@@ -114,10 +115,22 @@ def _packages() -> dict[str, str | None]:
     return out
 
 
+APT_MANIFEST = Path("/etc/mie/apt-manifest.txt")
+
+
+def read_apt_manifest_sha256(path: Path) -> tuple[str | None, str | None]:
+    # apt 버전은 고정하지 않으므로 빌드 때 남긴 설치 목록의 sha256으로 환경을 식별한다.
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest(), None
+    except OSError as e:
+        return None, f"{path}을 읽지 못했다: {e.strerror or e} (이미지 밖에서 실행했을 수 있음)"
+
+
 def collect(
     sysfs_root: Path = Path("/sys"),
     cpuinfo_path: Path = Path("/proc/cpuinfo"),
     proc_cgroup: Path = Path("/proc/self/cgroup"),
+    apt_manifest: Path = APT_MANIFEST,
 ) -> dict:
     notes: dict[str, str] = {}
     model, reason = read_cpu_model(cpuinfo_path)
@@ -129,6 +142,9 @@ def collect(
     usable, reason = usable_cores(sysfs_root, proc_cgroup, _affinity())
     if reason:
         notes["cpu.usable_cores"] = reason
+    apt_sha, reason = read_apt_manifest_sha256(apt_manifest)
+    if reason:
+        notes["apt_manifest_sha256"] = reason
     return {
         "cpu": {
             "model": model,
@@ -140,5 +156,6 @@ def collect(
         "packages": _packages(),
         "os": {"system": platform.system(), "release": platform.release()},
         "arch": platform.machine(),
+        "apt_manifest_sha256": apt_sha,
         "notes": notes,
     }

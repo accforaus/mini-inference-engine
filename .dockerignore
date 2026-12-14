@@ -3,7 +3,11 @@
 **/__pycache__
 .pytest_cache
 recordings/out
-# 비밀과 로컬 환경은 이미지에 넣지 않는다(.gitignore와 같은 항목).
+# 비밀과 로컬 환경은 이미지에 넣지 않는다. .dockerignore 패턴은 최상위에만 걸리므로
+# .gitignore처럼 모든 깊이에 적용하려고 **/ 패턴을 함께 둔다.
 .env
 .env.*
 secrets/
+**/.env
+**/.env.*
+**/secrets/
