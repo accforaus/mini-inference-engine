@@ -73,9 +73,59 @@ def test_private_ref_forms_are_caught(line):
     "# 랩어라운드", "docker run mie:stage0 git status", "약 10KB", "3D 그림", "kv_bytes = 2 * L",
     "dtype bf16", "LOWER = 1", "head_dim=64", "# 마지막 줄의 JSON을 읽는 외부 수집 도구",
     "MEDIAN_MIN_N = 10", "D-type", "ADRESS",
+    # 앞으로 lab 글에 나올 만한 줄(r2 리뷰 INFO-3). 예외 표시 없이 통과해야 한다.
+    "head dim D64", "Cloudflare D1 데이터베이스", "D3.js로 그린 그림", "D2 다이어그램", "D7 화음",
+    "L1 48 kb 캐시", "kv: 128 kb", "kb = k * b", "처리량 10 KB/s", "KB/s 단위", "128kb",
+    "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "MED 3분",
+    "PR 리뷰는 환영합니다", "for the reviewer's convenience", "결정 기록을 남긴다", "ADR 1st", "adr 1",
+    "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "Authoring tools",
+    "team leads", "runner", "Runtime fact",
 ])
 def test_ordinary_lines_are_not_flagged(line):
     assert not _is_private_ref(line)
+
+
+@pytest.mark.parametrize("line", [
+    # 비공개 도구·저장소 이름(r2 리뷰 LOW-4)
+    "# tools/src/kb_tools/evidence.py", "# kb_tools/evidence.py 참고", "# import kb_tools", "# KB 저장소의 도구", "# KB의 도구",
+    "# kclee-blog 저장소의 tools", "# KCLEE-BLOG", "# docs/phase1/lab-plan-ch01-04.md 참고", "# docs/phase1/ 아래",
+    # 역할 이름
+    "# verifier 지적", "# verifier 판정 APPROVE", "# verifier-lab 보고", "# author-lab 작업", "# author-evidence 가 만듦",
+    "# team-lead 지시", "# 팀장 지시", "# 팀장이 정한", "# reviewer-devc 점검",
+    # 서비스 이름
+    "# Runifact 시안", "# runifact 로 공유", "# oc-runifact",
+    # 좁힌 뒤에도 잡혀야 하는 번호 표기
+    "# D22 결정에 따름", "# (D22)", "# D10-2 결정", "# MED 6 지적", "# INFO-3 반영", "# HIGH-1 대응", "# ADR-1", "# adr 11",
+    "# 리뷰 C05 반영", "# 3차 리뷰", "# r3 리뷰", "# 결정 기록 11번", "# 결정 기록에 따라",
+])
+def test_more_private_ref_forms_are_caught(line):
+    assert _is_private_ref(line)
+
+
+# 줄 끝 `public-ok: <사유>` 표시가 있는 줄만 검사에서 뺀다. 시험이 그 줄 수를 세어 늘면 실패한다.
+def test_exempt_marker_skips_only_its_line():
+    assert not _is_private_ref("# ADR-0011 public-ok: 외부 문서의 공개된 ADR 번호")
+    assert _is_private_ref("# ADR-0011")
+
+
+@pytest.mark.parametrize("line", ["# ADR-0011 public-ok", "# ADR-0011 public-ok:", "# ADR-0011 public-ok:   "])
+def test_exempt_marker_needs_a_reason(line):
+    assert _is_private_ref(line)
+
+
+EXPECTED_EXEMPT_LINES = 0
+
+
+def test_exempt_lines_are_counted(record_property):
+    exempt = [
+        f"{rel}:{no}: {line.strip()[:80]}"
+        for rel, text in _text_files()
+        for no, line in enumerate(text.splitlines(), 1)
+        if "public-ok" in line
+    ]
+    record_property("public_ok_lines", len(exempt))
+    print(f"public-ok 예외 줄: {len(exempt)}")
+    assert len(exempt) == EXPECTED_EXEMPT_LINES, "\n".join(exempt)
 
 
 def test_gpu_image_reference_matches_repo():
