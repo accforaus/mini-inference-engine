@@ -45,11 +45,21 @@ def test_dev_container_fails_on_lock_mismatch():
 
 def test_apt_packages_not_version_pinned_but_recorded():
     # ADR-0011 개정: apt 버전은 고정하지 않고 dpkg-query -W 목록을 기록한다.
-    import re
+    from tests._dockerfile import apt_pins
 
-    text = (ROOT / "Dockerfile").read_text()
-    assert not re.search(r"apt-get install[^\n]*\S=\S", text)
-    assert "dpkg-query -W > /etc/mie/apt-manifest.txt" in text
+    for name in ("Dockerfile", "Dockerfile.rec"):
+        assert apt_pins((ROOT / name).read_text()) == [], name
+    assert "dpkg-query -W > /etc/mie/apt-manifest.txt" in (ROOT / "Dockerfile").read_text()
+
+
+def test_pin_detector_sees_continued_lines():
+    # `\` 다음 줄에 쓴 고정도 잡아야 한다(리뷰 Q02).
+    from tests._dockerfile import apt_pins
+
+    text = "RUN apt-get update \\\n    && apt-get install -y --no-install-recommends \\\n        git=1:2.47.3 curl\n"
+    assert apt_pins(text) == ["git=1:2.47.3"]
+    assert apt_pins("RUN apt-get install -y git curl\n") == []
+    assert apt_pins("RUN apt-get install -y git=1 \\\n && echo a=b\n") == ["git=1"]
 
 
 def test_apt_manifest_in_image_matches_dpkg():
