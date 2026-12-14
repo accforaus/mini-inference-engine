@@ -153,7 +153,7 @@ def test_merge_that_deletes_meta_both_parents_have_fails(repo):
 def test_delete_mixed_with_code_fails(repo):
     code = commit(repo, {"mie.py": "x\n"}, "code")
     commit(repo, pair(code), "meta")
-    git(repo, "rm", "-q", "recordings/a.meta.json")
+    git(repo, "rm", "-q", "recordings/a.meta.json", "recordings/a.apt-manifest.txt")
     (Path(repo) / "mie.py").write_text("y\n")
     git(repo, "add", "mie.py")
     git(repo, "commit", "-q", "-m", "delete meta and change code")
@@ -270,3 +270,71 @@ def test_meta_in_root_commit_fails(tmp_path):
     git(tmp_path, "init", "-q")
     commit(tmp_path, pair("0" * 40), "root with meta")
     assert cmc.check(tmp_path) != []
+
+
+def conflicting_pairs(repo):
+    """두 브랜치가 각각 올바른 (meta, 목록) 쌍을 만들어 add/add 충돌이 나는 병합을 시작한 상태로 둔다."""
+    base = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo, "checkout", "-q", "-b", "b")
+    cb = commit(repo, {"b.py": "b\n"}, "code b")
+    commit(repo, pair(cb, apt="b-list\n"), "meta b")
+    git(repo, "checkout", "-q", base)
+    cm = commit(repo, {"m.py": "m\n"}, "code m")
+    commit(repo, pair(cm, apt="m-list\n"), "meta m")
+    subprocess.run(["git", "merge", "--no-ff", "--no-commit", "b"], cwd=repo, env=GIT_ENV, capture_output=True)
+
+
+def test_merge_mixing_ours_meta_and_theirs_list_fails(repo):
+    conflicting_pairs(repo)
+    git(repo, "checkout", "--ours", "recordings/a.meta.json")
+    git(repo, "checkout", "--theirs", "recordings/a.apt-manifest.txt")
+    git(repo, "add", "recordings")
+    git(repo, "commit", "-q", "-m", "mixed resolution")
+    errs = cmc.check(repo)
+    assert errs and any("apt" in e and "merge" not in e.split("@")[0] for e in errs)
+
+
+def test_merge_taking_ours_for_both_passes(repo):
+    conflicting_pairs(repo)
+    git(repo, "checkout", "--ours", "recordings/a.meta.json", "recordings/a.apt-manifest.txt")
+    git(repo, "add", "recordings")
+    git(repo, "commit", "-q", "-m", "ours resolution")
+    assert cmc.check(repo) == []
+
+
+def test_merge_taking_theirs_for_both_passes(repo):
+    conflicting_pairs(repo)
+    git(repo, "checkout", "--theirs", "recordings/a.meta.json", "recordings/a.apt-manifest.txt")
+    git(repo, "add", "recordings")
+    git(repo, "commit", "-q", "-m", "theirs resolution")
+    assert cmc.check(repo) == []
+
+
+def test_apt_manifest_without_meta_fails(repo):
+    commit(repo, {"recordings/a.apt-manifest.txt": APT}, "orphan list")
+    errs = cmc.check(repo)
+    assert len(errs) == 1 and "meta" in errs[0] and "a.apt-manifest.txt" in errs[0]
+
+
+def test_deleting_only_meta_leaves_orphan_list_and_fails(repo):
+    code = commit(repo, {"mie.py": "x\n"}, "code")
+    commit(repo, pair(code), "meta")
+    git(repo, "rm", "-q", "recordings/a.meta.json")
+    git(repo, "commit", "-q", "-m", "delete only meta")
+    assert any("a.apt-manifest.txt" in e for e in cmc.check(repo))
+
+
+def test_deleting_both_is_fine(repo):
+    code = commit(repo, {"mie.py": "x\n"}, "code")
+    commit(repo, pair(code), "meta")
+    git(repo, "rm", "-q", "recordings/a.meta.json", "recordings/a.apt-manifest.txt")
+    git(repo, "commit", "-q", "-m", "delete both")
+    assert cmc.check(repo) == []
+
+
+def test_merge_leaving_orphan_list_fails(repo):
+    diverge(repo)  # b 에 올바른 쌍, main 에는 없음
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "b")
+    git(repo, "rm", "-q", "-f", "recordings/a.meta.json")
+    git(repo, "commit", "-q", "-m", "merge drops meta only")
+    assert any("a.apt-manifest.txt" in e for e in cmc.check(repo))

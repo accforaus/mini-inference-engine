@@ -5,7 +5,10 @@
   2. C 가 바꾼 파일은 recordings/*.meta.json 과 recordings/*.apt-manifest.txt 뿐이다(meta 삭제도 같다).
   3. lab_ref.dirty 가 false 다.
   4. 짝인 <장면>.apt-manifest.txt 의 sha256 이 meta.json 의 apt_manifest_sha256 과 같다(LEGACY 커밋은 4번만 면제).
+  5. 짝 meta.json 이 없는 apt-manifest.txt 를 남기지 않는다.
 머지 커밋은 meta.json 과 apt-manifest.txt 의 새 내용을 만들 수 없다. 머지 결과(없음 포함)는 부모 중 하나의 것과 같아야 한다.
+또 머지 결과가 첫 부모와 달라진 (meta, 목록) 쌍에는 4번을, 결과 트리 전체에는 5번을 적용한다
+(meta 는 한쪽 부모에서, 목록은 다른 쪽 부모에서 가져오는 해소를 잡는다).
 모든 ref(--all)의 모든 커밋을 본다. 이력을 rebase·squash 하면 SHA 가 바뀌어 1번이 깨지므로 하지 않는다.
 
 사용: python3 recordings/check_meta_commit.py [저장소 경로]   (위반이 있으면 종료 코드 1)
@@ -53,13 +56,46 @@ def _meta_blobs(repo, rev):
     return blobs
 
 
-def _check_merge(repo, c, parents):
+def _meta_of(apt):
+    return apt[: -len(".apt-manifest.txt")] + ".meta.json"
+
+
+def _apt_of(meta):
+    return meta[: -len(".meta.json")] + ".apt-manifest.txt"
+
+
+def _check_pair(repo, c, name):
+    """c 에서 meta(name)가 적은 apt_manifest_sha256 이 짝 목록의 sha256 과 같은지 본다. meta 가 없으면 건너뛴다."""
+    blob = _show(repo, c, name)
+    if blob is None:
+        return []
+    want = json.loads(blob).get("apt_manifest_sha256")
+    if want is None:
+        return [f"{name} @ {c[:12]}: apt_manifest_sha256 필드가 없다"]
+    apt = _show(repo, c, _apt_of(name))
+    if apt is None:
+        return [f"{name} @ {c[:12]}: 짝인 apt-manifest.txt 가 없다"]
+    if hashlib.sha256(apt).hexdigest() != want:
+        return [f"{name} @ {c[:12]}: apt-manifest.txt 의 sha256 이 apt_manifest_sha256 과 다르다"]
+    return []
+
+
+def _check_merge(repo, c, parents, legacy):
     errs = []
     merged = _meta_blobs(repo, c)
     theirs = [_meta_blobs(repo, p) for p in parents]
     for name in sorted(set(merged).union(*theirs)):
         if all(merged.get(name) != t.get(name) for t in theirs):
             errs.append(f"{name} @ {c[:12]}: merge 커밋이 meta.json/apt-manifest.txt 의 새 내용(또는 삭제)을 만들었다. meta 는 merge 가 아닌 커밋으로만 바꾼다")
+    if c in legacy:
+        return errs
+    first = theirs[0]
+    pairs = {n if _is_meta(n) else _meta_of(n) for n in merged if merged.get(n) != first.get(n)}
+    for name in sorted(pairs):
+        errs += _check_pair(repo, c, name)
+    for n in sorted(merged):
+        if _is_apt(n) and _meta_of(n) not in merged:
+            errs.append(f"{n} @ {c[:12]}: 짝인 meta.json 이 없는 apt-manifest.txt 다")
     return errs
 
 
@@ -85,20 +121,15 @@ def _check_plain(repo, c, parents, legacy):
             errs.append(f"{name} @ {c[:12]}: lab_ref.dirty 가 true 다")
     if c in legacy:
         return errs
-    pairs = {f for f in metas} | {f[: -len(".apt-manifest.txt")] + ".meta.json" for f in apts}
+    pairs = {f for f in metas} | {_meta_of(f) for f in apts}
     for name in sorted(pairs):
-        blob = _show(repo, c, name)
-        if blob is None:
-            continue
-        want = json.loads(blob).get("apt_manifest_sha256")
-        if want is None:
-            errs.append(f"{name} @ {c[:12]}: apt_manifest_sha256 필드가 없다")
-            continue
-        apt = _show(repo, c, name[: -len(".meta.json")] + ".apt-manifest.txt")
-        if apt is None:
-            errs.append(f"{name} @ {c[:12]}: 짝인 apt-manifest.txt 가 없다")
-        elif hashlib.sha256(apt).hexdigest() != want:
-            errs.append(f"{name} @ {c[:12]}: apt-manifest.txt 의 sha256 이 apt_manifest_sha256 과 다르다")
+        errs += _check_pair(repo, c, name)
+    for f in apts:
+        if _show(repo, c, f) is not None and _show(repo, c, _meta_of(f)) is None:
+            errs.append(f"{f} @ {c[:12]}: 짝인 meta.json 이 없는 apt-manifest.txt 다")
+    for name in metas:
+        if _show(repo, c, name) is None and _show(repo, c, _apt_of(name)) is not None:
+            errs.append(f"{_apt_of(name)} @ {c[:12]}: meta.json 을 지우면서 짝인 apt-manifest.txt 를 남겼다")
     return errs
 
 
@@ -106,7 +137,7 @@ def check(repo=".", legacy=LEGACY):
     errs = []
     for c in _git(repo, "rev-list", "--all").split():
         parents = _git(repo, "rev-list", "--parents", "-n", "1", c).split()[1:]
-        errs += _check_merge(repo, c, parents) if len(parents) > 1 else _check_plain(repo, c, parents, legacy)
+        errs += _check_merge(repo, c, parents, legacy) if len(parents) > 1 else _check_plain(repo, c, parents, legacy)
     return errs
 
 
