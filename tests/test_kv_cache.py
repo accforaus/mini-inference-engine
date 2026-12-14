@@ -59,3 +59,18 @@ def test_rejects_bad_input(override):
     args.update(override)
     with pytest.raises((ValueError, TypeError)):
         kv_bytes(**args)
+
+
+MAX_SAFE = 2**53 - 1  # JS Number.MAX_SAFE_INTEGER
+
+
+def test_accepts_exactly_max_safe_integer():
+    # 2^53-1 = 6361 * 69431 * 20394401. int4는 2*0.5라서 곱이 그대로 결과다.
+    assert kv_bytes(layers=6361, kv_heads=69431, head_dim=20394401, seq=1, batch=1, dtype="int4") == MAX_SAFE
+
+
+def test_rejects_result_above_max_safe_integer():
+    with pytest.raises(ValueError):
+        kv_bytes(layers=2**26, kv_heads=1, head_dim=2**27, seq=1, batch=1, dtype="int4")  # 2^53
+    with pytest.raises(ValueError):
+        kv_bytes(layers=200, kv_heads=128, head_dim=256, seq=10**7, batch=1024, dtype="fp32")

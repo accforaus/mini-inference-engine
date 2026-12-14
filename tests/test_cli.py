@@ -214,3 +214,36 @@ def test_usable_cores_no_cgroup_v2_falls_back_with_reason(tmp_path):
     n, reason = sysinfo.usable_cores(tmp_path, proc, affinity=5)
     assert n == 5
     assert reason
+
+
+def test_kv_bytes_cli_rejects_above_max_safe_integer():
+    r = run_cli("kv-bytes", "--layers", "200", "--kv-heads", "128", "--head-dim", "256",
+                "--seq", "10000000", "--batch", "1024", "--dtype", "fp32")
+    assert r.returncode == 2
+    assert r.stdout == ""
+
+
+def make_cache(base, idx, level, typ, size):
+    d = base / "devices/system/cpu/cpu0/cache" / f"index{idx}"
+    write(d / "level", f"{level}\n")
+    write(d / "type", f"{typ}\n")
+    write(d / "size", f"{size}\n")
+    write(d / "shared_cpu_list", "0-3\n")
+
+
+def test_llc_skips_instruction_cache_at_top_level(tmp_path):
+    # 최상위 레벨에 Instruction 전용 항목이 있어도 데이터 캐시를 골라야 한다.
+    make_cache(tmp_path, 0, 1, "Data", "48K")
+    make_cache(tmp_path, 1, 2, "Unified", "2048K")
+    make_cache(tmp_path, 2, 3, "Instruction", "64K")
+    llc, _ = sysinfo.read_llc(tmp_path)
+    assert (llc["level"], llc["type"], llc["size_bytes"]) == (2, "Unified", 2048 * 1024)
+
+
+def test_llc_same_level_keeps_lowest_index(tmp_path):
+    # 같은 레벨이 여럿이면 index 번호가 가장 작은 항목을 쓴다(문자열 정렬이 아니라 숫자 순서).
+    make_cache(tmp_path, 2, 3, "Unified", "32768K")
+    make_cache(tmp_path, 10, 3, "Unified", "1024K")
+    make_cache(tmp_path, 11, 3, "Data", "512K")
+    llc, _ = sysinfo.read_llc(tmp_path)
+    assert llc["size_bytes"] == 32768 * 1024

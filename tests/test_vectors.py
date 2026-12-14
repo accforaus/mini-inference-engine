@@ -39,21 +39,60 @@ def test_script_exit_code_via_subprocess(tmp_path):
     assert bad.returncode == 1
 
 
+def check_tolerance(tol):
+    assert set(tol) == {"abs", "rel"}
+    for v in tol.values():
+        assert isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
+
 def test_vector_file_format():
-    for name, min_cases in (("prng.json", 3), ("kv_cache.json", 8)):
+    # ADR-0005 개정: 최상위 tolerance 필수, case별 tolerance는 선택. 생성 커밋은 넣지 않는다.
+    for name, min_cases in (("prng.json", 5), ("kv_cache.json", 8)):
         doc = json.loads((ROOT / "vectors" / name).read_text())
+        assert set(doc) == {"version", "generator", "tolerance", "cases"}
         assert doc["version"] == 1
         assert doc["generator"] == "sim/make_vectors.py"
+        check_tolerance(doc["tolerance"])
         assert len(doc["cases"]) >= min_cases
+        names = [c["name"] for c in doc["cases"]]
+        assert len(names) == len(set(names))
         for case in doc["cases"]:
-            assert set(case) == {"name", "input", "expected"}
+            assert {"name", "input", "expected"} <= set(case) <= {"name", "input", "expected", "tolerance"}
+            if "tolerance" in case:
+                check_tolerance(case["tolerance"])
+
+
+def test_integer_vectors_have_exact_tolerance():
+    for name in ("prng.json", "kv_cache.json"):
+        doc = json.loads((ROOT / "vectors" / name).read_text())
+        assert doc["tolerance"] == {"abs": 0, "rel": 0}
 
 
 def test_prng_vector_seeds():
     doc = json.loads((ROOT / "vectors" / "prng.json").read_text())
-    seeds = [c["input"]["seed"] for c in doc["cases"]]
-    assert seeds == [1, 42, 2**32 - 1]
-    assert all(len(c["expected"]["u32"]) == 10 for c in doc["cases"])
+    seeds = {c["input"]["seed"] for c in doc["cases"]}
+    # TS의 `| 0`, `>>> 0` 처리 차이가 드러나기 쉬운 경계 seed.
+    assert {0, 1, 2**31, 2**32 - 1} <= seeds
+    for c in doc["cases"]:
+        assert c["input"]["count"] >= 100
+        assert len(c["expected"]["u32"]) == c["input"]["count"]
+
+
+def test_prng_vectors_match_reference():
+    from sim.prng import Mulberry32
+
+    doc = json.loads((ROOT / "vectors" / "prng.json").read_text())
+    for c in doc["cases"]:
+        rng = Mulberry32(c["input"]["seed"])
+        assert c["expected"]["u32"] == [rng.next_u32() for _ in range(c["input"]["count"])]
+
+
+def test_check_fails_on_extra_file(tmp_path):
+    for f in ("prng.json", "kv_cache.json"):
+        shutil.copy(ROOT / "vectors" / f, tmp_path / f)
+    assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
+    (tmp_path / "stale.json").write_text("{}\n")
+    assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 1
 
 
 def test_kv_vectors_cover_boundaries_and_dtypes():
@@ -63,5 +102,5 @@ def test_kv_vectors_cover_boundaries_and_dtypes():
     assert any(i["seq"] == 0 for i in inputs)
     values = [c["expected"]["bytes"] for c in doc["cases"]]
     # 사이트(TS number)에서 정확히 표현되는 범위로 제한한다.
-    assert max(values) <= 2**53 - 1
+    assert max(values) == 2**53 - 1
     assert any(v > 2**32 for v in values)
