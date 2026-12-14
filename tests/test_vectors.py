@@ -46,7 +46,7 @@ def check_tolerance(tol):
 
 
 def test_vector_file_format():
-    # ADR-0005 개정: 최상위 tolerance 필수, case별 tolerance는 선택. 생성 커밋은 넣지 않는다.
+    # 최상위 tolerance는 필수, case별 tolerance는 선택이다. 생성 커밋은 넣지 않는다(넣으면 --check가 커밋마다 실패한다).
     for name, min_cases in (("prng.json", 5), ("kv_cache.json", 8)):
         doc = json.loads((ROOT / "vectors" / name).read_text())
         assert set(doc) == {"version", "generator", "tolerance", "cases"}

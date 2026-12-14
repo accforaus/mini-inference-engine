@@ -21,7 +21,7 @@ requires = ["uv_build>=0.13.15,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-# 패키지 세 개를 저장소 최상위에 둔다(설계서 2.2절 구조).
+# 패키지 세 개(mie, sim, bench)를 저장소 최상위에 둔다.
 module-root = ""
 module-name = ["mie", "sim", "bench"]
 
@@ -31,5 +31,5 @@ testpaths = ["tests"]
 cache_dir = "$HOME/.cache/pytest"
 addopts = ["-m", "not gpu", "--strict-markers"]
 markers = [
-    "gpu: GPU가 있어야 도는 시험. CI 기본 선택에서 뺀다(Dockerfile.gpu에서 실행).",
+    "gpu: GPU가 있어야 도는 시험. CI 기본 선택에서 뺀다(GPU 이미지 Dockerfile.gpu는 ch04 이후 추가 예정).",
 ]

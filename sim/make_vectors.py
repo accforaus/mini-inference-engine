@@ -17,7 +17,7 @@ PRNG_SEEDS = [0, 1, 42, 0x6D2B79F5, 2**31, 2**32 - 1]
 # 상태 갱신 오류는 수십 단계 뒤에 드러날 수 있어 100개를 담는다.
 PRNG_COUNT = 100
 
-# 정수 결과라서 정확히 같아야 한다(ADR-0005 개정).
+# 정수 결과라서 정확히 같아야 한다.
 EXACT = {"abs": 0, "rel": 0}
 
 # (이름, 입력). 경계값(0, 1, 큰 값)과 MHA/GQA/MQA, dtype 차이를 담는다.
@@ -41,7 +41,7 @@ def _dump(doc: dict) -> str:
 
 
 def _doc(cases: list[dict]) -> dict:
-    # 생성 커밋은 넣지 않는다. 넣으면 --check가 커밋마다 실패한다(ADR-0005 개정).
+    # 생성 커밋은 넣지 않는다. 넣으면 --check가 커밋마다 실패한다.
     return {"version": 1, "generator": GENERATOR, "tolerance": EXACT, "cases": cases}
 
 

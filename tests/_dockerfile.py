@@ -1,6 +1,6 @@
 """Dockerfile에서 apt 버전 고정을 찾는 최선 노력(best-effort) lint. 시험 보조용.
 
-apt 버전은 고정하지 않는다(ADR-0011 개정). 고정하면 Debian 미러에서 그 버전이 빠지는 순간
+apt 버전은 고정하지 않는다. 고정하면 Debian 미러에서 그 버전이 빠지는 순간
 옛 태그를 다시 빌드할 수 없다. 흔한 표기(따옴표, 변수, apt/aptitude, 절대 경로, sh -c,
 exec 형식, RUN --mount 같은 플래그, sudo/env/nice/timeout/command/time 접두, if/then/do/{ 같은
 셸 예약어 뒤, 배포판 고정)를 잡는다.

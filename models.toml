@@ -1,4 +1,4 @@
-# 사용 모델과 Hugging Face revision 고정(설계서 3절, 2.4절).
+# 사용 모델과 Hugging Face revision 고정. 같은 태그에서 같은 가중치를 받도록 커밋 SHA로 적는다.
 # 출처: https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M 을 2026-12-14에 조회한
 #       sha, cardData.license, gated 값. 가중치는 이 저장소에 두지 않는다.
 

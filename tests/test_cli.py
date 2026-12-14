@@ -305,7 +305,7 @@ def test_apt_manifest_missing_gives_null_with_reason(tmp_path):
 
 
 def test_apt_manifest_default_path_is_fixed():
-    # 경로가 틀려도 스키마는 null을 받아 주므로 경로를 시험에서 고정한다(리뷰 Q06).
+    # 경로가 틀려도 스키마는 null을 받아 주므로 경로를 시험에서 고정한다.
     from pathlib import Path
 
     assert sysinfo.APT_MANIFEST == Path("/etc/mie/apt-manifest.txt")
