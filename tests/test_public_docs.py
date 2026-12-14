@@ -485,13 +485,14 @@ def test_name_hash_file_is_hex_sorted_unique_and_pinned():
     assert hashlib.sha256(NAME_HASH_FILE.read_bytes()).hexdigest() == EXPECTED_NAME_HASH_DIGEST
 
 
-SYNTH = ("zzwidget", "acme-gadget", "acme gadget", "qq/ww", "라마바", "unit 의")
+SYNTH = ("zzwidget", "acme-gadget", "acme gadget", "qq/ww", "라마바", "unit 의", "aa-bb-cc", "라")
 
 
 @pytest.mark.parametrize("line", [
     "# zzwidget 사용", "ZZWidget 이다", "# ＺＺＷＩＤＧＥＴ", "x zzwidget-core y", "zz-widget 이 아님 zzwidget",
     "# acme-gadget", "# acme_gadget", "# Acme-Gadget", "# acme  gadget", "# acme-gadget2", "# acme_gadget12 참고",
     "# qq/ww/x.py", "# ../qq/ww/", "# 라마바", "# 라마바가 한다", "unit 의 크기",
+    "# aa-bb-cc", "# aa_bb_cc 참고", "x aa-bb-cc-dd y",
 ])
 def test_name_detector_flags_synthetic_names(line):
     assert _name_hits(line, {_h(n) for n in SYNTH})
@@ -500,6 +501,7 @@ def test_name_detector_flags_synthetic_names(line):
 @pytest.mark.parametrize("line", [
     "# zzwidgets", "# zz widget", "# acmegadget", "# acme-gadgets", "# acme", "# qq/www", "# qq/x/ww", "# 라마", "# 마바",
     "3 unit의 크기", "3 unit 의 크기", "unit", "# 설명",
+    "# aa-bb", "# bb-cc", "# aa bb cc", "# 라", "# 라 마",
 ])
 def test_name_detector_ignores_near_misses(line):
     assert not _name_hits(line, {_h(n) for n in SYNTH})
@@ -509,3 +511,22 @@ def test_private_ref_uses_the_name_detector(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "PRIVATE_NAME_HASHES", frozenset({_h("zzwidget")}))
     assert _is_private_ref("# zzwidget")
     assert not _is_private_ref("# plain")
+
+
+# --- 해시 파일을 실제로 읽는지(카나리아)와 소금 고정 ---
+CANARY = _u("zzcan¦ary")  # 비공개 이름이 아닌 의미 없는 합성 낱말. 목록 생성 쪽이 해시를 해시 파일에 넣는다
+
+
+def test_salt_is_pinned():
+    assert NAME_SALT == "mie-public-docs:v1:"
+
+
+def test_real_hash_file_is_read_and_contains_the_canary():
+    assert _h(CANARY) in PRIVATE_NAME_HASHES
+    assert _is_private_ref(f"# {CANARY} 확인")
+    assert not _is_private_ref("# zzcanaries 확인")
+
+
+@pytest.mark.parametrize("line", ["kb에서 MB로 바꾼다", "의존성 kb 의 크기", "kb 의 크기를 센다"])
+def test_unit_conversion_sentences_are_not_flagged(line):
+    assert not _is_private_ref(line)
