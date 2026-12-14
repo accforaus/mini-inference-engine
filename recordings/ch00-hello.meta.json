@@ -1,0 +1,33 @@
+{
+  "lab_ref": {
+    "sha": "23ddc3acd1fb3ef8c01554185e3811786cf3bf1a",
+    "tag": null,
+    "dirty": false
+  },
+  "image_id": "sha256:5f3cdafcc6715283d62c8f969168369cfaee2c0686af759c00138ad56408b755",
+  "apt_manifest_sha256": "647e0a82ee43fd94f94634428b5c4e791dd7d6546857e58047a21db0a59d02d2",
+  "recorded_at": "2026-12-14T03:08:12Z",
+  "script": "recordings/ch00-hello.tape",
+  "outputs": [
+    {
+      "name": "ch00-hello.webm",
+      "bytes": 27200,
+      "sha256": "08a36cdf737c785673858a1e731f049616895b4166292f7c805c63ab1e878647"
+    },
+    {
+      "name": "ch00-hello.mp4",
+      "bytes": 21309,
+      "sha256": "f06d8d93a2fa06741c6e1c370888abb9e0355d943e7480ea20044be6ee2ce4df"
+    },
+    {
+      "name": "ch00-hello.png",
+      "bytes": 18976,
+      "sha256": "051a5b584b4664b1b2afd42ed050f08722e5736e3ee99dc2a428270eb899d23a"
+    }
+  ],
+  "transcript": [
+    "echo 안녕하세요, 녹화 환경입니다",
+    "uname -m",
+    "python3 --version"
+  ]
+}

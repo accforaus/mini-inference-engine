@@ -1,0 +1,37 @@
+# 녹화 전용 이미지. 터미널 녹화(VHS)만 담당한다. 패키지 골격의 Dockerfile과 별개다.
+#
+# 공식 VHS 이미지(ghcr.io/charmbracelet/vhs)를 쓰지 않은 이유:
+#  - 그 이미지의 Dockerfile은 debian:stable-slim과 Alpine edge 글꼴을 태그로만 가리켜 재현되지 않는다.
+#  - 한글 고정폭 글꼴(Noto Sans Mono CJK KR)과 pytest가 들어 있지 않다.
+# VHS v2는 ttyd와 headless Chrome 없이 자체 터미널로 그린다(릴리스 노트). 필요한 외부 프로그램은 ffmpeg 하나다.
+
+# debian:12-slim (index digest, 2026-12-14 확인)
+FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ARG VHS_VERSION=2.0.0
+# 출처: https://github.com/charmbracelet/vhs/releases/tag/v2.0.0 의 vhs_2.0.0_Linux_x86_64.tar.gz (GitHub 릴리스 asset digest)
+ARG VHS_SHA256=d6c9a967824f4e324194c042f40bc692dc8441c0d60028d38ec8cb6f4924293b
+
+# fonts-noto-cjk: Noto Sans Mono CJK KR 포함, 라이선스 SIL OFL 1.1 (https://github.com/notofonts/noto-cjk)
+# apt 패키지 버전은 고정하지 않는다(deb.debian.org 의 빌드 시점 최신). 대신 record.sh 가
+# `dpkg-query -W` 목록의 sha256 을 meta.json 의 apt_manifest_sha256 에 기록한다.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates ffmpeg fontconfig fonts-noto-cjk git python3 python3-pytest \
+ && rm -rf /var/lib/apt/lists/*
+
+ADD --checksum=sha256:${VHS_SHA256} \
+    https://github.com/charmbracelet/vhs/releases/download/v${VHS_VERSION}/vhs_${VHS_VERSION}_Linux_x86_64.tar.gz \
+    /tmp/vhs.tar.gz
+RUN mkdir /tmp/vhs && tar -xzf /tmp/vhs.tar.gz -C /tmp/vhs --strip-components=1 \
+ && install -m 0755 /tmp/vhs/vhs /usr/local/bin/vhs \
+ && rm -rf /tmp/vhs /tmp/vhs.tar.gz \
+ && vhs --version
+
+# 기본 실행용 녹화 전용 사용자와 작업 디렉터리. record.sh 는 호스트 uid 로 덮어쓰고 HOME 을 /tmp 로 바꾼다.
+# 화면의 프롬프트와 경로는 tape 가 정한다(`lab$`, /work).
+RUN useradd --uid 1000 --create-home --home-dir /home/lab --shell /bin/bash lab \
+ && mkdir /work && chown lab:lab /work
+USER lab
+ENV HOME=/home/lab LANG=C.UTF-8
+WORKDIR /work
