@@ -1,23 +1,23 @@
 {
   "lab_ref": {
-    "sha": "2cccd612131227ce578a3945c52655e103f4489a",
+    "sha": "23ddc3acd1fb3ef8c01554185e3811786cf3bf1a",
     "tag": null,
     "dirty": false
   },
   "image_id": "sha256:5f3cdafcc6715283d62c8f969168369cfaee2c0686af759c00138ad56408b755",
   "apt_manifest_sha256": "647e0a82ee43fd94f94634428b5c4e791dd7d6546857e58047a21db0a59d02d2",
-  "recorded_at": "2026-12-14T02:53:20Z",
+  "recorded_at": "2026-12-14T03:08:12Z",
   "script": "recordings/ch00-hello.tape",
   "outputs": [
     {
       "name": "ch00-hello.webm",
-      "bytes": 27209,
-      "sha256": "c740925eeb51dc45a12d8c0817d0a42a5ac3a8b7e088b5467ed2dea9496e9c89"
+      "bytes": 27200,
+      "sha256": "08a36cdf737c785673858a1e731f049616895b4166292f7c805c63ab1e878647"
     },
     {
       "name": "ch00-hello.mp4",
-      "bytes": 21454,
-      "sha256": "f9dc7a6fe0ec19921e2ac6686420e687a37e36aaad43703bf050af6b8cd686b7"
+      "bytes": 21309,
+      "sha256": "f06d8d93a2fa06741c6e1c370888abb9e0355d943e7480ea20044be6ee2ce4df"
     },
     {
       "name": "ch00-hello.png",
