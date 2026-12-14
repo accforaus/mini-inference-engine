@@ -14,6 +14,7 @@
   "updateRemoteUserUID": true,
   "containerEnv": {
     "UV_NO_SYNC": "0",
+    "UV_LOCKED": "1",
     "UV_COMPILE_BYTECODE": "0"
   },
   "postCreateCommand": "uv sync --locked"

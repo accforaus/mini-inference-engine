@@ -34,3 +34,10 @@ def test_dockerfile_default_user_stays_root():
     # CI와 docker run은 root 기본 사용자와 /app/.venv에 기대므로 USER를 바꾸지 않는다.
     lines = (ROOT / "Dockerfile").read_text().splitlines()
     assert not any(ln.strip().upper().startswith("USER ") for ln in lines)
+
+
+def test_dev_container_fails_on_lock_mismatch():
+    # uv run이 lock을 조용히 갱신하지 않게 한다. 의존성을 바꿀 때는 uv lock을 명시적으로 돌린다.
+    env = load()["containerEnv"]
+    assert env["UV_LOCKED"] == "1"
+    assert env["UV_NO_SYNC"] == "0"

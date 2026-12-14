@@ -75,11 +75,13 @@ def usable_cores(sysfs_root: Path, proc_cgroup: Path, affinity: int) -> tuple[in
     if rel is None or not base.is_dir():
         return affinity, "cgroup v2를 찾지 못했다. affinity만 반영"
     limit = None
+    found = False
     d = base / rel.strip("/")
     while True:
         f = d / "cpu.max"
         try:
             q = _read_cpu_max(f) if f.is_file() else None
+            found = found or f.is_file()
         except (OSError, ValueError):
             q = None
         if q is not None and (limit is None or q < limit):
@@ -87,6 +89,9 @@ def usable_cores(sysfs_root: Path, proc_cgroup: Path, affinity: int) -> tuple[in
         if d == base:
             break
         d = d.parent
+    if not found:
+        # hybrid(cpu 컨트롤러가 v1) 등. v1 할당량은 읽지 않으므로 조용히 넘기지 않는다.
+        return affinity, f"{base}/{rel.strip('/')}부터 위로 cpu.max를 찾지 못했다(cgroup v1/hybrid일 수 있음). affinity만 반영"
     if limit is None:
         return affinity, None
     return max(1, min(affinity, math.ceil(limit))), None
