@@ -20,4 +20,8 @@ RUN uv sync --locked --no-install-project
 COPY . .
 RUN uv sync --locked
 
+# 레이어로 굳으면서 파일 mtime의 나노초가 사라져 uv run이 매번 프로젝트를 다시 빌드한다.
+# 환경은 위에서 --locked로 맞췄으므로 실행 때는 동기화하지 않는다(오프라인 실행도 가능).
+ENV UV_NO_SYNC=1
+
 CMD ["uv", "run", "pytest", "-m", "not gpu"]
