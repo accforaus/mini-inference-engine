@@ -55,11 +55,13 @@ jobs:
       - name: 3b. 녹화 시험과 meta 커밋 불변식 (녹화 이미지, 녹화 자체는 CI에서 하지 않는다)
         run: |
           scripts/build-rec-image.sh mie-rec:ci
-          # 경로를 좁히거나 선택이 0개가 돼도 통과하지 않게 수집 수 하한을 본다.
-          n=$(docker run --rm -v "$PWD:/work" -w /work mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache --co -q recordings | grep -c '::')
-          echo "recording tests collected: $n"
-          test "$n" -ge 82
-          docker run --rm -v "$PWD:/work" -w /work mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache recordings
+          # 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(-k 등으로 일부만 돌리면 실패).
+          out="$RUNNER_TEMP/rec"
+          mkdir -p "$out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -v "$out:/out" -w /work \
+            mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache --junitxml=/out/rec-junit.xml recordings
+          docker run --rm --user "$(id -u):$(id -g)" -v "$out:/out:ro" -v "$PWD:/workspace:ro" -w /workspace \
+            mie:ci python3 -I scripts/check_junit_count.py /out/rec-junit.xml 82
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
             mie:ci python3 -I recordings/check_meta_commit.py
 

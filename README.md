@@ -41,6 +41,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
 
 버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다. apt 패키지는 버전을 고정하지 않고, 빌드 때 남긴 설치 목록(`/etc/mie/apt-manifest.txt`)의 sha256을 `mie env`의 `apt_manifest_sha256`으로 기록합니다.
 
+apt 버전 고정 여부는 시험(`tests/_dockerfile.py`)이 Dockerfile을 정적으로 읽어 확인합니다. 정적 검사로 막지 못하는 형태는 `eval`로 감싼 명령, `ONBUILD RUN`, `xargs`로 인자를 받는 설치, 셸 함수로 감싼 설치입니다. 이런 형태로 apt를 설치하지 않습니다.
+
 저장소를 컨테이너에 마운트해 git이나 증거 수집(`evidence run`)을 쓸 때는 둘 중 하나로 실행합니다. 이미지의 git은 소유자 검사(`safe.directory`)를 `/app`과 `/workspace`에만 열어 두었기 때문에, root로 다른 경로에 마운트하면 git이 거부합니다.
 
 ```bash

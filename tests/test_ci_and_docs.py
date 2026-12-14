@@ -43,7 +43,7 @@ def test_recording_pytest_overrides_cache_dir():
 def test_ci_checks_executed_recording_test_floor():
     # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(리뷰 LOW-20: -k 우회).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert "--co" not in ci
+    assert not re.search(r"--co\b", ci)  # GPU 집계의 --collect-only는 대상이 아니다
     run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln)]
     assert len(run_lines) == 1, run_lines
     assert "--junitxml=/out/rec-junit.xml" in run_lines[0]
