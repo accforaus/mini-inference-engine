@@ -6,6 +6,7 @@
 """
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -108,16 +109,25 @@ def test_scan_includes_this_file_and_dockerfile_variants():
             assert name in scanned, name
 
 
-def test_unscanned_files_are_known():
-    # 검사에서 빠지는 파일이 조용히 늘지 않게 한다(이진 파일, 잠금 파일, 자동 생성 목록만 빠진다).
-    binary_suffixes = {".png", ".webm", ".mp4", ".gif", ".jpg"}
-    unknown = [
-        str(rel)
-        for rel, path in _all_files()
-        if not _is_text_file(path) and path.name not in SKIP_FILES and not path.name.endswith(".apt-manifest.txt")
-        and path.suffix not in binary_suffixes
+BINARY_SUFFIXES = {".png", ".webm", ".mp4", ".gif", ".jpg"}
+
+
+def _unknown_files(paths):
+    """검사에서 빠지는데 이유도 없는 파일(이진 파일, 잠금 파일, 자동 생성 목록만 빠질 수 있다)."""
+    return [
+        str(p)
+        for p in paths
+        if not _is_text_file(p) and p.name not in SKIP_FILES and not p.name.endswith(".apt-manifest.txt")
+        and p.suffix not in BINARY_SUFFIXES
     ]
-    assert unknown == [], unknown
+
+
+def test_unscanned_files_are_known():
+    assert _unknown_files(path for _, path in _all_files()) == []
+
+
+def test_unknown_file_checker_flags_new_extensions():
+    assert _unknown_files([Path("sim/x.ts"), Path("a.PNG".lower()), Path("uv.lock"), Path("Dockerfile.rec"), Path("x.apt-manifest.txt")]) == ["sim/x.ts"]
 
 
 CASES_CAUGHT = [
@@ -138,7 +148,7 @@ CASES_ORDINARY = [
     "dtype bf16", "LOWER = 1", "head_dim=64", "# 마지막 줄의 JSON을 읽는 외부 수집 도구",
     "MEDIAN_MIN_N = 10", "D-type", "ADRESS",
     # 앞으로 lab 글에 나올 만한 줄. 예외 표시 없이 통과해야 한다.
-    "head dim D64", "head dim (D64)", "Cloudflare D1 데이터베이스", "D1, D2 데이터베이스", "D2: 다이어그램",
+    "head dim D64", "head dim (D64)", "리뷰 반영 PR", "(D64) 헤드 차원", "INFO 3: 파일", "verifier 검증 단계", "Cloudflare D1 데이터베이스", "D1, D2 데이터베이스", "D2: 다이어그램",
     "D3.js로 그린 그림", "D2 다이어그램", "D7 화음",
     "L1 48 kb 캐시", "kv: 128 kb", "kb = k * b", "처리량 10 KB/s", "KB/s 단위", "128kb", "kb 단위로 센다", "kb, mb, gb 단위",
     "1 KB의 메모리", "블록 크기 4 KB의 페이지", "16 kb의 블록", "L1 캐시는 32 KB의 용량입니다",
@@ -174,6 +184,8 @@ CASES_CAUGHT_MORE = [
     # 좁힌 뒤에도 잡혀야 하는 번호 표기
     "# D¦22 결정에 따름", "# D¦10-2 결정", "# M¦ED 6 지적", "# I¦NFO-3 반영", "# H¦IGH-1 대응", "# AD¦R-1", "# ad¦r 11",
     "# 리¦뷰 C05 반영", "# 3차 리¦뷰", "# r3 리¦뷰", "# review ¦C05", "# Review ¦round 3", "# 결정 ¦기록 11번", "# 결정 ¦기록에 따라",
+    # 오탐이 늘지 않는 선에서 되살린 표기(r2 리뷰)
+    "# (D¦22)", "# M¦ED 6: 반영", "# verifier 검¦증 통과", "# verifier 검¦증 결과", "# 리¦뷰 반영",
 ]
 
 
@@ -310,6 +322,7 @@ def _bad_endings(lines):
 
 @pytest.mark.parametrize("text", [
     "않음.", "않는다", "않습니다(용량이 크다).", "않는다:", "한다.", "했다.", "기록함.", "쓴다)", "되지 않는다!",
+    "| 쓴다 | 값 |", "| 항목 | 쓴다 |",
 ])
 def test_sentence_ending_checker_flags(text):
     assert _bad_endings([text]) != []
@@ -407,3 +420,49 @@ def test_pyproject_description_uses_public_name():
 def test_build_rec_image_comment_names_the_flag():
     head = (ROOT / "scripts" / "build-rec-image.sh").read_text().splitlines()[:5]
     assert any("--provenance=false" in line and line.startswith("#") for line in head)
+
+
+# --- 비공개 이름은 해시로만 둔다 ---
+import hashlib
+
+NAME_HASH_FILE = ROOT / "tests" / "private_name_hashes.txt"
+EXPECTED_NAME_HASH_COUNT = 0   # GREEN 에서 실제 값으로 고정한다
+EXPECTED_NAME_HASH_DIGEST = ""  # 파일 전체의 sha256. 해시를 지우거나 바꾸면 실패한다
+
+
+def _h(name):
+    return hashlib.sha256((NAME_SALT + name).encode()).hexdigest()
+
+
+def test_name_hash_file_is_hex_sorted_unique_and_pinned():
+    lines = [ln for ln in NAME_HASH_FILE.read_text().splitlines() if ln and not ln.startswith("#")]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", ln) for ln in lines)
+    assert lines == sorted(set(lines))
+    assert len(lines) == EXPECTED_NAME_HASH_COUNT
+    assert hashlib.sha256(NAME_HASH_FILE.read_bytes()).hexdigest() == EXPECTED_NAME_HASH_DIGEST
+
+
+SYNTH = ("zzwidget", "acme-gadget", "acme gadget", "qq/ww", "라마바", "unit 의")
+
+
+@pytest.mark.parametrize("line", [
+    "# zzwidget 사용", "ZZWidget 이다", "# ＺＺＷＩＤＧＥＴ", "x zzwidget-core y", "zz-widget 이 아님 zzwidget",
+    "# acme-gadget", "# acme_gadget", "# Acme-Gadget", "# acme  gadget", "# acme-gadget2", "# acme_gadget12 참고",
+    "# qq/ww/x.py", "# ../qq/ww/", "# 라마바", "# 라마바가 한다", "unit 의 크기",
+])
+def test_name_detector_flags_synthetic_names(line):
+    assert _name_hits(line, {_h(n) for n in SYNTH})
+
+
+@pytest.mark.parametrize("line", [
+    "# zzwidgets", "# zz widget", "# acmegadget", "# acme-gadgets", "# acme", "# qq/www", "# qq/x/ww", "# 라마", "# 마바",
+    "3 unit의 크기", "3 unit 의 크기", "unit", "# 설명",
+])
+def test_name_detector_ignores_near_misses(line):
+    assert not _name_hits(line, {_h(n) for n in SYNTH})
+
+
+def test_private_ref_uses_the_name_detector(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "PRIVATE_NAME_HASHES", frozenset({_h("zzwidget")}))
+    assert _is_private_ref("# zzwidget")
+    assert not _is_private_ref("# plain")
