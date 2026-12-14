@@ -72,10 +72,22 @@ def test_prng_vector_seeds():
     doc = json.loads((ROOT / "vectors" / "prng.json").read_text())
     seeds = {c["input"]["seed"] for c in doc["cases"]}
     # TS의 `| 0`, `>>> 0` 처리 차이가 드러나기 쉬운 경계 seed.
-    assert {0, 1, 2**31, 2**32 - 1} <= seeds
+    # 0x6D2B79F5는 첫 상태 갱신에서 상태가 2배가 되는 seed다.
+    assert {0, 1, 2**31, 0x6D2B79F5, 2**32 - 1} <= seeds
     for c in doc["cases"]:
         assert c["input"]["count"] >= 100
+        assert set(c["expected"]) == {"u32", "float"}
         assert len(c["expected"]["u32"]) == c["input"]["count"]
+        assert len(c["expected"]["float"]) == c["input"]["count"]
+
+
+def test_prng_float_vectors_are_exact_u32_over_2_32():
+    doc = json.loads((ROOT / "vectors" / "prng.json").read_text())
+    for c in doc["cases"]:
+        for u, f in zip(c["expected"]["u32"], c["expected"]["float"]):
+            # u32 / 2^32는 float64로 정확히 표현되므로 같음으로 비교한다.
+            assert f == u / 2**32
+            assert 0.0 <= f < 1.0
 
 
 def test_prng_vectors_match_reference():
@@ -104,3 +116,15 @@ def test_kv_vectors_cover_boundaries_and_dtypes():
     # 사이트(TS number)에서 정확히 표현되는 범위로 제한한다.
     assert max(values) == 2**53 - 1
     assert any(v > 2**32 for v in values)
+
+
+KV_KEYS = {"bytes", "k_bytes", "v_bytes", "per_token_bytes", "per_layer_bytes"}
+
+
+def test_kv_vectors_expected_breakdown():
+    from sim.kv_cache import kv_breakdown
+
+    doc = json.loads((ROOT / "vectors" / "kv_cache.json").read_text())
+    for c in doc["cases"]:
+        assert set(c["expected"]) == KV_KEYS
+        assert c["expected"] == kv_breakdown(**c["input"])

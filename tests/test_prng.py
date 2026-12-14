@@ -60,3 +60,11 @@ def test_same_seed_same_sequence_different_seed_differs():
 def test_rejects_bad_seed(seed):
     with pytest.raises((ValueError, TypeError)):
         Mulberry32(seed)
+
+
+def test_rejects_negative_seed():
+    # TS는 `>>> 0`으로 음수를 감싸지만, Python 기준 구현은 입력 오류로 본다.
+    with pytest.raises(ValueError):
+        Mulberry32(-1)
+    with pytest.raises(ValueError):
+        Mulberry32(-(2**31))
