@@ -50,9 +50,11 @@ def test_kv_bytes_rejects_bad_input(args):
 def check_env_schema(doc):
     assert set(doc) == {"cpu", "python", "packages", "os", "arch", "notes"}
     cpu = doc["cpu"]
-    assert set(cpu) == {"model", "logical_cores", "llc"}
+    assert set(cpu) == {"model", "logical_cores", "usable_cores", "llc"}
     assert cpu["model"] is None or isinstance(cpu["model"], str)
     assert isinstance(cpu["logical_cores"], int) and cpu["logical_cores"] >= 1
+    assert isinstance(cpu["usable_cores"], int)
+    assert 1 <= cpu["usable_cores"] <= cpu["logical_cores"]
     if cpu["llc"] is not None:
         assert set(cpu["llc"]) == {"level", "size_bytes", "type", "shared_cpu_list"}
         assert isinstance(cpu["llc"]["level"], int)
@@ -118,3 +120,97 @@ def test_cpu_model_from_cpuinfo(tmp_path):
     model, reason = sysinfo.read_cpu_model(p)
     assert model == "Example CPU @ 3.0GHz"
     assert reason is None
+
+
+KV_ARGS = ["--layers", "30", "--kv-heads", "3", "--head-dim", "64",
+           "--seq", "2048", "--batch", "1", "--dtype", "bf16"]
+
+
+def test_kv_bytes_json_last_line():
+    r = run_cli("kv-bytes", *KV_ARGS, "--json")
+    assert r.returncode == 0, r.stderr
+    last = [ln for ln in r.stdout.splitlines() if ln.strip()][-1]
+    doc = json.loads(last)
+    assert doc == {
+        "value": 47185920,
+        "unit": "B",
+        "params": {"layers": 30, "kv_heads": 3, "head_dim": 64, "seq": 2048,
+                   "batch": 1, "dtype": "bf16"},
+    }
+    assert type(doc["value"]) is int
+
+
+def test_kv_bytes_json_matches_evidence_contract():
+    # kb tools/evidence.py _parse_last_line과 같은 조건: 마지막 비어 있지 않은 줄이
+    # JSON 객체이고 value가 bool이 아닌 유한한 숫자다.
+    r = run_cli("kv-bytes", *KV_ARGS, "--json")
+    obj = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
+    assert isinstance(obj, dict)
+    assert isinstance(obj["value"], int) and not isinstance(obj["value"], bool)
+
+
+def test_kv_bytes_json_bad_input_no_stdout():
+    r = run_cli("kv-bytes", *KV_ARGS[:-1], "int8", "--json")
+    assert r.returncode == 2
+    assert r.stdout == ""
+
+
+def make_cgroup(root, rel, cpu_max):
+    d = root / "fs/cgroup" / rel
+    d.mkdir(parents=True, exist_ok=True)
+    if cpu_max is not None:
+        (d / "cpu.max").write_text(cpu_max + "\n")
+
+
+def test_usable_cores_quota_two(tmp_path):
+    make_cgroup(tmp_path, "", "200000 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    n, reason = sysinfo.usable_cores(tmp_path, proc, affinity=64)
+    assert (n, reason) == (2, None)
+
+
+def test_usable_cores_fractional_quota_rounds_up(tmp_path):
+    make_cgroup(tmp_path, "", "150000 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=64)[0] == 2
+
+
+def test_usable_cores_tiny_quota_is_at_least_one(tmp_path):
+    make_cgroup(tmp_path, "", "1000 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=64)[0] == 1
+
+
+def test_usable_cores_max_means_affinity(tmp_path):
+    make_cgroup(tmp_path, "", "max 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=6) == (6, None)
+
+
+def test_usable_cores_affinity_smaller_than_quota(tmp_path):
+    make_cgroup(tmp_path, "", "800000 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=3)[0] == 3
+
+
+def test_usable_cores_tightest_ancestor_wins(tmp_path):
+    # 호스트처럼 하위 cgroup에 있으면 조상까지 올라가며 가장 작은 한도를 쓴다.
+    make_cgroup(tmp_path, "", None)
+    make_cgroup(tmp_path, "a", "300000 100000")
+    make_cgroup(tmp_path, "a/b", "max 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/a/b\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=64)[0] == 3
+
+
+def test_usable_cores_no_cgroup_v2_falls_back_with_reason(tmp_path):
+    proc = tmp_path / "cgroup"
+    proc.write_text("12:cpu,cpuacct:/docker/abc\n")
+    n, reason = sysinfo.usable_cores(tmp_path, proc, affinity=5)
+    assert n == 5
+    assert reason
