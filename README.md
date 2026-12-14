@@ -46,8 +46,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
 ```bash
 # 1) 호스트 uid로 실행 (마운트 경로는 자유)
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/lab" -w /lab mie:stage0 git status
-# 2) root로 실행할 때는 /workspace에 마운트
-docker run --rm -v "$PWD:/workspace" -w /workspace mie:stage0 git status
+# 2) root로 실행할 때는 /workspace에 읽기 전용으로 마운트(호스트에 root 소유 파일을 남기지 않는다)
+docker run --rm -v "$PWD:/workspace:ro" -w /workspace mie:stage0 git status
 ```
 
 ## 태그 규칙
