@@ -104,7 +104,7 @@ meta.json은 자기 커밋의 SHA를 담을 수 없다. 그래서 다음 순서�
 2. X에서 `scripts/record.sh`를 돌린다(`lab_ref.sha` = X, `lab_ref.tag` = X에 걸린 태그).
 3. meta.json과 apt-manifest.txt만 바꾼 커밋 X+1을 올린다.
 
-즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`(과 짝인 `recordings/*.apt-manifest.txt`)뿐이다. meta.json은 merge가 아닌 커밋으로만 바꾼다. merge 커밋은 meta.json을 부모 중 하나의 것 그대로 가져올 수만 있고(없는 상태 포함), 충돌을 손으로 해소해 새 내용을 만들면 위반이다. 충돌하면 한쪽 부모의 meta.json을 택한 뒤 다시 녹화해서 새 커밋으로 올린다. `recordings/check_meta_commit.py`가 모든 ref의 모든 커밋을 검사한다(비머지 커밋: 부모 = `lab_ref.sha`, 변경 파일은 meta.json과 apt-manifest.txt뿐, meta를 지우는 커밋도 같다, `dirty`는 false, 짝인 apt-manifest.txt의 sha256 = meta의 `apt_manifest_sha256`. 머지 커밋: meta.json과 apt-manifest.txt가 부모 중 하나의 것 그대로여야 한다). apt-manifest를 커밋하기 전의 첫 두 녹화 커밋(`0c2da28`, `1d982ee`)만 해시 대조에서 면제하며, 목록은 `check_meta_commit.py`의 `LEGACY`에 있다. 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.
+즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`(과 짝인 `recordings/*.apt-manifest.txt`)뿐이다. meta.json은 merge가 아닌 커밋으로만 바꾼다. merge 커밋은 meta.json을 부모 중 하나의 것 그대로 가져올 수만 있고(없는 상태 포함), 충돌을 손으로 해소해 새 내용을 만들면 위반이다. 충돌하면 한쪽 부모의 meta.json을 택한 뒤 다시 녹화해서 새 커밋으로 올린다. `recordings/check_meta_commit.py`가 모든 ref의 모든 커밋을 검사한다(비머지 커밋: 부모 = `lab_ref.sha`, 변경 파일은 meta.json과 apt-manifest.txt뿐, meta를 지우는 커밋도 같다, `dirty`는 false, 짝인 apt-manifest.txt의 sha256 = meta의 `apt_manifest_sha256`. 머지 커밋: meta.json과 apt-manifest.txt가 부모 중 하나의 것 그대로여야 하고, 첫 부모와 달라진 쌍에는 해시 대조를 적용한다. 짝 meta.json이 없는 apt-manifest.txt는 모든 커밋에서 위반이다). apt-manifest를 커밋하기 전의 첫 두 녹화 커밋(`0c2da28`, `1d982ee`)만 해시 대조에서 면제하며, 목록은 `check_meta_commit.py`의 `LEGACY`에 있다. 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.
 
 ## 라이선스
 
