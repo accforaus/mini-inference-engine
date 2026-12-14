@@ -3,6 +3,8 @@ name = "mini-inference-engine"
 version = "0.0.0"
 description = "kclee.dev Series 01 (LLM Inference Engineering) lab"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy==2.5.5",
