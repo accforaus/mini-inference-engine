@@ -13,10 +13,11 @@ ARG VHS_VERSION=2.0.0
 ARG VHS_SHA256=d6c9a967824f4e324194c042f40bc692dc8441c0d60028d38ec8cb6f4924293b
 
 # fonts-noto-cjk: Noto Sans Mono CJK KR 포함, 라이선스 SIL OFL 1.1 (https://github.com/notofonts/noto-cjk)
-# 패키지 버전은 베이스 이미지 digest 시점의 Debian 12 저장소 값으로 정해진다.
+# apt 패키지 버전은 고정하지 않는다(deb.debian.org 의 빌드 시점 최신). 대신 record.sh 가
+# `dpkg-query -W` 목록의 sha256 을 meta.json 의 apt_manifest_sha256 에 기록한다.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates ffmpeg fontconfig fonts-noto-cjk python3 python3-pytest \
+      bash ca-certificates ffmpeg fontconfig fonts-noto-cjk git python3 python3-pytest \
  && rm -rf /var/lib/apt/lists/*
 
 ADD --checksum=sha256:${VHS_SHA256} \
@@ -27,7 +28,8 @@ RUN mkdir /tmp/vhs && tar -xzf /tmp/vhs.tar.gz -C /tmp/vhs --strip-components=1 
  && rm -rf /tmp/vhs /tmp/vhs.tar.gz \
  && vhs --version
 
-# 개인 경로가 화면에 나오지 않도록 녹화 전용 사용자와 작업 디렉터리를 쓴다.
+# 기본 실행용 녹화 전용 사용자와 작업 디렉터리. record.sh 는 호스트 uid 로 덮어쓰고 HOME 을 /tmp 로 바꾼다.
+# 화면의 프롬프트와 경로는 tape 가 정한다(`lab$`, /work).
 RUN useradd --uid 1000 --create-home --home-dir /home/lab --shell /bin/bash lab \
  && mkdir /work && chown lab:lab /work
 USER lab

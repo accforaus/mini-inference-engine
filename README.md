@@ -7,10 +7,19 @@ kclee.dev Series 01 (LLM Inference Engineering) lab 저장소. 챕터마다 태�
 터미널 장면은 VHS(`.tape` 스크립트)로 컨테이너 안에서 녹화한다(ADR-0011). 호스트에는 vhs나 ffmpeg를 설치하지 않는다.
 
 ```bash
-scripts/record.sh recordings/ch00-hello.tape
+scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, 저장소의 recordings/ 안 .tape 만 받는다
 ```
 
-이 명령은 `Dockerfile.rec`로 녹화 이미지를 빌드하고, 컨테이너 안에서 `vhs`를 실행한 뒤 `recordings/<장면>.meta.json`을 만든다. 영상 하나라도 3MB(3,000,000바이트)를 넘으면 exit 1로 끝난다. 시험은 `docker run --rm -v "$PWD:/work" mie-rec:local python3 -m pytest recordings`로 돌린다(`scripts/record.sh`를 한 번 실행하면 이미지가 만들어진다).
+이 명령은 `Dockerfile.rec`로 녹화 이미지를 빌드하고(실행마다 고유 태그 `mie-rec:<sha12>-<pid>`, 끝나면 그 태그만 삭제), 네트워크 없는 컨테이너 안에서 `vhs`를 실행한다. 이어서 영상 크기를 검사하고, 통과하면 `recordings/<장면>.meta.json`을 만든다. 영상 하나라도 3MB(3,000,000바이트)를 넘으면 meta.json을 쓰지 않고 exit 1로 끝난다.
+
+시험과 검사:
+
+```bash
+scripts/build-rec-image.sh mie-rec:dev
+docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest recordings   # 컨테이너 안 시험
+scripts/verify-image-id.sh                  # 같은 Dockerfile 을 두 번 빌드해 image_id 가 같은지(호스트의 docker 필요)
+python3 recordings/check_meta_commit.py     # 커밋된 meta.json 의 불변식(아래)
+```
 
 규칙:
 
@@ -18,13 +27,29 @@ scripts/record.sh recordings/ch00-hello.tape
 - 프롬프트는 녹화 전용 값(`lab$`)으로 바꾸고, 호스트명은 `lab`, 작업 디렉터리는 `/work`다. 회사 이름, 사내 호스트명, 개인 경로가 화면에 나오면 안 된다. 포스터 PNG를 열어 확인한다.
 - 사이트에는 WebM/MP4와 포스터 PNG를 쓴다. GIF는 이 README용으로만 만든다.
 - 녹화 화면의 수치는 증거가 아니다. 본문 수치는 증거 레코드(`<Measured>`)로만 쓴다.
+- `transcript`에는 실행한 명령만 담긴다. 핵심 출력은 사이트의 대본 쪽에서 채운다.
 
 산출물:
 
 | 경로 | 내용 | git |
 |---|---|---|
 | `recordings/<장면>.tape` | 녹화 스크립트 | 커밋 |
-| `recordings/<장면>.meta.json` | lab ref, 이미지 digest, 녹화 시각, 스크립트, 산출물 크기·sha256, 실행 명령 | 커밋 |
+| `recordings/<장면>.meta.json` | lab_ref, image_id, apt_manifest_sha256, 녹화 시각, 스크립트, 산출물 크기·sha256, 실행 명령 | 커밋 |
 | `recordings/out/<장면>.webm`, `.mp4`, `.png` | 영상과 포스터 | 무시(`recordings/out/`) |
+| `recordings/out/apt-manifest.txt` | 이미지 안 `dpkg-query -W` 전체 목록 | 무시 |
 
-`image_digest`는 로컬에서 빌드한 이미지의 ID(config digest)다. 레지스트리에 올리지 않았으므로 레지스트리 digest가 아니다. `lab_ref.dirty`가 `true`이면 작업 트리에 커밋되지 않은 변경이 있는 상태에서 녹화했다는 뜻이다.
+### meta.json의 의미
+
+- `image_id`: 로컬에서 빌드한 이미지의 ID(`docker image inspect --format '{{.Id}}'`)다. **레지스트리 digest가 아니다.** 같은 Dockerfile과 같은 빌드 캐시라면 같은 값이 나오도록 `--provenance=false`로 빌드한다. 캐시가 없는 장비에서 다시 빌드하면 값이 달라질 수 있다.
+- `apt_manifest_sha256`: apt 패키지 버전은 고정하지 않고 기록한다. 빌드 시점의 `dpkg-query -W` 목록의 sha256이고, 전체 목록은 `recordings/out/apt-manifest.txt`에 있다. 베이스 이미지와 VHS 바이너리는 digest와 sha256으로 고정한다.
+- `lab_ref.sha`는 녹화한 코드 커밋이다. `lab_ref.dirty`는 녹화할 때 `recordings/out/`과 `recordings/*.meta.json` 밖에 커밋되지 않은 변경이 있었는지 나타낸다.
+
+### 커밋 불변식
+
+meta.json은 자기 커밋의 SHA를 담을 수 없다. 그래서 다음 순서를 지킨다.
+
+1. 코드 커밋 X를 만든다. 장 태그(`chNN`)는 이 커밋 X에 건다.
+2. X에서 `scripts/record.sh`를 돌린다(`lab_ref.sha` = X, `lab_ref.tag` = X에 걸린 태그).
+3. meta.json만 바꾼 커밋 X+1을 올린다.
+
+즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`뿐이다. `recordings/check_meta_commit.py`가 meta.json을 바꾼 모든 커밋에서 이를 검사한다(부모 = `lab_ref.sha`, 변경 파일은 meta.json뿐, `dirty`는 false). 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.

@@ -1,5 +1,6 @@
 """meta.json 스키마와 3MB 검사 시험. 컨테이너 안에서 `pytest recordings` 로 돌린다."""
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -27,8 +28,9 @@ Type " -m"
 Enter
 Type "never-entered"
 """
-ENV = {"LAB_SHA": "a" * 40, "IMAGE_DIGEST": "sha256:" + "b" * 64, "LAB_DIRTY": "0"}
+ENV = {"LAB_SHA": "a" * 40, "IMAGE_ID": "sha256:" + "b" * 64, "LAB_DIRTY": "0"}
 NOW = datetime(2026, 12, 14, 7, 30, 5, tzinfo=timezone.utc)
+MANIFEST = b"ffmpeg\t7:5.1.9\nfonts-noto-cjk\t1:2022\n"
 
 
 @pytest.fixture
@@ -40,7 +42,12 @@ def tape(tmp_path, monkeypatch):
     (out / "x.webm").write_bytes(b"w" * 10)
     (out / "x.mp4").write_bytes(b"m" * 20)
     (out / "x.png").write_bytes(b"p" * 5)
+    (out / "apt-manifest.txt").write_bytes(MANIFEST)
     return Path("recordings/x.tape")
+
+
+def test_limit_is_decimal_3mb():
+    assert meta.MAX_VIDEO_BYTES == 3_000_000
 
 
 def test_parse_tape_skips_hidden_and_unfinished_lines():
@@ -55,8 +62,17 @@ def test_build_meta_is_valid_and_complete(tape):
     assert m["recorded_at"] == "2026-12-14T07:30:05Z"
     assert m["script"] == "recordings/x.tape"
     assert m["lab_ref"] == {"sha": "a" * 40, "tag": None, "dirty": False}
+    assert m["image_id"] == ENV["IMAGE_ID"]
+    assert "image_digest" not in m
+    assert m["apt_manifest_sha256"] == hashlib.sha256(MANIFEST).hexdigest()
     assert [o["name"] for o in m["outputs"]] == ["x.webm", "x.mp4", "x.png"]
     assert [o["bytes"] for o in m["outputs"]] == [10, 20, 5]
+
+
+def test_sha256_is_of_content_not_name(tape):
+    m = meta.build_meta(tape, env=ENV, now=NOW)
+    assert m["outputs"][0]["sha256"] == hashlib.sha256(b"w" * 10).hexdigest()
+    assert m["outputs"][1]["sha256"] == hashlib.sha256(b"m" * 20).hexdigest()
 
 
 def test_tag_is_recorded_when_present(tape):
@@ -64,16 +80,36 @@ def test_tag_is_recorded_when_present(tape):
     assert m["lab_ref"]["tag"] == "ch04"
 
 
+def test_empty_tag_becomes_null(tape):
+    # record.sh 는 태그가 없을 때 LAB_TAG="" 를 넘긴다.
+    m = meta.build_meta(tape, env={**ENV, "LAB_TAG": ""}, now=NOW)
+    assert m["lab_ref"]["tag"] is None
+
+
+def test_dirty_flag_is_true_when_env_says_so(tape):
+    m = meta.build_meta(tape, env={**ENV, "LAB_DIRTY": "1"}, now=NOW)
+    assert m["lab_ref"]["dirty"] is True
+
+
+def test_missing_manifest_is_an_error(tape):
+    Path("recordings/out/apt-manifest.txt").unlink()
+    with pytest.raises(FileNotFoundError):
+        meta.build_meta(tape, env=ENV, now=NOW)
+
+
 @pytest.mark.parametrize("mutate", [
-    lambda m: m.pop("image_digest"),
+    lambda m: m.pop("image_id"),
+    lambda m: m.pop("apt_manifest_sha256"),
     lambda m: m.update(extra=1),
     lambda m: m["lab_ref"].update(sha="abc"),
-    lambda m: m.update(image_digest="b" * 64),
+    lambda m: m.update(image_id="b" * 64),
+    lambda m: m.update(apt_manifest_sha256="zz"),
     lambda m: m.update(recorded_at="2026-12-14T07:30:05+00:00"),
     lambda m: m.update(recorded_at="2026-12-14t07:30:05z"),
     lambda m: m.update(script="recordings/x.sh"),
     lambda m: m.update(outputs=[]),
     lambda m: m["outputs"][0].update(bytes=0),
+    lambda m: m["outputs"][0].update(bytes=True),
     lambda m: m["outputs"][0].update(sha256="zz"),
     lambda m: m.update(transcript=[]),
 ])
@@ -85,31 +121,35 @@ def test_validate_rejects_broken_meta(tape, mutate):
 
 
 def test_size_check_boundary(tape):
-    m = meta.build_meta(tape, env=ENV, now=NOW)
     out = Path("recordings/out")
-    (out / "x.webm").write_bytes(b"0" * meta.MAX_VIDEO_BYTES)
-    assert meta.oversized(m, out) == []
-    (out / "x.webm").write_bytes(b"0" * (meta.MAX_VIDEO_BYTES + 1))
-    assert meta.oversized(m, out) == [("x.webm", meta.MAX_VIDEO_BYTES + 1)]
+    (out / "x.webm").write_bytes(b"0" * 3_000_000)
+    assert meta.oversized(meta.output_files(tape)) == []
+    (out / "x.webm").write_bytes(b"0" * 3_000_001)
+    assert meta.oversized(meta.output_files(tape)) == [("x.webm", 3_000_001)]
 
 
-def test_size_check_reads_disk_not_meta_and_ignores_poster(tape):
-    m = meta.build_meta(tape, env=ENV, now=NOW)
-    out = Path("recordings/out")
-    (out / "x.png").write_bytes(b"0" * (meta.MAX_VIDEO_BYTES + 1))  # 포스터는 한도 대상이 아니다
-    (out / "x.mp4").write_bytes(b"0" * (meta.MAX_VIDEO_BYTES + 5))  # meta 에 적힌 20바이트와 무관하게 실제 크기를 잰다
-    assert meta.oversized(m, out) == [("x.mp4", meta.MAX_VIDEO_BYTES + 5)]
+def test_size_check_ignores_poster(tape):
+    Path("recordings/out/x.png").write_bytes(b"0" * 3_000_001)
+    assert meta.oversized(meta.output_files(tape)) == []
 
 
-def test_cli_exit_codes(tape):
+def test_size_check_covers_outputs_in_other_dirs(tape):
+    other = Path("recordings/out2")
+    other.mkdir()
+    Path(tape).write_text(TAPE + "Output recordings/out2/y.webm\n", encoding="utf-8")
+    (other / "y.webm").write_bytes(b"0" * 3_000_001)
+    assert meta.oversized(meta.output_files(tape)) == [("y.webm", 3_000_001)]
+
+
+def test_cli_exit_codes_and_no_meta_on_oversize(tape):
     script = str(Path(meta.__file__))
     env = {**ENV, "PATH": "/usr/bin:/bin"}
     run = lambda *a: subprocess.run([sys.executable, "-I", script, *a], env=env, capture_output=True, text=True)
+    assert run("check", str(tape)).returncode == 0
     assert run("make", str(tape)).returncode == 0
     written = json.loads(Path("recordings/x.meta.json").read_text(encoding="utf-8"))
     assert meta.validate_meta(written) == []
-    assert run("check", str(tape)).returncode == 0
-    Path("recordings/out/x.mp4").write_bytes(b"0" * (meta.MAX_VIDEO_BYTES + 1))
+    Path("recordings/out/x.mp4").write_bytes(b"0" * 3_000_001)
     r = run("check", str(tape))
     assert r.returncode == 1 and "x.mp4" in r.stderr
     assert run("bogus", str(tape)).returncode == 2

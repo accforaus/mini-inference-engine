@@ -1,9 +1,10 @@
 """녹화 메타데이터 생성과 크기 검사. 표준 라이브러리만 쓴다.
 
 사용:
+  python3 recordings/meta.py check <tape>  # 영상이 한도를 넘으면 종료 코드 1 (디스크의 실제 크기)
   python3 recordings/meta.py make <tape>   # <tape 이름>.meta.json 을 쓴다
-  python3 recordings/meta.py check <tape>  # 영상이 한도를 넘으면 종료 코드 1
-환경 변수(record.sh 가 넘긴다): LAB_SHA, LAB_TAG(선택), LAB_DIRTY(0/1), IMAGE_DIGEST
+환경 변수(record.sh 가 넘긴다): LAB_SHA, LAB_TAG(선택), LAB_DIRTY(0/1), IMAGE_ID
+apt 목록은 첫 Output 과 같은 디렉터리의 apt-manifest.txt 에서 읽는다(record.sh 가 dpkg-query -W 로 만든다).
 """
 import hashlib
 import json
@@ -15,9 +16,10 @@ from pathlib import Path
 
 MAX_VIDEO_BYTES = 3_000_000  # ADR-0011: 영상 하나 3MB. 3MiB 가 아니라 10진 3MB 로 더 엄격하게 잡는다.
 VIDEO_EXT = {".webm", ".mp4"}
-META_FIELDS = {"lab_ref", "image_digest", "recorded_at", "script", "outputs", "transcript"}
+META_FIELDS = {"lab_ref", "image_id", "apt_manifest_sha256", "recorded_at", "script", "outputs", "transcript"}
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
-IMAGE_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RECORDED_AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
@@ -52,16 +54,24 @@ def describe_file(path):
     return {"name": Path(path).name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def build_meta(tape_path, env=None, now=None):
-    env = os.environ if env is None else env
-    tape = Path(tape_path)
-    outputs, transcript = parse_tape(tape.read_text(encoding="utf-8"))
+def output_files(tape_path):
+    """tape 가 만드는 파일 경로 목록. Output 줄 + 같은 이름의 포스터 png(있으면)."""
+    outputs, _ = parse_tape(Path(tape_path).read_text(encoding="utf-8"))
     files = [Path(o) for o in outputs]
     # 포스터는 Screenshot 으로 만들고 Output 줄에 없을 수 있으므로 같은 이름의 png 가 있으면 포함한다.
     for o in outputs:
         png = Path(o).with_suffix(".png")
         if png.exists() and png not in files:
             files.append(png)
+    return files
+
+
+def build_meta(tape_path, env=None, now=None):
+    env = os.environ if env is None else env
+    tape = Path(tape_path)
+    _, transcript = parse_tape(tape.read_text(encoding="utf-8"))
+    files = output_files(tape)
+    manifest = files[0].parent / "apt-manifest.txt"
     now = now or datetime.now(timezone.utc)
     return {
         "lab_ref": {
@@ -69,7 +79,8 @@ def build_meta(tape_path, env=None, now=None):
             "tag": env.get("LAB_TAG") or None,
             "dirty": env.get("LAB_DIRTY", "0") == "1",
         },
-        "image_digest": env["IMAGE_DIGEST"],
+        "image_id": env["IMAGE_ID"],
+        "apt_manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
         "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "script": tape.as_posix(),
         "outputs": [describe_file(f) for f in files],
@@ -89,8 +100,10 @@ def validate_meta(meta):
         errs.append("lab_ref.sha 는 40자 소문자 16진수여야 한다")
     elif ref.get("tag") is not None and not isinstance(ref["tag"], str):
         errs.append("lab_ref.tag 는 문자열 또는 null")
-    if not IMAGE_DIGEST.match(str(meta.get("image_digest", ""))):
-        errs.append("image_digest 는 sha256:<64 hex> 형식이어야 한다")
+    if not IMAGE_ID.match(str(meta.get("image_id", ""))):
+        errs.append("image_id 는 sha256:<64 hex> 형식이어야 한다(레지스트리 digest 가 아니라 로컬 이미지 ID)")
+    if not SHA256.match(str(meta.get("apt_manifest_sha256", ""))):
+        errs.append("apt_manifest_sha256 은 64자 16진수여야 한다")
     if not RECORDED_AT.match(str(meta.get("recorded_at", ""))):
         errs.append("recorded_at 은 YYYY-MM-DDTHH:MM:SSZ 형식이어야 한다")
     if not isinstance(meta.get("script"), str) or not meta.get("script", "").endswith(".tape"):
@@ -111,14 +124,14 @@ def validate_meta(meta):
     return errs
 
 
-def oversized(meta, out_dir, limit=MAX_VIDEO_BYTES):
-    """한도를 넘는 영상 (이름, 바이트) 목록. meta 의 값이 아니라 디스크의 실제 크기를 잰다."""
+def oversized(files, limit=MAX_VIDEO_BYTES):
+    """한도를 넘는 영상 (이름, 바이트) 목록. 디스크의 실제 크기를 잰다."""
     bad = []
-    for o in meta["outputs"]:
-        if Path(o["name"]).suffix in VIDEO_EXT:
-            size = (Path(out_dir) / o["name"]).stat().st_size
+    for f in files:
+        if Path(f).suffix in VIDEO_EXT:
+            size = Path(f).stat().st_size
             if size > limit:
-                bad.append((o["name"], size))
+                bad.append((Path(f).name, size))
     return bad
 
 
@@ -131,21 +144,19 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     cmd, tape = argv[1], argv[2]
-    if cmd == "make":
-        meta = build_meta(tape)
-        errs = validate_meta(meta)
-        if errs:
-            print("\n".join(errs), file=sys.stderr)
-            return 1
-        _meta_path(tape).write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {_meta_path(tape)}")
-        return 0
-    meta = json.loads(_meta_path(tape).read_text(encoding="utf-8"))
-    out_dir = Path(parse_tape(Path(tape).read_text(encoding="utf-8"))[0][0]).parent
-    bad = oversized(meta, out_dir)
-    for name, size in bad:
-        print(f"FAIL {name}: {size} bytes > {MAX_VIDEO_BYTES}", file=sys.stderr)
-    return 1 if bad else 0
+    if cmd == "check":
+        bad = oversized(output_files(tape))
+        for name, size in bad:
+            print(f"FAIL {name}: {size} bytes > {MAX_VIDEO_BYTES}", file=sys.stderr)
+        return 1 if bad else 0
+    meta = build_meta(tape)
+    errs = validate_meta(meta)
+    if errs:
+        print("\n".join(errs), file=sys.stderr)
+        return 1
+    _meta_path(tape).write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {_meta_path(tape)}")
+    return 0
 
 
 if __name__ == "__main__":
