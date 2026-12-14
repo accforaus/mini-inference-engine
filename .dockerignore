@@ -1,5 +1,9 @@
 .git
-.venv
+.venv/
 **/__pycache__
 .pytest_cache
 recordings/out
+# 비밀과 로컬 환경은 이미지에 넣지 않는다(.gitignore와 같은 항목).
+.env
+.env.*
+secrets/

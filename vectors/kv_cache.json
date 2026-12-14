@@ -1,6 +1,10 @@
 {
   "version": 1,
   "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 0,
+    "rel": 0
+  },
   "cases": [
     {
       "name": "smollm2-135m-bf16-seq2048",
@@ -126,6 +130,20 @@
       },
       "expected": {
         "bytes": 1236950581248
+      }
+    },
+    {
+      "name": "max-safe-integer-int4",
+      "input": {
+        "layers": 6361,
+        "kv_heads": 69431,
+        "head_dim": 20394401,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "int4"
+      },
+      "expected": {
+        "bytes": 9007199254740991
       }
     }
   ]

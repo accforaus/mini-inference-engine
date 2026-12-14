@@ -34,7 +34,9 @@ def read_llc(sysfs_root: Path) -> tuple[dict | None, str | None]:
     if not cache_dir.is_dir():
         return None, f"{cache_dir}가 없다"
     best = None
-    for d in sorted(cache_dir.glob("index*")):
+    # index10이 index2보다 앞서지 않게 숫자로 정렬한다. 같은 레벨이면 앞 index가 남는다.
+    indices = [d for d in cache_dir.glob("index*") if d.name[5:].isdigit()]
+    for d in sorted(indices, key=lambda d: int(d.name[5:])):
         try:
             typ = (d / "type").read_text().strip()
             if typ == "Instruction":
