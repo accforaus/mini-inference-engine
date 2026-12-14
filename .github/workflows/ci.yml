@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # 이후 단계는 토큰을 쓰지 않는다.
+          fetch-depth: 0  # check_meta_commit.py가 모든 ref의 이력을 읽는다.
 
       - name: 1. CPU 이미지 빌드와 이미지 ID 기록
         run: |
@@ -50,6 +51,13 @@ jobs:
 
       - name: 3. 벡터 대조
         run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
+
+      - name: 3b. 녹화 시험과 meta 커밋 불변식 (녹화 이미지, 녹화 자체는 CI에서 하지 않는다)
+        run: |
+          scripts/build-rec-image.sh mie-rec:ci
+          docker run --rm -v "$PWD:/work" -w /work mie-rec:ci python3 -m pytest recordings
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
+            mie:ci python3 -I recordings/check_meta_commit.py
 
       - name: 4. 실습 명령 (태그 push, README와 같은 실행 서식)
         if: startsWith(github.ref, 'refs/tags/')

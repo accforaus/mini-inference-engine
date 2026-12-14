@@ -39,7 +39,16 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
   uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
 ```
 
-버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다.
+버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다. apt 패키지는 버전을 고정하지 않고, 빌드 때 남긴 설치 목록(`/etc/mie/apt-manifest.txt`)의 sha256을 `mie env`의 `apt_manifest_sha256`으로 기록합니다.
+
+저장소를 컨테이너에 마운트해 git이나 증거 수집(`evidence run`)을 쓸 때는 둘 중 하나로 실행합니다. 이미지의 git은 소유자 검사(`safe.directory`)를 `/app`과 `/workspace`에만 열어 두었기 때문에, root로 다른 경로에 마운트하면 git이 거부합니다.
+
+```bash
+# 1) 호스트 uid로 실행 (마운트 경로는 자유)
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/lab" -w /lab mie:stage0 git status
+# 2) root로 실행할 때는 /workspace에 마운트
+docker run --rm -v "$PWD:/workspace" -w /workspace mie:stage0 git status
+```
 
 ## 태그 규칙
 
@@ -70,7 +79,8 @@ scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, �
 scripts/build-rec-image.sh mie-rec:dev
 docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest recordings   # 컨테이너 안 시험
 scripts/verify-image-id.sh                  # 같은 Dockerfile 을 두 번 빌드해 image_id 가 같은지(호스트의 docker 필요)
-python3 recordings/check_meta_commit.py     # 커밋된 meta.json 의 불변식(아래)
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
+  mie:stage0 python3 -I recordings/check_meta_commit.py   # 커밋된 meta.json 의 불변식(아래)
 ```
 
 규칙:
