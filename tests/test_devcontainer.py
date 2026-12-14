@@ -103,7 +103,18 @@ DETECTOR_CASES = [
     # 오탐이면 안 되는 것: 로컬 .deb 경로, 데이터 heredoc 본문
     ("RUN apt-get install -y ./vhs.deb\n", False),
     ("RUN apt-get install -y /tmp/vhs.deb ../x.deb\n", False),
-    ("RUN cat <<EOF > /etc/motd\nit's apt time\napt-get install git=1 is just text\nEOF\n", False),
+    ("RUN cat <<EOF > /etc/motd\nit's apt time\nEOF\n", False),
+    # MED-8: heredoc 본문은 건너뛰지 않는다. 놓치는 것보다 오탐이 낫다.
+    ("RUN cat <<EOF > /etc/motd\napt-get install -y git=1\nEOF\n", True),
+    ("RUN bash <<EOF\napt-get install -y git=1\nEOF\n", True),
+    ("RUN bash -e <<EOF\nset -x\napt-get install -y git=1\nEOF\n", True),
+    ("RUN sh -s <<'EOF'\napt-get install -y git=1\nEOF\n", True),
+    ("RUN cat <<EOF | sh\napt-get install -y git=1\nEOF\n", True),
+    ("RUN echo $((1<<FOO))\nRUN apt-get install -y git=1\n", True),
+    ('RUN echo "use <<EOF"\nRUN apt-get install -y git=1\n', True),
+    ("RUN cat <<<WORD\nRUN apt-get install -y git=1\n", True),
+    ("RUN cat <<EOF > /tmp/x\nhello\nRUN apt-get install -y git=1\n", True),
+    ("RUN apt-get install -y 'git=1\n", True),
     ("RUN --mount=type=cache,target=/var/cache/apt apt-get install -y git\n", False),
 ]
 
@@ -127,6 +138,11 @@ def _mutants():
         "P07 RUN --mount": rec + "RUN --mount=type=cache,target=/var/lib/apt/lists apt-get install -y bash=5.2\n",
         "P08 env -i": rec + "RUN env -i apt-get install -y bash=5.2\n",
         "P09 sudo -E": rec + "RUN sudo -E apt-get install -y bash=5.2\n",
+        "P10 bash heredoc": rec + "RUN bash <<EOF\napt-get install -y bash=5.2\nEOF\n",
+        "P11 따옴표 안 <<EOF": rec.replace("RUN apt-get update", 'RUN echo "use <<EOF to start a heredoc"\nRUN apt-get update', 1)
+                                  .replace("bash ca-certificates", '"bash=5.2" ca-certificates'),
+        "P12 산술 시프트": df.replace("RUN apt-get update", "RUN echo $((1<<FOO)) > /tmp/x\nRUN apt-get update", 1)
+                                .replace("--no-install-recommends git \\", "--no-install-recommends git=1:2.47.3-0+deb13u1 \\"),
     }
     return out, df, rec
 
@@ -152,6 +168,6 @@ def test_detector_limits_are_documented():
     # 정적 검사로 막지 못하는 형태는 한계로 적어 둔다.
     header = (ROOT / "tests" / "_dockerfile.py").read_text().split('"""')[1]
     readme = (ROOT / "README.md").read_text().split("## 태그 규칙")[0]
-    for word in ("eval", "ONBUILD", "xargs", "셸 함수"):
+    for word in ("eval", "ONBUILD", "xargs", "셸 함수", "env -S", "stdbuf", "ionice", "nohup", "pkgs/x.deb"):
         assert word in header, word
         assert word in readme, word
