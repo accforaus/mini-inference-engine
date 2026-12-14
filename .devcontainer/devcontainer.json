@@ -1,0 +1,20 @@
+{
+  "name": "mini-inference-engine (CPU)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": ".."
+  },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "workspaceFolder": "/workspace",
+  "mounts": [
+    "source=mie-hf-cache,target=/home/dev/.cache/huggingface,type=volume"
+  ],
+  "containerUser": "dev",
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+  "containerEnv": {
+    "UV_NO_SYNC": "0",
+    "UV_COMPILE_BYTECODE": "0"
+  },
+  "postCreateCommand": "uv sync --locked"
+}

@@ -13,6 +13,11 @@ ENV UV_PYTHON_DOWNLOADS=0 \
 
 WORKDIR /app
 
+# dev container용 비root 사용자. 기본 USER는 root로 두어 CI와 docker run 동작은 그대로다.
+# HF 캐시 디렉터리를 미리 만들어 named volume이 dev 소유로 초기화되게 한다.
+RUN useradd --create-home --uid 1000 --shell /bin/bash dev \
+    && install -d -o dev -g dev /home/dev/.cache /home/dev/.cache/huggingface
+
 # 의존성 층을 소스와 분리해 캐시를 살린다.
 COPY pyproject.toml uv.lock .python-version README.md ./
 RUN uv sync --locked --no-install-project
