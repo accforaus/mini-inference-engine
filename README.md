@@ -77,7 +77,7 @@ scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, �
 
 ```bash
 scripts/build-rec-image.sh mie-rec:dev
-docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest recordings   # 컨테이너 안 시험
+docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest -o cache_dir=/tmp/pytest-cache recordings   # 컨테이너 안 시험
 scripts/verify-image-id.sh                  # 같은 Dockerfile 을 두 번 빌드해 image_id 가 같은지(호스트의 docker 필요)
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
   mie:stage0 python3 -I recordings/check_meta_commit.py   # 커밋된 meta.json 의 불변식(아래)
