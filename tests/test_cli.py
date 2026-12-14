@@ -145,7 +145,7 @@ def test_kv_bytes_json_last_line():
 
 
 def test_kv_bytes_json_matches_evidence_contract():
-    # kb tools/evidence.py _parse_last_line과 같은 조건: 마지막 비어 있지 않은 줄이
+    # 마지막 줄 JSON을 읽는 외부 수집 도구(evidence run)의 출력 계약: 마지막 비어 있지 않은 줄이
     # JSON 객체이고 value가 bool이 아닌 유한한 숫자다.
     r = run_cli("kv-bytes", *KV_ARGS, "--json")
     obj = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
