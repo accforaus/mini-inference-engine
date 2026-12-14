@@ -24,7 +24,7 @@ def _check_int(name: str, value: object, minimum: int) -> int:
     return value
 
 
-def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> int:
+def _check(layers, kv_heads, head_dim, seq, batch, dtype) -> Fraction:
     _check_int("layers", layers, 1)
     _check_int("kv_heads", kv_heads, 1)
     _check_int("head_dim", head_dim, 1)
@@ -32,9 +32,34 @@ def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int,
     _check_int("batch", batch, 1)
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"알 수 없는 dtype: {dtype!r} (허용: {', '.join(DTYPE_BYTES)})")
-    total = 2 * layers * kv_heads * head_dim * seq * batch * DTYPE_BYTES[dtype]
-    if total.denominator != 1:
-        raise ValueError(f"바이트 수가 정수가 아니다: {total}")
-    if total > MAX_SAFE_INTEGER:
-        raise ValueError(f"바이트 수가 2^53-1을 넘는다: {int(total)}")
-    return int(total)
+    return DTYPE_BYTES[dtype]
+
+
+def _exact(name: str, value: Fraction, *, allow_half: bool = False) -> int | float:
+    if value > MAX_SAFE_INTEGER:
+        raise ValueError(f"{name}가 2^53-1을 넘는다: {int(value)}")
+    if value.denominator == 1:
+        return int(value)
+    # int4에서 K, V가 0.5바이트 단위가 될 수 있다. float64로 정확할 때만 허용한다(2^52 미만).
+    if allow_half and value.denominator == 2 and float(value) == value:
+        return float(value)
+    raise ValueError(f"{name}가 정수가 아니다: {value}")
+
+
+def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> int:
+    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
+    total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
+    return _exact("바이트 수", total)
+
+
+def kv_breakdown(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> dict:
+    """전체와 K/V, 토큰당(한 시퀀스, 전 레이어), 레이어당(전 토큰, 전 배치) 바이트."""
+    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
+    total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
+    return {
+        "bytes": _exact("bytes", total),
+        "k_bytes": _exact("k_bytes", total / 2, allow_half=True),
+        "v_bytes": _exact("v_bytes", total / 2, allow_half=True),
+        "per_token_bytes": _exact("per_token_bytes", 2 * layers * kv_heads * head_dim * per_elem),
+        "per_layer_bytes": _exact("per_layer_bytes", 2 * kv_heads * head_dim * seq * batch * per_elem),
+    }

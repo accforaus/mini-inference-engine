@@ -17,7 +17,11 @@
         "dtype": "bf16"
       },
       "expected": {
-        "bytes": 47185920
+        "bytes": 47185920,
+        "k_bytes": 23592960,
+        "v_bytes": 23592960,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 1572864
       }
     },
     {
@@ -31,7 +35,11 @@
         "dtype": "bf16"
       },
       "expected": {
-        "bytes": 0
+        "bytes": 0,
+        "k_bytes": 0,
+        "v_bytes": 0,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 0
       }
     },
     {
@@ -45,7 +53,11 @@
         "dtype": "fp16"
       },
       "expected": {
-        "bytes": 23040
+        "bytes": 23040,
+        "k_bytes": 11520,
+        "v_bytes": 11520,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 768
       }
     },
     {
@@ -59,7 +71,11 @@
         "dtype": "fp32"
       },
       "expected": {
-        "bytes": 8
+        "bytes": 8,
+        "k_bytes": 4,
+        "v_bytes": 4,
+        "per_token_bytes": 8,
+        "per_layer_bytes": 8
       }
     },
     {
@@ -73,7 +89,11 @@
         "dtype": "int4"
       },
       "expected": {
-        "bytes": 1
+        "bytes": 1,
+        "k_bytes": 0.5,
+        "v_bytes": 0.5,
+        "per_token_bytes": 1,
+        "per_layer_bytes": 1
       }
     },
     {
@@ -87,7 +107,11 @@
         "dtype": "fp32"
       },
       "expected": {
-        "bytes": 301989888
+        "bytes": 301989888,
+        "k_bytes": 150994944,
+        "v_bytes": 150994944,
+        "per_token_bytes": 73728,
+        "per_layer_bytes": 25165824
       }
     },
     {
@@ -101,7 +125,11 @@
         "dtype": "fp8"
       },
       "expected": {
-        "bytes": 201326592
+        "bytes": 201326592,
+        "k_bytes": 100663296,
+        "v_bytes": 100663296,
+        "per_token_bytes": 6144,
+        "per_layer_bytes": 8388608
       }
     },
     {
@@ -115,7 +143,11 @@
         "dtype": "int4"
       },
       "expected": {
-        "bytes": 1207959552
+        "bytes": 1207959552,
+        "k_bytes": 603979776,
+        "v_bytes": 603979776,
+        "per_token_bytes": 36864,
+        "per_layer_bytes": 33554432
       }
     },
     {
@@ -129,7 +161,11 @@
         "dtype": "bf16"
       },
       "expected": {
-        "bytes": 1236950581248
+        "bytes": 1236950581248,
+        "k_bytes": 618475290624,
+        "v_bytes": 618475290624,
+        "per_token_bytes": 147456,
+        "per_layer_bytes": 34359738368
       }
     },
     {
@@ -143,7 +179,11 @@
         "dtype": "int4"
       },
       "expected": {
-        "bytes": 9007199254740991
+        "bytes": 9007199254740991,
+        "k_bytes": 4503599627370495.5,
+        "v_bytes": 4503599627370495.5,
+        "per_token_bytes": 9007199254740991,
+        "per_layer_bytes": 1416003655831
       }
     }
   ]

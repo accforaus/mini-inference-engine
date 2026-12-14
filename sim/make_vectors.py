@@ -5,14 +5,15 @@ import json
 import sys
 from pathlib import Path
 
-from sim.kv_cache import kv_bytes
+from sim.kv_cache import kv_breakdown
 from sim.prng import Mulberry32
 
 GENERATOR = "sim/make_vectors.py"
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "vectors"
 
 # 0과 2^31은 TS의 `| 0`, `>>> 0` 처리 차이가 드러나기 쉬운 경계값이다.
-PRNG_SEEDS = [0, 1, 42, 2**31, 2**32 - 1]
+# 0x6D2B79F5는 첫 갱신에서 상태가 증분의 2배가 되는 seed다.
+PRNG_SEEDS = [0, 1, 42, 0x6D2B79F5, 2**31, 2**32 - 1]
 # 상태 갱신 오류는 수십 단계 뒤에 드러날 수 있어 100개를 담는다.
 PRNG_COUNT = 100
 
@@ -48,13 +49,15 @@ def build() -> dict[str, str]:
     prng_cases = []
     for seed in PRNG_SEEDS:
         rng = Mulberry32(seed)
+        u32 = [rng.next_u32() for _ in range(PRNG_COUNT)]
         prng_cases.append({
             "name": f"mulberry32-seed-{seed}",
             "input": {"seed": seed, "count": PRNG_COUNT},
-            "expected": {"u32": [rng.next_u32() for _ in range(PRNG_COUNT)]},
+            # float = u32 / 2^32. float64로 정확해서 tolerance 0으로 대조한다.
+            "expected": {"u32": u32, "float": [u / 2**32 for u in u32]},
         })
     kv_cases = [
-        {"name": name, "input": inp, "expected": {"bytes": kv_bytes(**inp)}}
+        {"name": name, "input": inp, "expected": kv_breakdown(**inp)}
         for name, inp in KV_CASES
     ]
     return {
