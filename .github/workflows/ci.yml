@@ -51,8 +51,13 @@ jobs:
       - name: 3. 벡터 대조
         run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
 
-      - name: 4. 실습 명령 (태그 push)
+      - name: 4. 실습 명령 (태그 push, README와 같은 실행 서식)
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          docker run --rm mie:ci uv run mie env
-          docker run --rm mie:ci uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
+          mkdir -p "$HOME/.cache/huggingface"
+          run() {
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+              -v "$HOME/.cache/huggingface:/hf" mie:ci "$@"
+          }
+          run uv run mie env
+          run uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16

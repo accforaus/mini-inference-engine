@@ -27,6 +27,8 @@ module-name = ["mie", "sim", "bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# 이미지의 /app은 root 소유라 --user로 실행하면 쓸 수 없다. 캐시는 HOME 아래에 둔다(pytest가 환경 변수를 펼친다).
+cache_dir = "$HOME/.cache/pytest"
 addopts = ["-m", "not gpu", "--strict-markers"]
 markers = [
     "gpu: GPU가 있어야 도는 시험. CI 기본 선택에서 뺀다(Dockerfile.gpu에서 실행).",

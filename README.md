@@ -16,11 +16,27 @@ kclee.dev Series 01 (LLM Inference Engineering)의 lab 저장소입니다. 글�
 
 ```bash
 docker build -t mie:stage0 -f Dockerfile .
-docker run --rm mie:stage0                                         # pytest -m "not gpu"
-docker run --rm mie:stage0 uv run python sim/make_vectors.py --check
-docker run --rm mie:stage0 uv run mie env
-docker run --rm mie:stage0 uv run mie kv-bytes \
-  --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
+mkdir -p "$HOME/.cache/huggingface"
+```
+
+실행은 호스트 사용자의 uid로 합니다. 이미지 안의 HOME은 쓸 수 있는 `/tmp`로 두고, Hugging Face 캐시는 호스트 디렉터리를 `/hf`에 마운트해 재사용합니다.
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+  -v "$HOME/.cache/huggingface:/hf" mie:stage0 \
+  uv run pytest -m "not gpu"
+
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+  -v "$HOME/.cache/huggingface:/hf" mie:stage0 \
+  uv run python sim/make_vectors.py --check
+
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+  -v "$HOME/.cache/huggingface:/hf" mie:stage0 \
+  uv run mie env
+
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+  -v "$HOME/.cache/huggingface:/hf" mie:stage0 \
+  uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
 ```
 
 버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다.
