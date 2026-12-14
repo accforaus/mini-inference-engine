@@ -29,6 +29,12 @@ jobs:
           n=$(docker run --rm mie:ci uv run pytest -m gpu --collect-only -q 2>/dev/null | grep -c '::' || true)
           echo "### 선택하지 않은 GPU 시험: $n" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 2b. usable_cores가 컨테이너 CPU 제한을 반영하는지 확인
+        run: |
+          n=$(docker run --rm --cpus 2 mie:ci uv run mie env | jq .cpu.usable_cores)
+          echo "usable_cores with --cpus 2: $n"
+          test "$n" = 2
+
       - name: 3. 벡터 대조
         run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
 

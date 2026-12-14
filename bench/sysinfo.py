@@ -1,5 +1,6 @@
 """실험 환경 정보 수집. 읽지 못한 항목은 null로 두고 notes에 이유를 적는다."""
 
+import math
 import os
 import platform
 from importlib import metadata
@@ -53,6 +54,49 @@ def read_llc(sysfs_root: Path) -> tuple[dict | None, str | None]:
     return best, None
 
 
+def _read_cpu_max(path: Path) -> float | None:
+    # 형식: "<quota> <period>" 또는 "max <period>" (cgroup v2).
+    quota, period = path.read_text().split()[:2]
+    if quota == "max":
+        return None
+    return int(quota) / int(period)
+
+
+def usable_cores(sysfs_root: Path, proc_cgroup: Path, affinity: int) -> tuple[int, str | None]:
+    """affinity와 cgroup v2 cpu.max 중 작은 값. 소수 할당량은 올림한다(스레드 수로 쓰려고)."""
+    try:
+        lines = Path(proc_cgroup).read_text().splitlines()
+    except OSError as e:
+        return affinity, f"{proc_cgroup}을 읽지 못했다: {e.strerror or e}. affinity만 반영"
+    rel = next((ln[3:] for ln in lines if ln.startswith("0::")), None)
+    base = Path(sysfs_root) / "fs/cgroup"
+    if rel is None or not base.is_dir():
+        return affinity, "cgroup v2를 찾지 못했다. affinity만 반영"
+    limit = None
+    d = base / rel.strip("/")
+    while True:
+        f = d / "cpu.max"
+        try:
+            q = _read_cpu_max(f) if f.is_file() else None
+        except (OSError, ValueError):
+            q = None
+        if q is not None and (limit is None or q < limit):
+            limit = q
+        if d == base:
+            break
+        d = d.parent
+    if limit is None:
+        return affinity, None
+    return max(1, min(affinity, math.ceil(limit))), None
+
+
+def _affinity() -> int:
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
 def _packages() -> dict[str, str | None]:
     out = {}
     for name in PACKAGES:
@@ -63,7 +107,11 @@ def _packages() -> dict[str, str | None]:
     return out
 
 
-def collect(sysfs_root: Path = Path("/sys"), cpuinfo_path: Path = Path("/proc/cpuinfo")) -> dict:
+def collect(
+    sysfs_root: Path = Path("/sys"),
+    cpuinfo_path: Path = Path("/proc/cpuinfo"),
+    proc_cgroup: Path = Path("/proc/self/cgroup"),
+) -> dict:
     notes: dict[str, str] = {}
     model, reason = read_cpu_model(cpuinfo_path)
     if reason:
@@ -71,8 +119,16 @@ def collect(sysfs_root: Path = Path("/sys"), cpuinfo_path: Path = Path("/proc/cp
     llc, reason = read_llc(sysfs_root)
     if reason:
         notes["cpu.llc"] = reason
+    usable, reason = usable_cores(sysfs_root, proc_cgroup, _affinity())
+    if reason:
+        notes["cpu.usable_cores"] = reason
     return {
-        "cpu": {"model": model, "logical_cores": os.cpu_count() or 1, "llc": llc},
+        "cpu": {
+            "model": model,
+            "logical_cores": os.cpu_count() or 1,
+            "usable_cores": usable,
+            "llc": llc,
+        },
         "python": platform.python_version(),
         "packages": _packages(),
         "os": {"system": platform.system(), "release": platform.release()},
