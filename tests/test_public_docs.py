@@ -16,20 +16,38 @@ TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".tape"
 
 # 비공개 문서를 가리키는 표기. 이 파일은 검사 대상에서 뺀다(_text_files).
 # 한글은 \w에 들므로 영문 낱말 경계는 \b 대신 영숫자 전후 조건으로 쓴다("kb의"도 잡는다).
+# 일반 글에 나오는 낱말(D64 head dim, 128 kb, LOW 4 bits, INFO 로그, verifier 모델)은 잡지 않도록 문맥을 요구한다.
+_NOT_ALNUM = r"(?<![A-Za-z0-9_])"
 PRIVATE_REFS = [
-    re.compile(r"(?i)(?<![a-z])adr[\s_-]?\d+"),                       # ADR-0011, ADR 11, ADR0011, adr-0011
-    re.compile(r"결정 ?기록"),
+    re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # ADR-0011, ADR 11, ADR0011. "ADR 1st" 은 제외
+    re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # 결정 기록 11번. "결정 기록을 남긴다" 는 제외
     re.compile(r"설계 ?(?:서|문서)"),
-    re.compile(r"리뷰"),                                               # 리뷰 C05, 3차 리뷰, 리뷰 r5
-    re.compile(r"(?<![A-Za-z0-9_])(?:MED|LOW|HIGH|INFO)[\s_-]?\d+(?![0-9])"),  # MED-6, MED 6, HIGH-1
-    re.compile(r"(?<![A-Za-z0-9_])D\d{1,2}(?![0-9A-Za-z])"),           # 결정 번호 D22
-    re.compile(r"(?i)reviewer"),                                       # reviewer-lab 같은 역할 이름
-    re.compile(r"(?<![A-Za-z0-9_])kb(?![A-Za-z0-9_])"),                # 비공개 사이트 저장소 이름
-    re.compile(r"(?<![A-Za-z0-9_])r\d+ 시점"),
+    re.compile(r"(?:\d\s*차\s*|r\d+\s*)리뷰"),                       # 3차 리뷰, r3 리뷰
+    re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적|결과|보고|반영)|리뷰어"),  # 리뷰 C05, 리뷰 MED, 리뷰 지적, 리뷰어
+    re.compile(r"(?i)(?<![a-z])review\s+(?:[A-Z]\d+|round\b|r\d+)"),  # review C05, Review round 3. "code review is welcome" 는 제외
+    # MED-6, HIGH_1, INFO-3. 공백으로 쓸 때는 뒤에 지적 문맥이 있어야 한다("LOW 4 bits", "INFO 3 files" 는 제외).
+    re.compile(_NOT_ALNUM + r"(?:MED|LOW|HIGH|INFO)(?:[_-]\d+(?![0-9])|\s\d+(?![0-9])(?=\s*(?:사례|지적|반영|대응|항목|번|건|에서|에 따|[)\]:])))"),
+    # 결정 번호 D22, D10-2. "D64"(head dim), "D1 데이터베이스", "D3.js" 는 뒤에 결정 문맥이 없어 제외
+    re.compile(_NOT_ALNUM + r"D\d{1,2}(?:-\d+|(?=\s*(?:결정|에 따|기준|참고|항목|으로 |[)\]:,])))"),
+    re.compile(r"(?i)reviewer(?:[-_]|\s*(?:지적|판정|보고))"),          # reviewer-lab 같은 역할 이름. "reviewer's" 는 제외
+    re.compile(_NOT_ALNUM + r"kb(?![A-Za-z0-9])(?<!\d kb)(?!\s*[=*+/])"),  # 비공개 사이트 저장소 이름과 kb_tools. "128 kb", "kb = k * b" 는 제외
+    re.compile(_NOT_ALNUM + r"KB(?:\s*저장소|\s*repo(?:sitory)?\b|의 |\s*tools?\b)"),  # "KB 저장소의 도구". "10 KB/s" 는 제외
+    re.compile(r"(?i)kclee-blog"),                                    # 사이트 저장소 이름
+    re.compile(r"docs/(?:phase1|series)/"),                           # 비공개 저장소의 문서 경로
+    re.compile(r"(?i)" + _NOT_ALNUM + r"(?:verifier\s*(?:지적|판정|보고|검증|APPROVE|CHANGES)|(?:verifier|author|reviewer|editor)-[a-z]+|team-lead)"),
+    re.compile(r"팀장"),
+    re.compile(r"(?i)runifact"),
+    re.compile(_NOT_ALNUM + r"r\d+ 시점"),
 ]
+
+# 줄 끝에 `public-ok: <사유>` 를 단 줄은 검사에서 뺀다. 사유가 없으면 예외가 아니다.
+# test_exempt_lines_are_counted 가 그런 줄의 수를 세어 EXPECTED_EXEMPT_LINES 와 다르면 실패하므로 예외가 조용히 늘지 않는다.
+EXEMPT = re.compile(r"public-ok:\s*\S")
 
 
 def _is_private_ref(line):
+    if EXEMPT.search(line):
+        return False
     return any(pat.search(line) for pat in PRIVATE_REFS)
 
 
@@ -79,7 +97,7 @@ def test_private_ref_forms_are_caught(line):
     "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "MED 3분",
     "PR 리뷰는 환영합니다", "for the reviewer's convenience", "결정 기록을 남긴다", "ADR 1st", "adr 1",
     "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "Authoring tools",
-    "team leads", "runner", "Runtime fact",
+    "team leads", "runner", "Runtime fact", "code review is welcome", "리뷰 부탁드립니다",
 ])
 def test_ordinary_lines_are_not_flagged(line):
     assert not _is_private_ref(line)
@@ -96,7 +114,7 @@ def test_ordinary_lines_are_not_flagged(line):
     "# Runifact 시안", "# runifact 로 공유", "# oc-runifact",
     # 좁힌 뒤에도 잡혀야 하는 번호 표기
     "# D22 결정에 따름", "# (D22)", "# D10-2 결정", "# MED 6 지적", "# INFO-3 반영", "# HIGH-1 대응", "# ADR-1", "# adr 11",
-    "# 리뷰 C05 반영", "# 3차 리뷰", "# r3 리뷰", "# 결정 기록 11번", "# 결정 기록에 따라",
+    "# 리뷰 C05 반영", "# 3차 리뷰", "# r3 리뷰", "# 리뷰어 지적", "# review C05", "# Review round 3", "# 결정 기록 11번", "# 결정 기록에 따라",
 ])
 def test_more_private_ref_forms_are_caught(line):
     assert _is_private_ref(line)
