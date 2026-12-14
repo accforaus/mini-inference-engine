@@ -22,7 +22,7 @@ import sys
 META = "recordings/*.meta.json"
 APT = "recordings/*.apt-manifest.txt"
 ALLOWED = (META, APT)
-# apt-manifest 를 커밋하기 전의 녹화 커밋(r1 시점의 49d72e6, 7a33a2d). 이 커밋들은 4번을 건너뛴다.
+# apt-manifest 를 커밋하기 전의 첫 두 녹화 커밋(49d72e6, 7a33a2d). 이 커밋들은 4번을 건너뛴다.
 LEGACY = {
     "49d72e6ffa5b70f9a1d2fca6553524c2254dc39e",
     "7a33a2dd8763da8d8cc42df1617fe42ce720dcc3",

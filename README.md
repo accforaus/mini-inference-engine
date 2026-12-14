@@ -19,7 +19,7 @@ docker build -t mie:stage0 -f Dockerfile .
 mkdir -p "$HOME/.cache/huggingface" bench/traces
 ```
 
-`bench/traces`는 트레이스를 쓰는 장(ch08~)의 명령에서만 `-v "$PWD/bench/traces:/app/bench/traces"`로 마운트합니다. 아래 단계 0 명령은 마운트하지 않습니다. 폴더를 미리 만들어 두는 것은 마운트할 때 Docker가 root 소유 폴더를 만들지 않게 하려는 것입니다. 실행은 호스트 사용자의 uid로 합니다. 이미지 안의 HOME은 쓸 수 있는 `/tmp`로 두고, Hugging Face 캐시는 호스트 디렉터리를 `/hf`에 마운트해 재사용합니다.
+`bench/traces`는 트레이스를 쓰는 장(ch08~)의 명령에서만 `-v "$PWD/bench/traces:/app/bench/traces"`로 마운트합니다. 아래 명령은 마운트하지 않습니다. 폴더를 미리 만들어 두는 것은 마운트할 때 Docker가 root 소유 폴더를 만들지 않게 하려는 것입니다. 실행은 호스트 사용자의 uid로 합니다. 이미지 안의 HOME은 쓸 수 있는 `/tmp`로 두고, Hugging Face 캐시는 호스트 디렉터리를 `/hf`에 마운트해 재사용합니다.
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
@@ -63,11 +63,11 @@ docker run --rm -v "$PWD:/workspace:ro" -w /workspace mie:stage0 git status
 
 ## 시험
 
-- `@pytest.mark.gpu`가 붙은 시험은 기본 선택(`-m "not gpu"`)에서 빠지고, GPU 이미지에서 따로 돌립니다.
+- `@pytest.mark.gpu`가 붙은 시험은 기본 선택(`-m "not gpu"`)에서 빠집니다. 이 시험을 돌릴 GPU 이미지(`Dockerfile.gpu`)는 아직 없고 ch04 이후 추가 예정입니다.
 
 ## 녹화
 
-터미널 장면은 VHS(`.tape` 스크립트)로 컨테이너 안에서 녹화한다(ADR-0011). 호스트에는 vhs나 ffmpeg를 설치하지 않는다.
+터미널 장면은 VHS(`.tape` 스크립트)로 컨테이너 안에서 녹화한다. 호스트에는 vhs나 ffmpeg를 설치하지 않는다.
 
 ```bash
 scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, 저장소의 recordings/ 안 .tape 만 받는다
@@ -89,7 +89,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" 
 
 - 영상 하나는 3MB 이하다. 넘으면 장면을 나눈다.
 - 프롬프트는 녹화 전용 값(`lab$`)으로 바꾸고, 호스트명은 `lab`, 작업 디렉터리는 `/work`다. 회사 이름, 사내 호스트명, 개인 경로가 화면에 나오면 안 된다. 포스터 PNG를 열어 확인한다.
-- 사이트에는 WebM/MP4와 포스터 PNG를 쓴다. GIF는 이 README용으로만 만든다.
+- 사이트에는 WebM/MP4와 포스터 PNG를 쓴다. GIF는 만들지 않는다.
 - 녹화 화면의 수치는 증거가 아니다. 본문 수치는 증거 레코드(`<Measured>`)로만 쓴다.
 - `transcript`에는 실행한 명령만 담긴다. 핵심 출력은 사이트의 대본 쪽에서 채운다.
 
@@ -116,8 +116,8 @@ meta.json은 자기 커밋의 SHA를 담을 수 없다. 그래서 다음 순서�
 2. X에서 `scripts/record.sh`를 돌린다(`lab_ref.sha` = X, `lab_ref.tag` = X에 걸린 태그).
 3. meta.json과 apt-manifest.txt만 바꾼 커밋 X+1을 올린다.
 
-즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`(과 짝인 `recordings/*.apt-manifest.txt`)뿐이다. meta.json은 merge가 아닌 커밋으로만 바꾼다. merge 커밋은 meta.json을 부모 중 하나의 것 그대로 가져올 수만 있고(없는 상태 포함), 충돌을 손으로 해소해 새 내용을 만들면 위반이다. 충돌하면 한쪽 부모의 meta.json을 택한 뒤 다시 녹화해서 새 커밋으로 올린다. `recordings/check_meta_commit.py`가 모든 ref의 모든 커밋을 검사한다(비머지 커밋: 부모 = `lab_ref.sha`, 변경 파일은 meta.json과 apt-manifest.txt뿐, meta를 지우는 커밋도 같다, `dirty`는 false, 짝인 apt-manifest.txt의 sha256 = meta의 `apt_manifest_sha256`. 머지 커밋: meta.json과 apt-manifest.txt가 부모 중 하나의 것 그대로여야 하고, 첫 부모와 달라진 쌍에는 해시 대조를 적용한다. 짝 meta.json이 없는 apt-manifest.txt는 모든 커밋에서 위반이다). apt-manifest를 커밋하기 전의 첫 두 녹화 커밋(`49d72e6`, `7a33a2d`)만 해시 대조에서 면제하며, 목록은 `check_meta_commit.py`의 `LEGACY`에 있다. 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.
+즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`(과 짝인 `recordings/*.apt-manifest.txt`)뿐이다. meta.json은 merge가 아닌 커밋으로만 바꾼다. merge 커밋은 meta.json을 부모 중 하나의 것 그대로 가져올 수만 있고(없는 상태 포함), 충돌을 손으로 해소해 새 내용을 만들면 위반이다. 충돌하면 한쪽 부모의 meta.json을 택한 뒤 다시 녹화해서 새 커밋으로 올린다. `recordings/check_meta_commit.py`가 모든 ref의 모든 커밋을 검사한다(비머지 커밋: 부모 = `lab_ref.sha`, 변경 파일은 meta.json과 apt-manifest.txt뿐, meta를 지우는 커밋도 같다, `dirty`는 false, 짝인 apt-manifest.txt의 sha256 = meta의 `apt_manifest_sha256`. 머지 커밋: meta.json과 apt-manifest.txt가 부모 중 하나의 것 그대로여야 하고, 첫 부모와 달라진 쌍에는 해시 대조를 적용한다. 짝 meta.json이 없는 apt-manifest.txt는 모든 커밋에서 위반이다). apt-manifest를 커밋하기 전의 첫 두 녹화 커밋(`49d72e6`, `7a33a2d`)만 해시 대조에서 면제하며, 목록은 `check_meta_commit.py`의 `LEGACY`에 있다. 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다. 공개 전 한 번 이력을 정리했다(작성자 주소와 도구 표기). 그때 meta.json과 `LEGACY`의 SHA도 새 이력에 맞춰 함께 고쳤다.
 
 ## 라이선스
 
-미정.
+MIT. 전문은 [`LICENSE`](LICENSE)에 있습니다.

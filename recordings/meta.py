@@ -14,7 +14,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-MAX_VIDEO_BYTES = 3_000_000  # ADR-0011: 영상 하나 3MB. 3MiB 가 아니라 10진 3MB 로 더 엄격하게 잡는다.
+MAX_VIDEO_BYTES = 3_000_000  # 영상 하나 3MB. 3MiB 가 아니라 10진 3MB 로 더 엄격하게 잡는다.
 VIDEO_EXT = {".webm", ".mp4"}
 META_FIELDS = {"lab_ref", "image_id", "apt_manifest_sha256", "recorded_at", "script", "outputs", "transcript"}
 SHA40 = re.compile(r"^[0-9a-f]{40}$")

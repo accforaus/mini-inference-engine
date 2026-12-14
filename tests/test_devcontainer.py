@@ -46,7 +46,7 @@ def test_dev_container_fails_on_lock_mismatch():
 
 
 def test_apt_packages_not_version_pinned_but_recorded():
-    # ADR-0011 개정: apt 버전은 고정하지 않고 dpkg-query -W 목록을 기록한다.
+    # apt 버전은 고정하지 않고 dpkg-query -W 목록을 기록한다.
     from _dockerfile import apt_pins
 
     for name in ("Dockerfile", "Dockerfile.rec"):
@@ -56,7 +56,7 @@ def test_apt_packages_not_version_pinned_but_recorded():
 
 PIN = "git=1:2.47.3"
 
-# (입력, 잡아야 하는가). 리뷰 MED-6 표의 사례와 정상 사례.
+# (입력, 잡아야 하는가). 고정을 숨기는 흔한 표기와 정상 사례.
 DETECTOR_CASES = [
     ("RUN apt-get install -y git=1:2.47.3\n", True),
     ("RUN apt-get -y install git=1:2.47.3\n", True),
@@ -86,7 +86,7 @@ DETECTOR_CASES = [
     ("RUN apt-get install -y -o Dpkg::Options::=--force-confold git\n", False),
     ("RUN apt-get install -y git && echo a=b && export X=1/2\n", False),
     ("ENV PKG_VERSION=1.2\nRUN apt-get update\n", False),
-    # MED-7: 옵션 붙은 접두 명령과 RUN 플래그
+    # 옵션 붙은 접두 명령과 RUN 플래그
     ("RUN sudo -E apt-get install -y git=1\n", True),
     ("RUN sudo -u root -H apt-get install -y git=1\n", True),
     ("RUN env -i apt-get install -y git=1\n", True),
@@ -104,7 +104,7 @@ DETECTOR_CASES = [
     ("RUN apt-get install -y ./vhs.deb\n", False),
     ("RUN apt-get install -y /tmp/vhs.deb ../x.deb\n", False),
     ("RUN cat <<EOF > /etc/motd\nit's apt time\nEOF\n", False),
-    # MED-8: heredoc 본문은 건너뛰지 않는다. 놓치는 것보다 오탐이 낫다.
+    # heredoc 본문은 건너뛰지 않는다. 놓치는 것보다 오탐이 낫다.
     ("RUN cat <<EOF > /etc/motd\napt-get install -y git=1\nEOF\n", True),
     ("RUN bash <<EOF\napt-get install -y git=1\nEOF\n", True),
     ("RUN bash -e <<EOF\nset -x\napt-get install -y git=1\nEOF\n", True),
@@ -115,12 +115,12 @@ DETECTOR_CASES = [
     ("RUN cat <<<WORD\nRUN apt-get install -y git=1\n", True),
     ("RUN cat <<EOF > /tmp/x\nhello\nRUN apt-get install -y git=1\n", True),
     ("RUN apt-get install -y 'git=1\n", True),
-    # MED-9: 해석 불가 줄에서 셸 -c 안의 apt
+    # 해석 불가 줄에서 셸 -c 안의 apt
     ('RUN bash -c "apt-get install -y git=1\n', True),
     ("RUN sh -c 'apt-get install -y git=1\n", True),
     ('RUN if true; then apt-get install -y "git=1\n', True),
     ('RUN <<EOF\nsh -c "apt-get install -y git=1\necho done"\nEOF\n', True),
-    # MED-10: 셸 예약어 뒤의 apt
+    # 셸 예약어 뒤의 apt
     ("RUN if true; then apt-get install -y git=1; fi\n", True),
     ("RUN for p in a; do apt-get install -y git=1; done\n", True),
     ("RUN if false; then true; else apt-get install -y git=1; fi\n", True),
@@ -131,7 +131,7 @@ DETECTOR_CASES = [
     ("RUN time -p apt-get install -y git=1\n", True),
     ('RUN ["bash", "-c", "if true; then apt-get install -y git=1; fi"]\n', True),
     ("RUN if true; then apt-get install -y git; fi\n", False),
-    # LOW-21: reinstall도 설치 하위 명령이다
+    # reinstall도 설치 하위 명령이다
     ("RUN apt reinstall -y git=1\n", True),
     ("RUN apt-get reinstall -y git/trixie\n", True),
     ("RUN apt reinstall -y 'git=1\n", True),

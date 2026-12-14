@@ -35,13 +35,13 @@ def test_recording_pytest_overrides_cache_dir():
         lines = [ln for ln in path.read_text().splitlines() if REC_PYTEST.search(ln)]
         assert lines, path
         for ln in lines:
-            # 같은 줄 주석(# ...) 안에 둔 옵션은 인정하지 않는다(리뷰 C05).
+            # 같은 줄 주석(# ...) 안에 둔 옵션은 인정하지 않는다. 주석 속 옵션은 실행되지 않는다.
             code = ln.split(" #", 1)[0]
             assert "-o cache_dir=/tmp/pytest-cache" in code, (path, ln)
 
 
 def test_ci_checks_executed_recording_test_floor():
-    # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(리뷰 LOW-20: -k 우회).
+    # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(-k로 일부만 돌려 하한을 피하는 것을 막는다).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert not re.search(r"--co\b", ci)  # GPU 집계의 --collect-only는 대상이 아니다
     run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln)]

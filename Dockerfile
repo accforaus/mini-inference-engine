@@ -1,4 +1,4 @@
-# CPU 이미지. 베이스와 uv는 digest로 고정한다(재현성, 설계서 4절).
+# CPU 이미지. 같은 태그에서 같은 이미지를 다시 만들 수 있도록 베이스와 uv는 digest로 고정한다.
 # python:3.12-slim (Docker Hub, 2026-12-14 조회)
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
@@ -13,7 +13,7 @@ ENV UV_PYTHON_DOWNLOADS=0 \
 
 # evidence run이 컨테이너 안에서 git으로 lab 커밋과 작업 트리 상태를 읽는다.
 # apt 버전은 고정하지 않는다. Debian 미러는 현재 버전만 제공해 고정하면 옛 태그를 다시 빌드할 수 없다.
-# 대신 설치 목록(dpkg-query -W)을 이미지에 남기고 mie env가 그 sha256을 출력한다(ADR-0011 개정).
+# 대신 설치 목록(dpkg-query -W)을 이미지에 남기고 mie env가 그 sha256을 출력한다.
 # safe.directory는 실제로 쓰는 경로만 연다: /app(이미지 소스), /workspace(dev container 작업 경로).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
