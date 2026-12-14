@@ -26,7 +26,7 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
     if args.json:
-        # kb tools의 evidence run이 마지막 줄의 value를 읽는다. 한 줄로 낸다.
+        # 출력의 마지막 줄 JSON을 읽는 외부 수집 도구(evidence run)가 value를 가져간다. 그래서 한 줄로 낸다.
         params = {k: getattr(args, k) for k in ("layers", "kv_heads", "head_dim", "seq", "batch", "dtype")}
         print(json.dumps({"value": n, "unit": "B", "params": params}))
     else:
