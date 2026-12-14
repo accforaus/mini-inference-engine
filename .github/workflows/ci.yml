@@ -58,7 +58,7 @@ jobs:
           # 경로를 좁히거나 선택이 0개가 돼도 통과하지 않게 수집 수 하한을 본다.
           n=$(docker run --rm -v "$PWD:/work" -w /work mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache --co -q recordings | grep -c '::')
           echo "recording tests collected: $n"
-          test "$n" -ge 75
+          test "$n" -ge 82
           docker run --rm -v "$PWD:/work" -w /work mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache recordings
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
             mie:ci python3 -I recordings/check_meta_commit.py
