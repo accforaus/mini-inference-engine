@@ -1,4 +1,6 @@
 import json
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,15 +54,68 @@ def test_apt_packages_not_version_pinned_but_recorded():
     assert "dpkg-query -W > /etc/mie/apt-manifest.txt" in (ROOT / "Dockerfile").read_text()
 
 
-def test_pin_detector_sees_continued_lines():
-    # `\` 다음 줄에 쓴 고정도 잡아야 한다(리뷰 Q02).
+PIN = "git=1:2.47.3"
+
+# (입력, 잡아야 하는가). 리뷰 MED-6 표의 사례와 정상 사례.
+DETECTOR_CASES = [
+    ("RUN apt-get install -y git=1:2.47.3\n", True),
+    ("RUN apt-get -y install git=1:2.47.3\n", True),
+    ("RUN apt-get update \\\n && apt-get install -y \\\n    git=1:2.47.3 curl\n", True),
+    ("RUN <<EOF\napt-get update\napt-get install -y git=1:2.47.3\nEOF\n", True),
+    ("ARG GV=1\nRUN apt-get install -y git=${GV}\n", True),
+    ("RUN apt-get install -y git=1 || true\n", True),
+    ("RUN apt-get\tinstall\t-y\tgit=1\n", True),
+    ('RUN apt-get install -y "git=1:2.47.3"\n', True),
+    ("RUN apt-get install -y 'git=1:2.47.3'\n", True),
+    ('ARG PKGS="git=1:2.47.3"\nRUN apt-get install -y $PKGS\n', True),
+    ("RUN apt install -y git=1:2.47.3\n", True),
+    ("RUN aptitude install -y git=1:2.47.3\n", True),
+    ("RUN /usr/bin/apt-get install -y git=1:2.47.3\n", True),
+    ('RUN bash -c "apt-get install -y git=1:2.47.3"\n', True),
+    ("RUN sh -c 'apt-get update && apt-get install -y git=1'\n", True),
+    ('RUN ["apt-get", "install", "-y", "git=1:2.47.3"]\n', True),
+    ('RUN ["/bin/sh", "-c", "apt-get install -y git=1"]\n', True),
+    ("RUN apt-get install -y git/trixie\n", True),
+    ("RUN apt-get install -y -t trixie-backports git\n", True),
+    ("RUN apt-get install -y git \\\n# 주석 줄은 도커가 먼저 버린다\n    curl=8\n", True),
+    ("# RUN apt-get install -y git=1:2.47.3\n", False),
+    ("# apt-get install 할 때 git=버전 고정 금지\n", False),
+    ("RUN apt-get install -y git curl\n", False),
+    ("RUN DEBIAN_FRONTEND=noninteractive apt-get install -y git\n", False),
+    ("RUN apt-get -o Dpkg::Options::=--force-confold install -y git\n", False),
+    ("RUN apt-get install -y -o Dpkg::Options::=--force-confold git\n", False),
+    ("RUN apt-get install -y git && echo a=b && export X=1/2\n", False),
+    ("ENV PKG_VERSION=1.2\nRUN apt-get update\n", False),
+]
+
+
+@pytest.mark.parametrize("text,caught", DETECTOR_CASES)
+def test_pin_detector_cases(text, caught):
     from _dockerfile import apt_pins
 
-    text = "RUN apt-get update \\\n    && apt-get install -y --no-install-recommends \\\n        git=1:2.47.3 curl\n"
-    assert apt_pins(text) == ["git=1:2.47.3"]
-    assert apt_pins("RUN apt-get install -y git curl\n") == []
-    assert apt_pins("RUN apt-get install -y git=1 \\\n && echo a=b\n") == ["git=1"]
+    assert bool(apt_pins(text)) is caught, apt_pins(text)
 
+
+def _mutants():
+    df = (ROOT / "Dockerfile").read_text()
+    rec = (ROOT / "Dockerfile.rec").read_text()
+    out = {
+        "P01 따옴표 고정": df.replace("--no-install-recommends git \\", '--no-install-recommends "git=1:2.47.3-0+deb13u1" \\'),
+        "P02 apt install 고정": df.replace("apt-get install -y --no-install-recommends git",
+                                          "apt install -y --no-install-recommends git=1:2.47.3-0+deb13u1"),
+        "P03 rec 따옴표 고정": rec.replace("bash ca-certificates", '"bash=5.2" ca-certificates'),
+        "P04 맨 고정": df.replace("--no-install-recommends git \\", "--no-install-recommends git=1:2.47.3-0+deb13u1 \\"),
+    }
+    return out, df, rec
+
+
+def test_pin_detector_catches_real_dockerfile_mutants():
+    from _dockerfile import apt_pins
+
+    out, df, rec = _mutants()
+    for name, text in out.items():
+        assert text not in (df, rec), f"{name}: 치환이 적용되지 않았다"
+        assert apt_pins(text), name
 
 def test_apt_manifest_in_image_matches_dpkg():
     import subprocess

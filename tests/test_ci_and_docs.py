@@ -17,7 +17,8 @@ def test_ci_runs_recording_tests_and_meta_check():
 def test_readme_documents_mount_rule_and_apt_record():
     readme = (ROOT / "README.md").read_text()
     # safe.directory는 /app, /workspace만 연다. 다른 경로에 root로 마운트하면 git이 거부한다.
-    assert '-v "$PWD:/workspace"' in readme
+    # root 서식은 읽기 전용으로 마운트한다(호스트 저장소에 root 소유 파일을 남기지 않는다).
+    assert '-v "$PWD:/workspace:ro" -w /workspace mie:stage0 git status' in readme
     assert "apt_manifest_sha256" in readme.split("## 녹화")[0]
 
 
@@ -34,4 +35,15 @@ def test_recording_pytest_overrides_cache_dir():
         lines = [ln for ln in path.read_text().splitlines() if REC_PYTEST.search(ln)]
         assert lines, path
         for ln in lines:
-            assert "-o cache_dir=/tmp/pytest-cache" in ln, (path, ln)
+            # 같은 줄 주석(# ...) 안에 둔 옵션은 인정하지 않는다(리뷰 C05).
+            code = ln.split(" #", 1)[0]
+            assert "-o cache_dir=/tmp/pytest-cache" in code, (path, ln)
+
+
+def test_ci_checks_recording_test_count_floor():
+    # 경로를 좁히거나 -k로 0개를 선택해도 통과하지 않게 수집 수 하한을 본다(리뷰 C04, C08).
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert re.search(r"pytest -o cache_dir=/tmp/pytest-cache --co -q recordings", ci)
+    assert re.search(r'test "\$n" -ge 75', ci)
+    run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln) and "--co" not in ln]
+    assert run_lines and all(ln.rstrip().endswith(" recordings") for ln in run_lines), run_lines
