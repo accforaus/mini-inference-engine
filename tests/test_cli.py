@@ -247,3 +247,36 @@ def test_llc_same_level_keeps_lowest_index(tmp_path):
     make_cache(tmp_path, 11, 3, "Data", "512K")
     llc, _ = sysinfo.read_llc(tmp_path)
     assert llc["size_bytes"] == 32768 * 1024
+
+
+@pytest.mark.parametrize("outer,inner,expected", [("300000", "200000", 2), ("200000", "300000", 2)])
+def test_usable_cores_two_numeric_ancestors_pick_tightest(tmp_path, outer, inner, expected):
+    # 숫자 한도가 둘 이상이면 가장 엄한 값을 쓴다(느슨한 값을 고르는 뮤턴트 N05를 잡는다).
+    make_cgroup(tmp_path, "", None)
+    make_cgroup(tmp_path, "a", f"{outer} 100000")
+    make_cgroup(tmp_path, "a/b", f"{inner} 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/a/b\n")
+    assert sysinfo.usable_cores(tmp_path, proc, affinity=64) == (expected, None)
+
+
+def test_collect_wires_usable_cores_from_cgroup(tmp_path):
+    # collect()가 usable_cores 결과를 그대로 연결하는지 확인한다(뮤턴트 N11).
+    make_cgroup(tmp_path / "sys", "", "100000 100000")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    doc = sysinfo.collect(sysfs_root=tmp_path / "sys", cpuinfo_path=tmp_path / "cpuinfo",
+                          proc_cgroup=proc)
+    assert doc["cpu"]["usable_cores"] == 1
+    assert "cpu.usable_cores" not in doc["notes"]
+
+
+def test_usable_cores_hybrid_cgroup_notes_reason(tmp_path):
+    # hybrid: 0:: 줄은 있지만 cpu 컨트롤러는 v1에 있어 v2 쪽에 cpu.max가 없다.
+    (tmp_path / "fs/cgroup/cpu,cpuacct/user.slice").mkdir(parents=True)
+    (tmp_path / "fs/cgroup/unified/user.slice").mkdir(parents=True)
+    proc = tmp_path / "cgroup"
+    proc.write_text("4:cpu,cpuacct:/user.slice\n0::/user.slice\n")
+    n, reason = sysinfo.usable_cores(tmp_path, proc, affinity=7)
+    assert n == 7
+    assert reason and "cpu.max" in reason
