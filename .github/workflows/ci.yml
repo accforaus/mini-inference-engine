@@ -1,0 +1,63 @@
+# lab CI (설계서 2.4절). 모든 단계는 CPU 컨테이너 안에서 돈다.
+name: ci
+
+on:
+  push:          # 브랜치와 태그 push 모두
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false  # 이후 단계는 토큰을 쓰지 않는다.
+
+      - name: 1. CPU 이미지 빌드와 이미지 ID 기록
+        run: |
+          docker build -t mie:ci -f Dockerfile .
+          # 로컬 빌드라 레지스트리 digest(RepoDigests)는 없다. 기록하는 값은 이미지 ID다.
+          # 이미지 저장소가 containerd면 manifest list digest라서 빌드마다 바뀔 수 있다.
+          id=$(docker image inspect --format '{{.Id}}' mie:ci)
+          echo "image ID: $id"
+          echo "### image ID (local build, not a registry digest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$id\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 1b. 비밀 더미 파일이 이미지에 들어가지 않는지 확인
+        run: scripts/check_docker_context.sh
+
+      - name: 2. pytest (not gpu)
+        run: |
+          docker run --rm mie:ci uv run pytest -m "not gpu"
+          # GPU 시험은 건너뜀이 아니라 범위 밖 지정이다. 선택하지 않은 수를 요약에 남긴다.
+          set +e
+          out=$(docker run --rm mie:ci uv run pytest -m gpu --collect-only -q 2>&1)
+          rc=$?
+          set -e
+          # pytest 종료 코드 5는 "수집된 시험 없음"이라 정상이다. 그 밖의 실패는 수집 오류로 본다.
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then echo "$out"; exit 1; fi
+          n=$(printf '%s\n' "$out" | grep -c '::' || true)
+          echo "### 선택하지 않은 GPU 시험: $n" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 2b. usable_cores가 컨테이너 CPU 제한을 반영하는지 확인
+        run: |
+          n=$(docker run --rm --cpus 2 mie:ci uv run mie env | jq .cpu.usable_cores)
+          echo "usable_cores with --cpus 2: $n"
+          test "$n" = 2
+
+      - name: 3. 벡터 대조
+        run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
+
+      - name: 4. 실습 명령 (태그 push, README와 같은 실행 서식)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p "$HOME/.cache/huggingface"
+          run() {
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+              -v "$HOME/.cache/huggingface:/hf" mie:ci "$@"
+          }
+          run uv run mie env
+          run uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16

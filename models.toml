@@ -1,0 +1,10 @@
+# 사용 모델과 Hugging Face revision 고정(설계서 3절, 2.4절).
+# 출처: https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M 을 2026-12-14에 조회한
+#       sha, cardData.license, gated 값. 가중치는 이 저장소에 두지 않는다.
+
+[models.smollm2-135m]
+repo = "HuggingFaceTB/SmolLM2-135M"
+revision = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+license = "apache-2.0"
+gated = false
+role = "cpu-default"

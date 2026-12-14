@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 0,
+    "rel": 0
+  },
+  "cases": [
+    {
+      "name": "smollm2-135m-bf16-seq2048",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "seq": 2048,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 47185920,
+        "k_bytes": 23592960,
+        "v_bytes": 23592960,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 1572864
+      }
+    },
+    {
+      "name": "smollm2-135m-bf16-seq0",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "seq": 0,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 0,
+        "k_bytes": 0,
+        "v_bytes": 0,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 0
+      }
+    },
+    {
+      "name": "smollm2-135m-fp16-seq1",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "fp16"
+      },
+      "expected": {
+        "bytes": 23040,
+        "k_bytes": 11520,
+        "v_bytes": 11520,
+        "per_token_bytes": 23040,
+        "per_layer_bytes": 768
+      }
+    },
+    {
+      "name": "all-ones-fp32",
+      "input": {
+        "layers": 1,
+        "kv_heads": 1,
+        "head_dim": 1,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "fp32"
+      },
+      "expected": {
+        "bytes": 8,
+        "k_bytes": 4,
+        "v_bytes": 4,
+        "per_token_bytes": 8,
+        "per_layer_bytes": 8
+      }
+    },
+    {
+      "name": "all-ones-int4",
+      "input": {
+        "layers": 1,
+        "kv_heads": 1,
+        "head_dim": 1,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "int4"
+      },
+      "expected": {
+        "bytes": 1,
+        "k_bytes": 0.5,
+        "v_bytes": 0.5,
+        "per_token_bytes": 1,
+        "per_layer_bytes": 1
+      }
+    },
+    {
+      "name": "mha-12x12-fp32-batch4",
+      "input": {
+        "layers": 12,
+        "kv_heads": 12,
+        "head_dim": 64,
+        "seq": 1024,
+        "batch": 4,
+        "dtype": "fp32"
+      },
+      "expected": {
+        "bytes": 301989888,
+        "k_bytes": 150994944,
+        "v_bytes": 150994944,
+        "per_token_bytes": 73728,
+        "per_layer_bytes": 25165824
+      }
+    },
+    {
+      "name": "mqa-1kv-fp8-batch8",
+      "input": {
+        "layers": 24,
+        "kv_heads": 1,
+        "head_dim": 128,
+        "seq": 4096,
+        "batch": 8,
+        "dtype": "fp8"
+      },
+      "expected": {
+        "bytes": 201326592,
+        "k_bytes": 100663296,
+        "v_bytes": 100663296,
+        "per_token_bytes": 6144,
+        "per_layer_bytes": 8388608
+      }
+    },
+    {
+      "name": "gqa-8kv-int4-seq32768",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 32768,
+        "batch": 1,
+        "dtype": "int4"
+      },
+      "expected": {
+        "bytes": 1207959552,
+        "k_bytes": 603979776,
+        "v_bytes": 603979776,
+        "per_token_bytes": 36864,
+        "per_layer_bytes": 33554432
+      }
+    },
+    {
+      "name": "gqa-8kv-bf16-large-batch",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 131072,
+        "batch": 64,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 1236950581248,
+        "k_bytes": 618475290624,
+        "v_bytes": 618475290624,
+        "per_token_bytes": 147456,
+        "per_layer_bytes": 34359738368
+      }
+    },
+    {
+      "name": "max-safe-integer-int4",
+      "input": {
+        "layers": 6361,
+        "kv_heads": 69431,
+        "head_dim": 20394401,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "int4"
+      },
+      "expected": {
+        "bytes": 9007199254740991,
+        "k_bytes": 4503599627370495.5,
+        "v_bytes": 4503599627370495.5,
+        "per_token_bytes": 9007199254740991,
+        "per_layer_bytes": 1416003655831
+      }
+    }
+  ]
+}
