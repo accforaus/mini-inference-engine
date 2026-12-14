@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # 이후 단계는 토큰을 쓰지 않는다.
+          fetch-depth: 0  # check_meta_commit.py가 모든 ref의 이력을 읽는다.
 
       - name: 1. CPU 이미지 빌드와 이미지 ID 기록
         run: |
@@ -50,6 +51,19 @@ jobs:
 
       - name: 3. 벡터 대조
         run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
+
+      - name: 3b. 녹화 시험과 meta 커밋 불변식 (녹화 이미지, 녹화 자체는 CI에서 하지 않는다)
+        run: |
+          scripts/build-rec-image.sh mie-rec:ci
+          # 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(-k 등으로 일부만 돌리면 실패).
+          out="$RUNNER_TEMP/rec"
+          mkdir -p "$out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -v "$out:/out" -w /work \
+            mie-rec:ci python3 -m pytest -o cache_dir=/tmp/pytest-cache --junitxml=/out/rec-junit.xml recordings
+          docker run --rm --user "$(id -u):$(id -g)" -v "$out:/out:ro" -v "$PWD:/workspace:ro" -w /workspace \
+            mie:ci python3 -I scripts/check_junit_count.py /out/rec-junit.xml 82
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
+            mie:ci python3 -I recordings/check_meta_commit.py
 
       - name: 4. 실습 명령 (태그 push, README와 같은 실행 서식)
         if: startsWith(github.ref, 'refs/tags/')

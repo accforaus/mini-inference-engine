@@ -39,7 +39,18 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
   uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
 ```
 
-버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다.
+버전은 `uv.lock`, `Dockerfile`의 이미지 digest, `models.toml`의 Hugging Face revision으로 고정합니다. apt 패키지는 버전을 고정하지 않고, 빌드 때 남긴 설치 목록(`/etc/mie/apt-manifest.txt`)의 sha256을 `mie env`의 `apt_manifest_sha256`으로 기록합니다.
+
+apt 버전 고정 여부는 시험(`tests/_dockerfile.py`)이 Dockerfile을 정적으로 읽어 확인합니다. 정적 검사로 막지 못하는 형태는 `eval`로 감싼 명령, `ONBUILD RUN`, `xargs`로 인자를 받는 설치, 셸 함수로 감싼 설치, 그리고 `env -S`, `stdbuf`, `ionice`, `nohup` 같은 범위 밖 래퍼입니다. 반대로 `./` 없이 쓴 로컬 패키지 경로(`pkgs/x.deb`)는 고정으로 잘못 잡힙니다. 이런 형태로 apt를 설치하지 않습니다.
+
+저장소를 컨테이너에 마운트해 git이나 증거 수집(`evidence run`)을 쓸 때는 둘 중 하나로 실행합니다. 이미지의 git은 소유자 검사(`safe.directory`)를 `/app`과 `/workspace`에만 열어 두었기 때문에, root로 다른 경로에 마운트하면 git이 거부합니다.
+
+```bash
+# 1) 호스트 uid로 실행 (마운트 경로는 자유)
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/lab" -w /lab mie:stage0 git status
+# 2) root로 실행할 때는 /workspace에 읽기 전용으로 마운트(호스트에 root 소유 파일을 남기지 않는다)
+docker run --rm -v "$PWD:/workspace:ro" -w /workspace mie:stage0 git status
+```
 
 ## 태그 규칙
 
@@ -68,9 +79,10 @@ scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, �
 
 ```bash
 scripts/build-rec-image.sh mie-rec:dev
-docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest recordings   # 컨테이너 안 시험
+docker run --rm -v "$PWD:/work" mie-rec:dev python3 -m pytest -o cache_dir=/tmp/pytest-cache recordings   # 컨테이너 안 시험
 scripts/verify-image-id.sh                  # 같은 Dockerfile 을 두 번 빌드해 image_id 가 같은지(호스트의 docker 필요)
-python3 recordings/check_meta_commit.py     # 커밋된 meta.json 의 불변식(아래)
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/workspace:ro" -w /workspace \
+  mie:stage0 python3 -I recordings/check_meta_commit.py   # 커밋된 meta.json 의 불변식(아래)
 ```
 
 규칙:

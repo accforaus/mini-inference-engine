@@ -302,3 +302,22 @@ def test_apt_manifest_missing_gives_null_with_reason(tmp_path):
                           proc_cgroup=tmp_path / "cg", apt_manifest=tmp_path / "none.txt")
     assert doc["apt_manifest_sha256"] is None
     assert doc["notes"]["apt_manifest_sha256"]
+
+
+def test_apt_manifest_default_path_is_fixed():
+    # 경로가 틀려도 스키마는 null을 받아 주므로 경로를 시험에서 고정한다(리뷰 Q06).
+    from pathlib import Path
+
+    assert sysinfo.APT_MANIFEST == Path("/etc/mie/apt-manifest.txt")
+
+
+def test_env_reports_apt_manifest_when_present():
+    import hashlib
+    from pathlib import Path
+
+    manifest = Path("/etc/mie/apt-manifest.txt")
+    doc = json.loads(run_cli("env").stdout)
+    if manifest.is_file():
+        assert doc["apt_manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    else:
+        assert doc["apt_manifest_sha256"] is None
