@@ -9,6 +9,9 @@ exec 형식, RUN --mount 같은 플래그, sudo/env/nice/timeout/command 접두,
 - ONBUILD RUN … (자식 이미지 빌드 때 실행되는 명령)
 - xargs apt-get install < 목록 처럼 인자를 다른 곳에서 읽는 명령
 - 셸 함수로 감싼 설치(inst() { apt-get install -y "$@"; }; inst git=1)
+- 범위 밖 래퍼: env -S "…", stdbuf, ionice, nohup
+오탐으로 남는 것: ./ 없는 상대 경로의 로컬 패키지(pkgs/x.deb)는 배포판 고정처럼 잡힌다.
+heredoc 본문은 데이터든 스크립트든 줄마다 셸 명령으로 검사한다(놓치는 것보다 오탐이 낫다).
 """
 
 import json
@@ -36,7 +39,6 @@ WRAPPERS = {
     "exec": ({"-a"}, 0),
 }
 RUN_PREFIX = re.compile(r"^\s*RUN\s+((?:--\S+\s+)*)", re.IGNORECASE)
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 LOCAL_DEB = re.compile(r"^(\.{0,2}/).*\.deb$")
 
 
@@ -108,14 +110,23 @@ def _check_argv(argv: list[str]) -> list[str]:
     return []
 
 
+def _looks_like_apt(line: str) -> bool:
+    # 따옴표를 무시하고 구분자로 나눈 각 명령의 첫 단어(접두 명령 제외)가 apt 명령인지 본다.
+    for part in re.split(r"&&|\|\||[;|&()]", line):
+        words = _strip_wrappers(part.replace('"', " ").replace("'", " ").split())
+        if words and os.path.basename(words[0]) in APT_COMMANDS:
+            return True
+    return False
+
+
 def _check_shell(line: str) -> list[str]:
     lex = shlex.shlex(line, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     try:
         tokens = list(lex)
     except ValueError:
-        # 따옴표가 닫히지 않은 줄은 해석할 수 없으므로 실패로 드러낸다.
-        return [f"<해석 불가: {line.strip()}>"] if re.search(r"\bapt", line) else []
+        # 따옴표가 닫히지 않은 줄은 해석할 수 없다. apt 명령으로 보이는 줄이면 실패로 드러낸다.
+        return [f"<해석 불가: {line.strip()}>"] if _looks_like_apt(line) else []
     found, cmd = [], []
     for t in tokens + [";"]:
         if t in SEPARATORS or set(t) <= set("<>"):
@@ -128,11 +139,7 @@ def _check_shell(line: str) -> list[str]:
 
 def apt_pins(text: str) -> list[str]:
     found = []
-    lines = _logical_lines(text)
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        i += 1
+    for line in _logical_lines(text):
         m = RUN_PREFIX.match(line)
         if m:
             # RUN 뒤의 BuildKit 플래그(--mount, --network, --security)를 벗긴다.
@@ -143,14 +150,5 @@ def apt_pins(text: str) -> list[str]:
                     continue
                 except json.JSONDecodeError:
                     pass  # exec 형식이 아니면 셸 명령으로 읽는다.
-        heredocs = [h.group(2) for h in HEREDOC.finditer(line)]
-        # `RUN <<EOF`처럼 RUN 바로 뒤의 heredoc은 셸 스크립트다. 명령 중간의 heredoc은 파일 내용이다.
-        script_first = bool(m) and line.lstrip().startswith("<<")
-        found += _check_shell(HEREDOC.sub(" ", line))
-        for n, delim in enumerate(heredocs):
-            while i < len(lines) and lines[i].strip() != delim:
-                if n == 0 and script_first:
-                    found += _check_shell(lines[i])
-                i += 1
-            i += 1  # 종료 구분자 줄
+        found += _check_shell(line)
     return found
