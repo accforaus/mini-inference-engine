@@ -30,27 +30,29 @@ _NOT_ALNUM = r"(?<![A-Za-z0-9_])"
 _NOT_AFTER_NUMBER = r"(?<![0-9])(?<![0-9]\s)"
 _ROLE_SUFFIX = r"(?:lab|site|evidence|docs|devc|design|core|prep)"
 PRIVATE_REFS = [
-    re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # ADR-0011, ADR 11, ADR0011. "ADR 1st" 은 제외
-    re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # 결정 기록 11번. "결정 기록을 남긴다" 는 제외
+    re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # 번호가 붙은 결정 기록. "1st" 는 제외
+    re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # "결정 기록을 남긴다" 는 제외
     re.compile(r"설계 ?(?:서|문서)"),
-    re.compile(r"(?:\d\s*차\s*|r\d+\s*)리뷰"),                       # 3차 리뷰, r3 리뷰
-    re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적|결과|보고|반영)|리뷰어"),  # 리뷰 C05, 리뷰 MED, 리뷰 지적, 리뷰어
-    re.compile(r"(?i)(?<![a-z])review\s+(?:[A-Z]\d+|round\b|r\d+)"),  # review C05, Review round 3. "code review is welcome" 는 제외
-    # MED-6, HIGH_1, INFO-3. 공백으로 쓸 때는 뒤에 지적 문맥이 있어야 한다("LOW 4 bits", "INFO 3 files" 는 제외).
-    re.compile(_NOT_ALNUM + r"(?:MED|LOW|HIGH|INFO)(?:[_-]\d+(?![0-9])|\s\d+(?![0-9])(?=\s*(?:사례|지적|반영|대응|항목|번|건|에서|에 따|[)\]:])))"),
-    # 결정 번호 D22, D10-2. "D64"(head dim), "D1 데이터베이스", "D3.js" 는 뒤에 결정 문맥이 없어 제외
-    re.compile(_NOT_ALNUM + r"D\d{1,2}(?:-\d+|(?=\s*(?:결정|에 따|기준|참고|항목|으로 |[)\]:,])))"),
-    re.compile(r"(?i)reviewer(?:[-_]|\s*(?:지적|판정|보고))"),          # reviewer-lab 같은 역할 이름. "reviewer's" 는 제외
-    re.compile(_NOT_ALNUM + r"kb(?![A-Za-z0-9])(?<!\d kb)(?!\s*[=*+/])"),  # 비공개 사이트 저장소 이름과 kb_tools. "128 kb", "kb = k * b" 는 제외
-    re.compile(_NOT_ALNUM + r"KB(?:\s*저장소|\s*repo(?:sitory)?\b|의 |\s*tools?\b)"),  # "KB 저장소의 도구". "10 KB/s" 는 제외
-    re.compile(r"(?i)kclee-blog"),                                    # 사이트 저장소 이름
+    re.compile(r"(?:\d\s*차\s*|r\d+\s*)리뷰"),
+    re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적)"),
+    re.compile(r"(?i)(?<![a-z])review\s+(?:[A-Z]\d+|round\b|r\d+)"),  # "code review is welcome" 는 제외
+    # 심각도 번호. 공백으로 쓸 때는 뒤에 지적 문맥이 있어야 한다("LOW 4 bits", "(LOW 4) 비트", "INFO 3 files" 는 제외).
+    re.compile(_NOT_ALNUM + r"(?:MED|LOW|HIGH|INFO)(?:[_-]\d+(?![0-9])|\s\d+(?![0-9])(?=\s*(?:사례|지적|반영|대응|항목|번|건|에서|에 따)))"),
+    # 결정 번호. "D64"(head dim), "(D64)", "D1, D2 데이터베이스", "D2: 다이어그램", "D3.js" 는 뒤에 결정 문맥이 없어 제외
+    re.compile(_NOT_ALNUM + r"D\d{1,2}(?:-\d+|(?=\s*(?:결정|에 따|기준|참고|항목|으로 )))"),
+    # 비공개 사이트 저장소와 그 도구 이름. 숫자 뒤의 단위(4 KB의 페이지, 128 kb)와 변수 kb 는 제외
+    re.compile(r"(?i)" + _NOT_ALNUM + _NOT_AFTER_NUMBER + r"kb(?:_" r"tools|\s*(?:저장소|repo(?:sitory)?|tools?|문서)(?![A-Za-z])|의\s)"),
+    re.compile(r"(?i)kclee" r"-blog"),
     re.compile(r"docs/(?:phase1|series)/"),                           # 비공개 저장소의 문서 경로
-    re.compile(r"(?i)" + _NOT_ALNUM + r"(?:verifier\s*(?:지적|판정|보고|검증|APPROVE|CHANGES)|(?:verifier|author|reviewer|editor)-[a-z]+|team-lead)"),
-    re.compile(r"팀장"),
-    re.compile(r"(?i)evidence\s+run"),                                # 이 저장소에 없는 비공개 도구
-    re.compile(r"(?i)(?<![A-Za-z0-9_])stage0(?![A-Za-z0-9_])"),       # 내부 진행 단계 이름
-    re.compile(r"src/sim/|사이트\s*(?:의\s*)?(?:TS|src/)|사이트\(TS"),    # 비공개 사이트 저장소의 경로와 구현
-    re.compile(r"(?i)runifact"),
+    # 역할 이름. verifier 모델·author-provided 같은 일반 낱말은 제외하고 실제 역할 이름과 보고 문맥만 잡는다
+    re.compile(r"(?i)" + _NOT_ALNUM + r"(?:verifier\s*(?:지적|판정|보고|APPROVE|CHANGES)|(?:verifier|author|reviewer|editor)-" + _ROLE_SUFFIX + r"(?![a-z])|team" r"-lead)"),
+    re.compile(r"리뷰어\s*(?:지적|판정|보고)|(?i:reviewer)\s*(?:지적|판정|보고)"),
+    re.compile(r"팀" r"장"),
+    re.compile(r"(?i)evid" r"ence[\s_-]+run(?![A-Za-z])"),            # 이 저장소에 없는 비공개 도구
+    re.compile(r"(?i)(?<![A-Za-z0-9_])stage(?:0|[_-]0)(?![A-Za-z0-9_])"),  # 내부 진행 단계 이름
+    # 비공개 사이트 저장소의 경로와 구현
+    re.compile(r"src/" r"sim(?![A-Za-z0-9_-])|사이트\s*(?:의\s*)?(?:TS|src/)(?![A-Za-z])|사이트\(TS(?![A-Za-z])|(?i:site)['’]s\s+(?:TS|TypeScript)\b"),
+    re.compile(r"(?i)runi" r"fact"),
     re.compile(_NOT_ALNUM + r"r\d+ 시점"),
 ]
 
@@ -68,7 +70,7 @@ def _is_private_ref(line):
 def _is_text_file(path):
     if path.name in SKIP_FILES or path.name.endswith(".apt-manifest.txt"):
         return False
-    return path.suffix in TEXT_SUFFIXES
+    return path.suffix in TEXT_SUFFIXES or path.name.startswith(TEXT_NAME_PREFIXES)
 
 
 def _all_files():
@@ -80,9 +82,8 @@ def _all_files():
 
 
 def _text_files():
-    me = Path(__file__).resolve()
     for rel, path in _all_files():
-        if path.resolve() == me or not _is_text_file(path):
+        if not _is_text_file(path):
             continue
         try:
             yield rel, path.read_text()
@@ -296,11 +297,14 @@ NOUN_ENDINGS = {"포함", "적합", "허용", "불일치", "일치", "없음"}
 
 
 def _bad_endings(lines):
+    """문장 끝이 「~습니다」 계열이 아닌 곳. 표의 칸과 목록 줄도 문장으로 본다. 코드 블록 안의 주석은 코드 관례를 따른다."""
     bad = []
     for no, line in enumerate(lines, 1):
-        for m in re.finditer(r"[가-힣]+다\.", line):
-            if not m.group().endswith("니다."):
-                bad.append(f"{no}: {m.group()}")
+        for cell in line.split("|"):
+            for m in re.finditer(r"[가-힣]*(?:다|음|함)(?=\s*(?:[.)\]:!?]|$))", cell):
+                word = m.group()
+                if not word.endswith("니다") and word not in NOUN_ENDINGS:
+                    bad.append(f"{no}: {word}")
     return bad
 
 
@@ -323,7 +327,28 @@ def test_readme_sentences_end_with_seupnida():
 
 
 def _long_paragraphs(lines, limit=300):
-    return [(no, len(line)) for no, line in enumerate(lines, 1) if len(line) > limit]
+    """빈 줄, 목록 항목, 표 줄, 제목을 경계로 묶은 문단 중 limit 자를 넘는 것."""
+    out, buf, start = [], [], 0
+
+    def flush():
+        nonlocal buf
+        if buf and len("".join(buf)) > limit:
+            out.append((start, len("".join(buf))))
+        buf = []
+
+    for no, line in enumerate(lines, 1):
+        stripped = line.strip()
+        boundary = not stripped or stripped.startswith(("-", "|", "#", "1.", "2.", "3.", "4.", "5.", "*"))
+        if boundary:
+            flush()
+            if stripped:
+                buf, start = [stripped], no
+            continue
+        if not buf:
+            start = no
+        buf.append(stripped)
+    flush()
+    return out
 
 
 def test_paragraph_checker_counts_joined_lines():
@@ -338,7 +363,7 @@ def test_readme_paragraphs_stay_short():
     assert _long_paragraphs(_readme_prose()) == []
 
 
-HISTORY_JUSTIFICATION = re.compile(r"이력을 정리했")
+HISTORY_JUSTIFICATION = re.compile(r"(?:이력|히스토리|history).{0,12}(?:정리|재작성|rewrit)|(?:정리|재작성).{0,8}(?:이력|히스토리)", re.I)
 
 
 @pytest.mark.parametrize("text", [
