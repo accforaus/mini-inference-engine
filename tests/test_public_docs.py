@@ -81,3 +81,11 @@ def test_license_is_mit_and_readme_points_to_it():
     section = readme.split("## 라이선스", 1)[1]
     assert "MIT" in section and "LICENSE" in section
     assert "미정" not in section
+
+
+def test_pyproject_declares_mit_license():
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert project["license"] == "MIT"
+    assert project["license-files"] == ["LICENSE"]
