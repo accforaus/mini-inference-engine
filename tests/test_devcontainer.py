@@ -41,3 +41,21 @@ def test_dev_container_fails_on_lock_mismatch():
     env = load()["containerEnv"]
     assert env["UV_LOCKED"] == "1"
     assert env["UV_NO_SYNC"] == "0"
+
+
+def test_apt_packages_not_version_pinned_but_recorded():
+    # ADR-0011 개정: apt 버전은 고정하지 않고 dpkg-query -W 목록을 기록한다.
+    import re
+
+    text = (ROOT / "Dockerfile").read_text()
+    assert not re.search(r"apt-get install[^\n]*\S=\S", text)
+    assert "dpkg-query -W > /etc/mie/apt-manifest.txt" in text
+
+
+def test_apt_manifest_in_image_matches_dpkg():
+    import subprocess
+
+    manifest = Path("/etc/mie/apt-manifest.txt")
+    assert manifest.is_file(), "이미지에 apt 목록이 없다"
+    live = subprocess.run(["dpkg-query", "-W"], capture_output=True, check=True).stdout
+    assert manifest.read_bytes() == live

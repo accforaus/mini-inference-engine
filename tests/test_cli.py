@@ -48,7 +48,11 @@ def test_kv_bytes_rejects_bad_input(args):
 
 
 def check_env_schema(doc):
-    assert set(doc) == {"cpu", "python", "packages", "os", "arch", "notes"}
+    assert set(doc) == {"cpu", "python", "packages", "os", "arch", "apt_manifest_sha256", "notes"}
+    m = doc["apt_manifest_sha256"]
+    assert m is None or (isinstance(m, str) and len(m) == 64)
+    if m is None:
+        assert "apt_manifest_sha256" in doc["notes"]
     cpu = doc["cpu"]
     assert set(cpu) == {"model", "logical_cores", "usable_cores", "llc"}
     assert cpu["model"] is None or isinstance(cpu["model"], str)
@@ -280,3 +284,21 @@ def test_usable_cores_hybrid_cgroup_notes_reason(tmp_path):
     n, reason = sysinfo.usable_cores(tmp_path, proc, affinity=7)
     assert n == 7
     assert reason and "cpu.max" in reason
+
+
+def test_apt_manifest_sha256_from_file(tmp_path):
+    import hashlib
+
+    f = tmp_path / "apt-manifest.txt"
+    f.write_bytes(b"git\t1:2.47.3-0+deb13u1\n")
+    doc = sysinfo.collect(sysfs_root=tmp_path / "sys", cpuinfo_path=tmp_path / "cpuinfo",
+                          proc_cgroup=tmp_path / "cg", apt_manifest=f)
+    assert doc["apt_manifest_sha256"] == hashlib.sha256(f.read_bytes()).hexdigest()
+    assert "apt_manifest_sha256" not in doc["notes"]
+
+
+def test_apt_manifest_missing_gives_null_with_reason(tmp_path):
+    doc = sysinfo.collect(sysfs_root=tmp_path / "sys", cpuinfo_path=tmp_path / "cpuinfo",
+                          proc_cgroup=tmp_path / "cg", apt_manifest=tmp_path / "none.txt")
+    assert doc["apt_manifest_sha256"] is None
+    assert doc["notes"]["apt_manifest_sha256"]
