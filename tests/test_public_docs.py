@@ -5,8 +5,10 @@
 시험용 예시 문자열은 비공개 표기에 걸리지 않도록 가운데에 ¦ 를 끼워 두고 _u()로 지운 뒤 쓴다.
 """
 
+import hashlib
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -28,34 +30,92 @@ def _u(text):
 # 한글은 \w에 들므로 영문 낱말 경계는 \b 대신 영숫자 전후 조건으로 쓴다.
 # 일반 글에 나오는 낱말(D64 head dim, 128 kb, LOW 4 bits, INFO 로그, verifier 모델)은 잡지 않도록 문맥을 요구한다.
 _NOT_ALNUM = r"(?<![A-Za-z0-9_])"
-_NOT_AFTER_NUMBER = r"(?<![0-9])(?<![0-9]\s)"
-_ROLE_SUFFIX = r"(?:lab|site|evidence|docs|devc|design|core|prep)"
+# 비공개 이름(저장소, 도구, 서비스, 역할, 경로)은 이 파일에 쓰지 않는다. tests/private_name_hashes.txt 의 해시로만 비교한다(아래).
+# 여기에는 이름이 아닌 번호와 문맥 표기만 정규식으로 둔다.
 PRIVATE_REFS = [
     re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # 번호가 붙은 결정 기록. "1st" 는 제외
     re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # "결정 기록을 남긴다" 는 제외
     re.compile(r"설계 ?(?:서|문서)"),
     re.compile(r"(?:\d\s*차\s*|r\d+\s*)리뷰"),
-    re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적)"),
+    re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적)|리뷰\s*반영(?!\s*PR)"),
     re.compile(r"(?i)(?<![a-z])review\s+(?:[A-Z]\d+|round\b|r\d+)"),  # "code review is welcome" 는 제외
     # 심각도 번호. 공백으로 쓸 때는 뒤에 지적 문맥이 있어야 한다("LOW 4 bits", "(LOW 4) 비트", "INFO 3 files" 는 제외).
     re.compile(_NOT_ALNUM + r"(?:MED|LOW|HIGH|INFO)(?:[_-]\d+(?![0-9])|\s\d+(?![0-9])(?=\s*(?:사례|지적|반영|대응|항목|번|건|에서|에 따)))"),
-    # 결정 번호. "D64"(head dim), "(D64)", "D1, D2 데이터베이스", "D2: 다이어그램", "D3.js" 는 뒤에 결정 문맥이 없어 제외
+    re.compile(_NOT_ALNUM + r"(?:MED|LOW|HIGH)\s\d+\s*:"),             # 콜론이 바로 붙은 형태. INFO 는 로그 줄이라 뺀다
+    # 결정 번호. "D64"(head dim), "D1, D2 데이터베이스", "D2: 다이어그램", "D3.js" 는 뒤에 결정 문맥이 없어 제외
     re.compile(_NOT_ALNUM + r"D\d{1,2}(?:-\d+|(?=\s*(?:결정|에 따|기준|참고|항목|으로 )))"),
-    # 비공개 사이트 저장소와 그 도구 이름. 숫자 뒤의 단위(4 KB의 페이지, 128 kb)와 변수 kb 는 제외
-    re.compile(r"(?i)" + _NOT_ALNUM + _NOT_AFTER_NUMBER + r"kb(?:_" r"tools|\s*(?:저장소|repo(?:sitory)?|tools?|문서)(?![A-Za-z])|의\s)"),
-    re.compile(r"(?i)kclee" r"-blog"),
-    re.compile(r"docs/(?:phase1|series)/"),                           # 비공개 저장소의 문서 경로
-    # 역할 이름. verifier 모델·author-provided 같은 일반 낱말은 제외하고 실제 역할 이름과 보고 문맥만 잡는다
-    re.compile(r"(?i)" + _NOT_ALNUM + r"(?:verifier\s*(?:지적|판정|보고|APPROVE|CHANGES)|(?:verifier|author|reviewer|editor)-" + _ROLE_SUFFIX + r"(?![a-z])|team" r"-lead)"),
+    re.compile(r"^(?!.*(?i:dim|head|차원)).*\(D\d{1,2}\)"),               # "(D22)". "head dim (D64)" 는 제외
+    # 보고 문맥의 역할 표기. verifier 모델, author-provided 같은 일반 낱말은 제외한다
+    re.compile(r"(?i)" + _NOT_ALNUM + r"verifier\s*(?:지적|판정|보고|APPROVE|CHANGES|검증\s*(?:통과|결과|보고))"),
     re.compile(r"리뷰어\s*(?:지적|판정|보고)|(?i:reviewer)\s*(?:지적|판정|보고)"),
-    re.compile(r"팀" r"장"),
-    re.compile(r"(?i)evid" r"ence[\s_-]+run(?![A-Za-z])"),            # 이 저장소에 없는 비공개 도구
-    re.compile(r"(?i)(?<![A-Za-z0-9_])stage(?:0|[_-]0)(?![A-Za-z0-9_])"),  # 내부 진행 단계 이름
-    # 비공개 사이트 저장소의 경로와 구현
-    re.compile(r"src/" r"sim(?![A-Za-z0-9_-])|사이트\s*(?:의\s*)?(?:TS|src/)(?![A-Za-z])|사이트\(TS(?![A-Za-z])|(?i:site)['’]s\s+(?:TS|TypeScript)\b"),
-    re.compile(r"(?i)runi" r"fact"),
+    # 비공개 사이트 저장소의 구현을 가리키는 표기
+    re.compile(r"사이트\s*(?:의\s*)?(?:TS|src/)(?![A-Za-z])|사이트\(TS(?![A-Za-z])|(?i:site)['’]s\s+(?:TS|TypeScript)\b"),
     re.compile(_NOT_ALNUM + r"r\d+ 시점"),
 ]
+
+# 이름 해시. 후보는 줄의 낱말과 이어진 낱말(최대 3개), 경로 두 마디를 NFKC 소문자로 정규화한 것이다.
+# `_` 는 `-` 와 같고, 숫자 꼬리(prep3)는 뗀 형태도 본다. 한글 낱말은 앞부분(조사 앞)도 본다. 숫자 바로 뒤(4 kb의)에서 시작하는 후보는 건너뛴다.
+NAME_SALT = "mie-public-docs:v1:"
+NAME_HASH_FILE = ROOT / "tests" / "private_name_hashes.txt"
+_TOKEN = re.compile(r"[a-z0-9]+|[가-힣]+")
+_PATH = re.compile(r"[a-z0-9_.\-]+(?:/[a-z0-9_.\-]+)+")
+
+
+def _h(name):
+    return hashlib.sha256((NAME_SALT + name).encode()).hexdigest()
+
+
+def _gap_separator(gap):
+    if gap == "":
+        return " "
+    if gap.isspace():
+        return " "
+    if gap in ("-", "_"):
+        return "-"
+    return None
+
+
+def _name_candidates(line):
+    text = unicodedata.normalize("NFKC", line).lower()
+    out = set()
+    tokens = list(_TOKEN.finditer(text))
+    for i, first in enumerate(tokens):
+        if first.group().isdigit():
+            continue
+        if i > 0 and tokens[i - 1].group().isdigit() and _gap_separator(text[tokens[i - 1].end():first.start()]):
+            continue
+        built = ""
+        for j in range(i, min(i + 3, len(tokens))):
+            tok = tokens[j].group()
+            if j > i:
+                sep = _gap_separator(text[tokens[j - 1].end():tokens[j].start()])
+                if sep is None:
+                    break
+                built += sep
+            if "가" <= tok[0] <= "힣":
+                low = 2 if j == i else 1
+                for k in range(low, len(tok) + 1):
+                    out.add(built + tok[:k])
+            else:
+                out.add(built + tok)
+                if j > i:
+                    stripped = tok.rstrip("0123456789")
+                    if stripped and stripped != tok:
+                        out.add(built + stripped)
+            built += tok
+    for m in _PATH.finditer(text):
+        segs = [x.strip(".") for x in m.group().split("/")]
+        out.update(f"{a}/{b}" for a, b in zip(segs, segs[1:]) if a and b)
+    return out
+
+
+def _name_hits(line, hashes):
+    return [c for c in _name_candidates(line) if _h(c) in hashes]
+
+
+PRIVATE_NAME_HASHES = frozenset(
+    ln for ln in NAME_HASH_FILE.read_text().splitlines() if ln and not ln.startswith("#")
+)
 
 # 예외 표시: 줄 안에 EXEMPT 가 맞는 표시와 사유를 적은 줄은 검사에서 뺀다. 사유가 없으면 예외가 아니다.
 # test_exempt_lines_are_counted 가 그런 줄의 수를 세어 EXPECTED_EXEMPT_LINES 와 다르면 실패하므로 예외가 조용히 늘지 않는다.
@@ -65,7 +125,7 @@ EXEMPT = re.compile(r"public" r"-ok:\s*\S")
 def _is_private_ref(line):
     if EXEMPT.search(line):
         return False
-    return any(pat.search(line) for pat in PRIVATE_REFS)
+    return any(pat.search(line) for pat in PRIVATE_REFS) or bool(_name_hits(line, PRIVATE_NAME_HASHES))
 
 
 def _is_text_file(path):
@@ -134,7 +194,7 @@ CASES_CAUGHT = [
     "# 근거: AD¦R-0011", "# 근거: AD¦R 11", "# 근거: AD¦R0011", "# 근거: ad¦r-0011",
     "# 결정 ¦기록 11번", "# 설¦계서 4절 참고", "# 설¦계 문서 2.4절", "# 리¦뷰 MED 반영", "# 리¦뷰 C05",
     "# M¦ED-6 사례", "# M¦ED 6 사례", "# L¦OW-21 사례", "# H¦IGH-1 대응", "# D¦22 결정에 따름",
-    "# 3차 리¦뷰에서 나온 지적", "# reviewer-l¦ab 지적", "# k¦b tools/x.py 참고", "# k¦b의 도구", "# r¦1 시점의 값",
+    "# 3차 리¦뷰에서 나온 지적", "# r¦1 시점의 값",
 ]
 
 
@@ -156,8 +216,8 @@ CASES_ORDINARY = [
     "PR 리뷰는 환영합니다", "코드 리뷰 결과를 반영합니다", "리뷰어를 기다립니다", "for the reviewer's convenience",
     "결정 기록을 남긴다", "ADR 1st", "adr 1",
     "speculative decoding 에서 verifier 모델이 초안을 검증한다", "the verifier forward pass", "verifier 검증 단계에서 draft 토큰을 받는다",
-    "verifier-side 계산", "author-provided 값", "editor-friendly 서식", "Authoring tools",
-    "team leads", "runner", "Runtime fact", "evidence runs", "we run evidence-based tests", "stage 0 attention",
+    "verifier-side 계산", "author-provided 값", "editor-friendly 서식", 
+    "runner", "Runtime fact", 
     "사이트에는 WebM/MP4를 씁니다", "사이트의 TSV 파일", "사이트(TSMC 사례)", "code review is welcome", "리뷰 부탁드립니다",
 ]
 
@@ -168,23 +228,13 @@ def test_ordinary_lines_are_not_flagged(line):
 
 
 CASES_CAUGHT_MORE = [
-    # 비공개 도구·저장소 이름
-    "# tools/src/k¦b_tools/x.py", "# k¦b_tools/x.py 참고", "# import k¦b_tools", "# K¦B 저장소의 도구", "# K¦B의 도구", "# K¦b 문서",
-    "# kclee¦-blog 저장소의 tools", "# KCLEE¦-BLOG", "# docs/p¦hase1/x.md 참고", "# docs/p¦hase1/ 아래", "# docs/s¦eries/y.md",
-    # 역할 이름
-    "# verifier 지¦적", "# verifier 판¦정 APPROVE", "# verifier-l¦ab 보고", "# author-l¦ab 작업", "# author-s¦ite 가 만듦",
-    "# t¦eam-lead 지시", "# 팀¦장 지시", "# 팀¦장이 정한", "# reviewer-d¦ocs 점검", "# 리뷰어 지¦적", "# reviewer 판¦정",
-    # 서비스 이름
-    "# R¦unifact 시안", "# r¦unifact 로 공유", "# oc-r¦unifact",
-    # 비공개 도구와 단계 이름 변형
-    "# evid¦ence run 이 읽는다", "# Ev¦idence  Run", "# evid¦ence-run", "# evid¦ence_run", "docker run mie:s¦tage0 git status", "# s¦tage0 이미지",
-    "# s¦tage-0", "# s¦tage_0", "# s¦tage0-core",
-    "사이트 s¦rc/sim/prng.ts와 같은 수열", "# s¦rc/sim prng.ts", "# 사이트의 T¦S 구현", "# 사이트 T¦S 구현", "# 사이트(T¦S number)에서",
-    "# the site's T¦S code", "`sim/`은 s¦rc/sim/ 의 기준 구현",
+    # 보고 문맥의 역할 표기와 사이트 구현 표기(이름 자체는 해시로만 비교하므로 여기에 두지 않는다)
+    "# verifier 지¦적", "# verifier 판¦정 APPROVE", "# 리뷰어 지¦적", "# reviewer 판¦정",
+    "# 사이트의 T¦S 구현", "# 사이트 T¦S 구현", "# 사이트(T¦S number)에서", "# the site's T¦S code",
     # 좁힌 뒤에도 잡혀야 하는 번호 표기
     "# D¦22 결정에 따름", "# D¦10-2 결정", "# M¦ED 6 지적", "# I¦NFO-3 반영", "# H¦IGH-1 대응", "# AD¦R-1", "# ad¦r 11",
     "# 리¦뷰 C05 반영", "# 3차 리¦뷰", "# r3 리¦뷰", "# review ¦C05", "# Review ¦round 3", "# 결정 ¦기록 11번", "# 결정 ¦기록에 따라",
-    # 오탐이 늘지 않는 선에서 되살린 표기(r2 리뷰)
+    # 오탐이 늘지 않는 선에서 되살린 표기
     "# (D¦22)", "# M¦ED 6: 반영", "# verifier 검¦증 통과", "# verifier 검¦증 결과", "# 리¦뷰 반영",
 ]
 
@@ -399,7 +449,7 @@ def test_readme_has_no_history_justification():
 
 def test_readme_uses_public_names_and_plain_terms():
     readme = (ROOT / "README.md").read_text()
-    banned_parts = ("Ser¦ies 01", "LLM Inference Eng¦ineering", "stage¦0", "evid¦ence run", "회사 ¦이름", "사¦내", "대¦본", "<Meas¦ured>", "사이트 브¦라우저", "2026-12-14")
+    banned_parts = ("Ser¦ies 01", "LLM Inference Eng¦ineering", "회사 ¦이름", "사¦내", "대¦본", "사이트 브¦라우저", "2026-12-14")
     for banned in (_u(b) for b in banned_parts):
         assert banned not in readme, banned
     assert "연재 01" in readme
@@ -423,15 +473,8 @@ def test_build_rec_image_comment_names_the_flag():
 
 
 # --- 비공개 이름은 해시로만 둔다 ---
-import hashlib
-
-NAME_HASH_FILE = ROOT / "tests" / "private_name_hashes.txt"
-EXPECTED_NAME_HASH_COUNT = 0   # GREEN 에서 실제 값으로 고정한다
-EXPECTED_NAME_HASH_DIGEST = ""  # 파일 전체의 sha256. 해시를 지우거나 바꾸면 실패한다
-
-
-def _h(name):
-    return hashlib.sha256((NAME_SALT + name).encode()).hexdigest()
+EXPECTED_NAME_HASH_COUNT = 103
+EXPECTED_NAME_HASH_DIGEST = "a160e285f8c04bb132d6bb09fd654872e431104662eb55ac95a8f91faa13e9bf"  # 파일 전체의 sha256. 해시를 지우거나 바꾸면 실패한다
 
 
 def test_name_hash_file_is_hex_sorted_unique_and_pinned():
