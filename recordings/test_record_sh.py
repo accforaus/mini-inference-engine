@@ -26,21 +26,22 @@ FAKE_ID = "sha256:" + "c" * 64
 
 # 가짜 docker: build/image inspect/rmi 는 기록만 하고, run 은 이미지 태그 뒤의 명령을 호스트에서 그대로 실행한다.
 FAKE_DOCKER = f"""#!/usr/bin/env bash
-echo "$*" >> "$FAKE_LOG"
+printf '%s\t' "$@" >> "$FAKE_LOG"; echo >> "$FAKE_LOG"
 case "$1" in
   build) for a in "$@"; do case "$a" in -t) next=1;; *) [ -n "${{next:-}}" ] && echo "$a" > "$FAKE_TAGFILE" && next=;; esac; done
          echo "{FAKE_ID}" ;;
   image) echo "{FAKE_ID}" ;;
-  rmi) ;;
+  rmi|rm) ;;
   run) shift
        while [ $# -gt 0 ]; do
          case "$1" in
            -e) export "$2"; shift 2;;
-           --rm) shift;; --network|--hostname|-u|-v) shift 2;;
+           --rm) shift;; --network|--hostname|-u|-v|--name) shift 2;;
            *) break;;
          esac
        done
        shift   # 이미지 태그
+       [ -z "${{FAKE_HANG:-}}" ] || sleep 5
        exec "$@" ;;
 esac
 """
@@ -85,6 +86,19 @@ def record(lab, tape="recordings/s.tape", cwd=None, **extra):
            "FAKE_TAGFILE": str(log) + ".tag", **GIT_ENV, **extra}
     return subprocess.run(["bash", str(repo / "scripts/record.sh"), tape], cwd=cwd or repo, env=env,
                           capture_output=True, text=True)
+
+
+def calls(lab):
+    """가짜 docker 가 받은 argv 를 (하위 명령, 인자 목록) 으로 돌려준다."""
+    out = []
+    for line in lab[2].read_text().splitlines():
+        argv = line.rstrip("\t").split("\t")
+        out.append((argv[0], argv))
+    return out
+
+
+def flag_value(argv, flag):
+    return argv[argv.index(flag) + 1]
 
 
 def read_meta(repo):
@@ -141,27 +155,101 @@ def test_boundary_size_passes(lab):
     assert record(lab, FAKE_VIDEO_BYTES="3000000").returncode == 0
 
 
-def test_unique_tag_used_and_only_that_tag_removed(lab):
+def test_every_run_uses_the_built_unique_tag(lab):
     assert record(lab).returncode == 0
-    log = lab[2].read_text().splitlines()
     tag = Path(str(lab[2]) + ".tag").read_text().strip()
     sha12 = git(lab[0], "rev-parse", "--short=12", "HEAD")
     assert tag.startswith(f"mie-rec:{sha12}-")
-    assert any(l.startswith("build") and "--provenance=false" in l for l in log)
-    assert [l for l in log if l.startswith("rmi")] == [f"rmi {tag}"]
-    assert all(l.startswith(("build", "image", "rmi", "run")) for l in log)
+    builds = [a for c, a in calls(lab) if c == "build"]
+    assert len(builds) == 1 and "--provenance=false" in builds[0]
+    runs = [a for c, a in calls(lab) if c == "run"]
+    assert len(runs) == 4  # vhs, dpkg-query, meta check, meta make
+    for a in runs:
+        assert a.count(tag) == 1
+    assert "mie-rec:local" not in " ".join(" ".join(a) for _, a in calls(lab))
 
 
-def test_image_is_removed_even_when_recording_fails(lab):
-    r = record(lab, FAKE_VIDEO_BYTES="3000001")
-    assert r.returncode == 1
-    assert any(l.startswith("rmi ") for l in lab[2].read_text().splitlines())
+def test_run_mounts_only_recordings(lab):
+    assert record(lab).returncode == 0
+    want = f"{lab[0].resolve()}/recordings:/work/recordings"
+    for c, a in calls(lab):
+        if c == "run":
+            assert [a[i + 1] for i, x in enumerate(a) if x == "-v"] == [want]
 
 
 def test_run_has_no_network(lab):
     assert record(lab).returncode == 0
-    runs = [l for l in lab[2].read_text().splitlines() if l.startswith("run")]
-    assert runs and all("--network none" in l for l in runs)
+    for c, a in calls(lab):
+        if c == "run":
+            assert flag_value(a, "--network") == "none"
+
+
+def test_cleanup_removes_only_own_tag_and_container(lab):
+    assert record(lab).returncode == 0
+    tag = Path(str(lab[2]) + ".tag").read_text().strip()
+    rmi = [a for c, a in calls(lab) if c == "rmi"]
+    assert rmi == [["rmi", tag]]
+    runs = [a for c, a in calls(lab) if c == "run"]
+    names = {flag_value(a, "--name") for a in runs}
+    assert len(names) == 1
+    name = names.pop()
+    assert name.startswith("mie-rec-run-")
+    assert [a for c, a in calls(lab) if c == "rm"] == [["rm", "-f", name]]
+
+
+def test_cleanup_happens_even_when_recording_fails(lab):
+    assert record(lab, FAKE_VIDEO_BYTES="3000001").returncode == 1
+    assert any(c == "rmi" for c, _ in calls(lab)) and any(c == "rm" for c, _ in calls(lab))
+
+
+def test_sigterm_removes_the_running_container(lab):
+    import signal
+    import time
+    repo, bindir, log = lab
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_LOG": str(log),
+           "FAKE_TAGFILE": str(log) + ".tag", "FAKE_HANG": "1", **GIT_ENV}
+    p = subprocess.Popen(["bash", str(repo / "scripts/record.sh"), "recordings/s.tape"], cwd=repo, env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        if log.exists() and any(c == "run" for c, _ in calls(lab)):
+            break
+        time.sleep(0.1)
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=20)
+    assert p.returncode != 0
+    assert any(c == "rm" and a[:2] == ["rm", "-f"] for c, a in calls(lab))
+    assert any(c == "rmi" for c, _ in calls(lab))
+
+
+def test_changing_tape_makes_dirty_true(lab):
+    # recordings/ 안이라도 meta.json 과 out/ 이 아니면 dirty 다.
+    (lab[0] / "recordings/s.tape").write_text(TAPE + "Sleep 1s\n")
+    assert record(lab).returncode == 0
+    assert read_meta(lab[0])["lab_ref"]["dirty"] is True
+
+
+def test_changing_meta_py_makes_dirty_true(lab):
+    (lab[0] / "recordings/meta.py").write_text((lab[0] / "recordings/meta.py").read_text() + "# x\n")
+    assert record(lab).returncode == 0
+    assert read_meta(lab[0])["lab_ref"]["dirty"] is True
+
+
+def test_apt_manifest_is_written_next_to_meta(lab):
+    assert record(lab).returncode == 0
+    assert (lab[0] / "recordings/s.apt-manifest.txt").read_text() == "ffmpeg\t1\n"
+    m = read_meta(lab[0])
+    import hashlib
+    assert m["apt_manifest_sha256"] == hashlib.sha256(b"ffmpeg\t1\n").hexdigest()
+
+
+def test_apt_manifest_does_not_make_dirty(lab):
+    repo = lab[0]
+    assert record(lab).returncode == 0
+    git(repo, "add", "recordings/s.apt-manifest.txt", "recordings/s.meta.json")
+    git(repo, "commit", "-q", "-m", "meta")
+    (repo / "recordings/s.apt-manifest.txt").write_text("changed\n")
+    assert record(lab).returncode == 0
+    assert read_meta(repo)["lab_ref"]["dirty"] is False
 
 
 def test_relative_path_from_subdirectory_works(lab):

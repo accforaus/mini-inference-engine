@@ -42,7 +42,7 @@ def tape(tmp_path, monkeypatch):
     (out / "x.webm").write_bytes(b"w" * 10)
     (out / "x.mp4").write_bytes(b"m" * 20)
     (out / "x.png").write_bytes(b"p" * 5)
-    (out / "apt-manifest.txt").write_bytes(MANIFEST)
+    (tmp_path / "recordings" / "x.apt-manifest.txt").write_bytes(MANIFEST)
     return Path("recordings/x.tape")
 
 
@@ -92,7 +92,7 @@ def test_dirty_flag_is_true_when_env_says_so(tape):
 
 
 def test_missing_manifest_is_an_error(tape):
-    Path("recordings/out/apt-manifest.txt").unlink()
+    Path("recordings/x.apt-manifest.txt").unlink()
     with pytest.raises(FileNotFoundError):
         meta.build_meta(tape, env=ENV, now=NOW)
 
