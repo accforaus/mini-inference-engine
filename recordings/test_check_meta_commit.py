@@ -122,10 +122,16 @@ def test_merge_that_rewrites_meta_fails(repo):
     assert errs and any("merge" in e for e in errs)
 
 
-def test_merge_that_deletes_meta_fails(repo):
-    diverge(repo)
+def test_merge_that_deletes_meta_both_parents_have_fails(repo):
+    code = commit(repo, {"mie.py": "x\n"}, "code")
+    commit(repo, {"recordings/a.meta.json": meta_json(code)}, "meta")
+    base = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo, "checkout", "-q", "-b", "b")
+    commit(repo, {"b.txt": "b\n"}, "b side")
+    git(repo, "checkout", "-q", base)
+    commit(repo, {"other.txt": "o\n"}, "main side")
     git(repo, "merge", "-q", "--no-ff", "--no-commit", "b")
-    git(repo, "rm", "-q", "recordings/a.meta.json")
+    git(repo, "rm", "-q", "-f", "recordings/a.meta.json")
     git(repo, "commit", "-q", "-m", "merge deletes meta")
     assert any("merge" in e for e in cmc.check(repo))
 
@@ -167,3 +173,12 @@ def test_apt_manifest_alongside_meta_is_allowed(repo):
     code = commit(repo, {"mie.py": "x\n"}, "code")
     commit(repo, {"recordings/a.meta.json": meta_json(code), "recordings/a.apt-manifest.txt": "p\t1\n"}, "meta")
     assert cmc.check(repo) == []
+
+
+def test_violation_on_unmerged_branch_is_found(repo):
+    base = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo, "checkout", "-q", "-b", "unmerged")
+    commit(repo, {"mie.py": "x\n"}, "code")
+    commit(repo, {"recordings/a.meta.json": meta_json("0" * 40)}, "bad meta")
+    git(repo, "checkout", "-q", base)
+    assert len(cmc.check(repo)) == 1

@@ -10,7 +10,7 @@ kclee.dev Series 01 (LLM Inference Engineering) lab 저장소. 챕터마다 태�
 scripts/record.sh recordings/ch00-hello.tape   # 호출 위치 기준 경로, 저장소의 recordings/ 안 .tape 만 받는다
 ```
 
-이 명령은 `Dockerfile.rec`로 녹화 이미지를 빌드하고(실행마다 고유 태그 `mie-rec:<sha12>-<pid>`, 끝나면 그 태그만 삭제), 네트워크 없는 컨테이너 안에서 `vhs`를 실행한다. 이어서 영상 크기를 검사하고, 통과하면 `recordings/<장면>.meta.json`을 만든다. 영상 하나라도 3MB(3,000,000바이트)를 넘으면 meta.json을 쓰지 않고 exit 1로 끝난다.
+이 명령은 `Dockerfile.rec`로 녹화 이미지를 빌드하고(실행마다 고유 태그 `mie-rec:<sha12>-<pid>`와 컨테이너 이름 `mie-rec-run-<sha12>-<pid>`를 쓰고, 끝나거나 SIGTERM을 받으면 그 이름의 컨테이너와 태그만 삭제), 네트워크 없는 컨테이너 안에서 `vhs`를 실행한다. 이어서 영상 크기를 검사하고, 통과하면 `recordings/<장면>.meta.json`을 만든다. 영상 하나라도 3MB(3,000,000바이트)를 넘으면 meta.json을 쓰지 않고 exit 1로 끝난다.
 
 시험과 검사:
 
@@ -36,12 +36,12 @@ python3 recordings/check_meta_commit.py     # 커밋된 meta.json 의 불변식(
 | `recordings/<장면>.tape` | 녹화 스크립트 | 커밋 |
 | `recordings/<장면>.meta.json` | lab_ref, image_id, apt_manifest_sha256, 녹화 시각, 스크립트, 산출물 크기·sha256, 실행 명령 | 커밋 |
 | `recordings/out/<장면>.webm`, `.mp4`, `.png` | 영상과 포스터 | 무시(`recordings/out/`) |
-| `recordings/out/apt-manifest.txt` | 이미지 안 `dpkg-query -W` 전체 목록 | 무시 |
+| `recordings/<장면>.apt-manifest.txt` | 이미지 안 `dpkg-query -W` 전체 목록(약 10KB) | 커밋 |
 
 ### meta.json의 의미
 
-- `image_id`: 로컬에서 빌드한 이미지의 ID(`docker image inspect --format '{{.Id}}'`)다. **레지스트리 digest가 아니다.** 같은 Dockerfile과 같은 빌드 캐시라면 같은 값이 나오도록 `--provenance=false`로 빌드한다. 캐시가 없는 장비에서 다시 빌드하면 값이 달라질 수 있다.
-- `apt_manifest_sha256`: apt 패키지 버전은 고정하지 않고 기록한다. 빌드 시점의 `dpkg-query -W` 목록의 sha256이고, 전체 목록은 `recordings/out/apt-manifest.txt`에 있다. 베이스 이미지와 VHS 바이너리는 digest와 sha256으로 고정한다.
+- `image_id`: 로컬에서 빌드한 이미지의 `docker image inspect --format '{{.Id}}'` 값이다. 이 docker는 containerd 이미지 저장소를 쓰며, 이 저장소에서 `.Id`는 **이미지 config의 digest가 아니라 이미지 manifest의 digest**다(`.Descriptor.digest`와 같고 mediaType은 manifest.v2+json, config digest는 `.Descriptor.annotations."config.digest"`에 따로 있다. 2026-12-14 실측). 레지스트리에 올린 digest도 아니다. 같은 Dockerfile과 같은 빌드 캐시라면 같은 값이 나오도록 `--provenance=false`로 빌드한다. 캐시가 없는 장비에서 다시 빌드하면 값이 달라질 수 있고, 다른 이미지 저장소를 쓰는 docker에서는 `.Id`의 의미가 다를 수 있다.
+- `apt_manifest_sha256`: apt 패키지 버전은 고정하지 않고 기록한다. 빌드 시점의 `dpkg-query -W` 목록의 sha256이고, 전체 목록은 `recordings/<장면>.apt-manifest.txt`에 있다(meta.json과 함께 커밋한다). 베이스 이미지와 VHS 바이너리는 digest와 sha256으로 고정한다.
 - `lab_ref.sha`는 녹화한 코드 커밋이다. `lab_ref.dirty`는 녹화할 때 `recordings/out/`과 `recordings/*.meta.json` 밖에 커밋되지 않은 변경이 있었는지 나타낸다.
 
 ### 커밋 불변식
@@ -50,6 +50,6 @@ meta.json은 자기 커밋의 SHA를 담을 수 없다. 그래서 다음 순서�
 
 1. 코드 커밋 X를 만든다. 장 태그(`chNN`)는 이 커밋 X에 건다.
 2. X에서 `scripts/record.sh`를 돌린다(`lab_ref.sha` = X, `lab_ref.tag` = X에 걸린 태그).
-3. meta.json만 바꾼 커밋 X+1을 올린다.
+3. meta.json과 apt-manifest.txt만 바꾼 커밋 X+1을 올린다.
 
-즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`뿐이다. `recordings/check_meta_commit.py`가 meta.json을 바꾼 모든 커밋에서 이를 검사한다(부모 = `lab_ref.sha`, 변경 파일은 meta.json뿐, `dirty`는 false). 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.
+즉 meta.json의 `lab_ref.sha`는 녹화한 코드 커밋이고, meta.json을 담은 커밋은 그 바로 다음 커밋이며, 그 커밋의 변경은 `recordings/*.meta.json`(과 짝인 `recordings/*.apt-manifest.txt`)뿐이다. meta.json은 merge가 아닌 커밋으로만 바꾼다. merge 커밋은 meta.json을 부모 중 하나의 것 그대로 가져올 수만 있고(없는 상태 포함), 충돌을 손으로 해소해 새 내용을 만들면 위반이다. 충돌하면 한쪽 부모의 meta.json을 택한 뒤 다시 녹화해서 새 커밋으로 올린다. `recordings/check_meta_commit.py`가 모든 ref의 모든 커밋을 검사한다(비머지 커밋: 부모 = `lab_ref.sha`, 변경 파일은 meta.json과 apt-manifest.txt뿐, meta를 지우는 커밋도 같다, `dirty`는 false. 머지 커밋: 위 조건). 이력을 rebase하거나 squash하면 SHA가 바뀌어 불변식이 깨지므로 하지 않는다.

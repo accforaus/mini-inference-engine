@@ -18,22 +18,24 @@ tape="${abs#"$top"/}"
 lab_sha="$(git rev-parse HEAD)"
 lab_tag="$(git describe --tags --exact-match 2>/dev/null || true)"
 lab_dirty=0
-[ -z "$(git status --porcelain -- . ':!recordings/out' ':!recordings/*.meta.json')" ] || lab_dirty=1
+[ -z "$(git status --porcelain -- . ':!recordings/out' ':!recordings/*.meta.json' ':!recordings/*.apt-manifest.txt')" ] || lab_dirty=1
 
 # 실행마다 고유 태그를 써서 다른 worktree 의 빌드와 섞이지 않게 하고, 끝나면 이 태그만 지운다.
 image="mie-rec:$(git rev-parse --short=12 HEAD)-$$"
-trap 'docker rmi "$image" >/dev/null 2>&1 || true' EXIT
+cname="mie-rec-run-$(git rev-parse --short=12 HEAD)-$$"
+# 종료(SIGTERM 포함)할 때 이 실행의 컨테이너와 이미지 태그만 지운다.
+trap 'docker rm -f "$cname" >/dev/null 2>&1 || true; docker rmi "$image" >/dev/null 2>&1 || true' EXIT
 # 로컬 빌드 이미지는 레지스트리 digest 가 없다. 이미지 ID(image_id)를 기록한다.
 image_id="$(scripts/build-rec-image.sh "$image")"
 
 # 녹화 컨테이너는 네트워크 없이, recordings/ 만 쓰기 가능하게 마운트한다.
-run=(docker run --rm --network none --hostname lab -u "$(id -u):$(id -g)" -e HOME=/tmp/lab-home
+run=(docker run --rm --name "$cname" --network none --hostname lab -u "$(id -u):$(id -g)" -e HOME=/tmp/lab-home
      -e "LAB_SHA=$lab_sha" -e "LAB_TAG=$lab_tag" -e "LAB_DIRTY=$lab_dirty" -e "IMAGE_ID=$image_id"
      -v "$PWD/recordings:/work/recordings" "$image")
 
 while read -r out; do mkdir -p "$(dirname "$out")"; done < <(sed -n 's/^Output //p' "$tape")
 "${run[@]}" vhs "$tape"
-first_out="$(sed -n 's/^Output //p' "$tape" | head -n1)"
-"${run[@]}" sh -c "dpkg-query -W > '$(dirname "$first_out")/apt-manifest.txt'"
+manifest="${tape%.tape}.apt-manifest.txt"
+"${run[@]}" sh -c "dpkg-query -W > '$manifest'"
 "${run[@]}" python3 -I recordings/meta.py check "$tape"
 "${run[@]}" python3 -I recordings/meta.py make "$tape"

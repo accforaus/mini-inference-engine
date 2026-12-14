@@ -4,7 +4,7 @@
   python3 recordings/meta.py check <tape>  # 영상이 한도를 넘으면 종료 코드 1 (디스크의 실제 크기)
   python3 recordings/meta.py make <tape>   # <tape 이름>.meta.json 을 쓴다
 환경 변수(record.sh 가 넘긴다): LAB_SHA, LAB_TAG(선택), LAB_DIRTY(0/1), IMAGE_ID
-apt 목록은 첫 Output 과 같은 디렉터리의 apt-manifest.txt 에서 읽는다(record.sh 가 dpkg-query -W 로 만든다).
+apt 목록은 <tape 이름>.apt-manifest.txt 에서 읽는다(record.sh 가 dpkg-query -W 로 만들고 meta.json 옆에 커밋한다).
 """
 import hashlib
 import json
@@ -71,7 +71,7 @@ def build_meta(tape_path, env=None, now=None):
     tape = Path(tape_path)
     _, transcript = parse_tape(tape.read_text(encoding="utf-8"))
     files = output_files(tape)
-    manifest = files[0].parent / "apt-manifest.txt"
+    manifest = tape.with_suffix(".apt-manifest.txt")
     now = now or datetime.now(timezone.utc)
     return {
         "lab_ref": {
