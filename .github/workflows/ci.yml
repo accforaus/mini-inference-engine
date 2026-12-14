@@ -1,0 +1,39 @@
+# lab CI (설계서 2.4절). 모든 단계는 CPU 컨테이너 안에서 돈다.
+name: ci
+
+on:
+  push:          # 브랜치와 태그 push 모두
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 1. CPU 이미지 빌드와 digest 기록
+        run: |
+          docker build -t mie:ci -f Dockerfile .
+          id=$(docker image inspect --format '{{.Id}}' mie:ci)
+          echo "image id: $id"
+          echo "### image id" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$id\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 2. pytest (not gpu)
+        run: |
+          docker run --rm mie:ci uv run pytest -m "not gpu"
+          # GPU 시험은 건너뜀이 아니라 범위 밖 지정이다. 선택하지 않은 수를 요약에 남긴다.
+          n=$(docker run --rm mie:ci uv run pytest -m gpu --collect-only -q 2>/dev/null | grep -c '::' || true)
+          echo "### 선택하지 않은 GPU 시험: $n" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 3. 벡터 대조
+        run: docker run --rm mie:ci uv run python sim/make_vectors.py --check
+
+      - name: 4. 실습 명령 (태그 push)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          docker run --rm mie:ci uv run mie env
+          docker run --rm mie:ci uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
