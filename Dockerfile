@@ -1,0 +1,23 @@
+# CPU 이미지. 베이스와 uv는 digest로 고정한다(재현성, 설계서 4절).
+# python:3.12-slim (Docker Hub, 2026-12-14 조회)
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# ghcr.io/astral-sh/uv:0.13.15 (설치 방법: uv 문서 guides/integration/docker)
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /bin/
+
+# 이미지의 Python만 쓰고 uv가 따로 받지 않게 한다.
+ENV UV_PYTHON_DOWNLOADS=0 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# 의존성 층을 소스와 분리해 캐시를 살린다.
+COPY pyproject.toml uv.lock .python-version README.md ./
+RUN uv sync --locked --no-install-project
+
+COPY . .
+RUN uv sync --locked
+
+CMD ["uv", "run", "pytest", "-m", "not gpu"]
