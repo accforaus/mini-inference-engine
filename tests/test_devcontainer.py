@@ -86,6 +86,25 @@ DETECTOR_CASES = [
     ("RUN apt-get install -y -o Dpkg::Options::=--force-confold git\n", False),
     ("RUN apt-get install -y git && echo a=b && export X=1/2\n", False),
     ("ENV PKG_VERSION=1.2\nRUN apt-get update\n", False),
+    # MED-7: 옵션 붙은 접두 명령과 RUN 플래그
+    ("RUN sudo -E apt-get install -y git=1\n", True),
+    ("RUN sudo -u root -H apt-get install -y git=1\n", True),
+    ("RUN env -i apt-get install -y git=1\n", True),
+    ("RUN env -u FOO apt-get install -y git=1\n", True),
+    ("RUN nice -n 5 apt-get install -y git=1\n", True),
+    ("RUN timeout 600 apt-get install -y git=1\n", True),
+    ("RUN timeout -s KILL 10m apt-get install -y git=1\n", True),
+    ("RUN command apt-get install -y git=1\n", True),
+    ("RUN --mount=type=cache,target=/var/lib/apt/lists apt-get install -y git=1\n", True),
+    ("RUN --mount=type=cache,target=/var/cache/apt --network=none apt-get install -y git=1\n", True),
+    ("RUN --network=none apt-get install -y git=1\n", True),
+    ("RUN --security=insecure apt-get install -y git=1\n", True),
+    ('RUN --mount=type=cache,target=/var/lib/apt/lists ["apt-get", "install", "-y", "git=1"]\n', True),
+    # 오탐이면 안 되는 것: 로컬 .deb 경로, 데이터 heredoc 본문
+    ("RUN apt-get install -y ./vhs.deb\n", False),
+    ("RUN apt-get install -y /tmp/vhs.deb ../x.deb\n", False),
+    ("RUN cat <<EOF > /etc/motd\nit's apt time\napt-get install git=1 is just text\nEOF\n", False),
+    ("RUN --mount=type=cache,target=/var/cache/apt apt-get install -y git\n", False),
 ]
 
 
@@ -105,6 +124,9 @@ def _mutants():
                                           "apt install -y --no-install-recommends git=1:2.47.3-0+deb13u1"),
         "P03 rec 따옴표 고정": rec.replace("bash ca-certificates", '"bash=5.2" ca-certificates'),
         "P04 맨 고정": df.replace("--no-install-recommends git \\", "--no-install-recommends git=1:2.47.3-0+deb13u1 \\"),
+        "P07 RUN --mount": rec + "RUN --mount=type=cache,target=/var/lib/apt/lists apt-get install -y bash=5.2\n",
+        "P08 env -i": rec + "RUN env -i apt-get install -y bash=5.2\n",
+        "P09 sudo -E": rec + "RUN sudo -E apt-get install -y bash=5.2\n",
     }
     return out, df, rec
 
@@ -124,3 +146,12 @@ def test_apt_manifest_in_image_matches_dpkg():
     assert manifest.is_file(), "이미지에 apt 목록이 없다"
     live = subprocess.run(["dpkg-query", "-W"], capture_output=True, check=True).stdout
     assert manifest.read_bytes() == live
+
+
+def test_detector_limits_are_documented():
+    # 정적 검사로 막지 못하는 형태는 한계로 적어 둔다.
+    header = (ROOT / "tests" / "_dockerfile.py").read_text().split('"""')[1]
+    readme = (ROOT / "README.md").read_text().split("## 태그 규칙")[0]
+    for word in ("eval", "ONBUILD", "xargs", "셸 함수"):
+        assert word in header, word
+        assert word in readme, word

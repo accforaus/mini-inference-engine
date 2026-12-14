@@ -40,10 +40,11 @@ def test_recording_pytest_overrides_cache_dir():
             assert "-o cache_dir=/tmp/pytest-cache" in code, (path, ln)
 
 
-def test_ci_checks_recording_test_count_floor():
-    # 경로를 좁히거나 -k로 0개를 선택해도 통과하지 않게 수집 수 하한을 본다(리뷰 C04, C08).
+def test_ci_checks_executed_recording_test_floor():
+    # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(리뷰 LOW-20: -k 우회).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert re.search(r"pytest -o cache_dir=/tmp/pytest-cache --co -q recordings", ci)
-    assert re.search(r'test "\$n" -ge 82', ci)
-    run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln) and "--co" not in ln]
-    assert run_lines and all(ln.rstrip().endswith(" recordings") for ln in run_lines), run_lines
+    assert "--co" not in ci
+    run_lines = [ln for ln in ci.splitlines() if REC_PYTEST.search(ln)]
+    assert len(run_lines) == 1, run_lines
+    assert "--junitxml=/out/rec-junit.xml" in run_lines[0]
+    assert re.search(r"scripts/check_junit_count\.py /out/rec-junit\.xml 82\b", ci)
