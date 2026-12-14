@@ -2,7 +2,8 @@
 
 apt 버전은 고정하지 않는다(ADR-0011 개정). 고정하면 Debian 미러에서 그 버전이 빠지는 순간
 옛 태그를 다시 빌드할 수 없다. 흔한 표기(따옴표, 변수, apt/aptitude, 절대 경로, sh -c,
-exec 형식, RUN --mount 같은 플래그, sudo/env/nice/timeout/command 접두, 배포판 고정)를 잡는다.
+exec 형식, RUN --mount 같은 플래그, sudo/env/nice/timeout/command/time 접두, if/then/do/{ 같은
+셸 예약어 뒤, 배포판 고정)를 잡는다.
 
 정적 검사로 막지 못하는 형태(한계):
 - eval "apt-get install …" 처럼 eval로 감싼 명령
@@ -37,7 +38,10 @@ WRAPPERS = {
     "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
     "command": (set(), 0),
     "exec": ({"-a"}, 0),
+    "time": (set(), 0),
 }
+# 명령 앞에 올 수 있는 셸 예약어. 접두 명령처럼 벗긴다.
+RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "{", "!"}
 RUN_PREFIX = re.compile(r"^\s*RUN\s+((?:--\S+\s+)*)", re.IGNORECASE)
 LOCAL_DEB = re.compile(r"^(\.{0,2}/).*\.deb$")
 
@@ -79,7 +83,7 @@ def _check_apt(words: list[str]) -> list[str]:
 def _strip_wrappers(words: list[str]) -> list[str]:
     words = list(words)
     while words:
-        if ASSIGNMENT.match(words[0]):
+        if ASSIGNMENT.match(words[0]) or words[0] in RESERVED:
             words.pop(0)
             continue
         name = os.path.basename(words[0])
@@ -111,12 +115,10 @@ def _check_argv(argv: list[str]) -> list[str]:
 
 
 def _looks_like_apt(line: str) -> bool:
-    # 따옴표를 무시하고 구분자로 나눈 각 명령의 첫 단어(접두 명령 제외)가 apt 명령인지 본다.
-    for part in re.split(r"&&|\|\||[;|&()]", line):
-        words = _strip_wrappers(part.replace('"', " ").replace("'", " ").split())
-        if words and os.path.basename(words[0]) in APT_COMMANDS:
-            return True
-    return False
+    # 해석할 수 없는 줄은 따옴표를 무시하고 단어 단위로 본다. sh -c "…" 안이나 여러 줄에 걸친
+    # 따옴표도 잡도록 위치는 따지지 않는다. 일반 문장 오탐을 줄이려고 install이 함께 있을 때만 본다.
+    words = re.split(r"[\s;|&()'\"]+", line)
+    return "install" in words and any(os.path.basename(w) in APT_COMMANDS for w in words)
 
 
 def _check_shell(line: str) -> list[str]:
