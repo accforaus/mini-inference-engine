@@ -23,3 +23,12 @@ def test_readme_meta_check_runs_in_container():
     for line in readme.splitlines():
         if "check_meta_commit.py" in line and line.lstrip().startswith("python3"):
             raise AssertionError(f"호스트 실행 서식이 남아 있다: {line}")
+
+
+def test_recording_pytest_overrides_cache_dir():
+    # 녹화 이미지의 pytest(Debian 패키지)는 pyproject의 $HOME 기반 cache_dir를 쓰지 않게 /tmp로 덮는다.
+    for path in (ROOT / ".github" / "workflows" / "ci.yml", ROOT / "README.md"):
+        lines = [ln for ln in path.read_text().splitlines() if "pytest recordings" in ln]
+        assert lines, path
+        for ln in lines:
+            assert "-o cache_dir=/tmp/pytest-cache" in ln, (path, ln)
