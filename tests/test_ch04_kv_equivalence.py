@@ -1,0 +1,178 @@
+"""ch04 동등성 시험: 캐시 판과 캐시 없는 판의 로짓·토큰열 대조.
+
+메모 6.3절 test_ch04_kv_equivalence.py 표를 따른다. 동등성의 기준은 캐시 없는 우리 판이다.
+HF와는 greedy 토큰열 하나만 대조한다(test_cached_matches_hf_use_cache).
+
+로짓 일치 허용 오차는 결정 Q6(ch02와 같은 방식): 첫 실측 값을 보고서
+docs/reviews/lab-ch04.md에 적고 상수로 고정한다. 손으로 정한 상한을 먼저 두지 않는다.
+"""
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from mie.config import ModelConfig
+from mie.generate import teacher_forced_logits
+from mie.kv.contiguous import ContiguousKVCache
+from mie.model.attention import attention_cached, attention_naive
+from mie.model.transformer import Transformer
+from mie.models import snapshot
+from mie.prompts import FIXED_PROMPT
+from mie.weights import load_weights
+
+# 결정 Q6 첫 실측: 2026-12-15, fp32, SmolLM2-135M, bench/run_ch04_equivalence.py
+# --teacher-forcing --json의 최대 절대 오차. GREEN 커밋에서 실측 값으로 교체한다.
+CACHE_LOGIT_TOL = 0.0
+
+ROOT = Path(__file__).resolve().parent.parent
+N_TOKENS = 64
+
+
+@pytest.fixture(scope="module")
+def engine():
+    """SmolLM2-135M fp32 우리 엔진과 토크나이저. 한 번만 읽는다."""
+    torch.set_num_threads(4)
+    path = snapshot("smollm2-135m")
+    cfg = ModelConfig.from_hf(path)
+    model = Transformer(cfg, load_weights(path, cfg, dtype=torch.float32)).eval()
+    from mie.tokenizer import Tokenizer
+
+    return cfg, model, Tokenizer.from_pretrained(path)
+
+
+def _max_abs(a: torch.Tensor, b: torch.Tensor) -> float:
+    assert a.shape == b.shape, f"shape 불일치: {a.shape} vs {b.shape}"
+    return torch.max(torch.abs(a - b)).item()
+
+
+def test_cached_logits_match_nocache_fp32(engine):
+    # teacher forcing으로 같은 토큰열을 넣었을 때 none과 prealloc의
+    # 위치별 로짓 최대 절대 오차가 허용 오차 이하.
+    cfg, model, tokenizer = engine
+    prompt_ids = tokenizer.encode(FIXED_PROMPT)
+    from mie.generate import generate
+    from mie.sampling import SamplingConfig
+
+    cache = ContiguousKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc",
+                              max_seq=len(prompt_ids) + N_TOKENS)
+    with torch.no_grad():
+        result = generate(model.forward, prompt_ids, max_new_tokens=N_TOKENS,
+                          sampling=SamplingConfig(temperature=0.0), eos_id=None,
+                          mode="prealloc", cache=cache)
+    ids = prompt_ids + result.new_ids
+    with torch.no_grad():
+        logits_none = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="none")
+        logits_pre = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="prealloc")
+    assert logits_none.shape == logits_pre.shape == (N_TOKENS, cfg.vocab_size)
+    worst = _max_abs(logits_none, logits_pre)
+    print(f"teacher forcing max_abs={worst:.3e}")
+    assert worst <= CACHE_LOGIT_TOL
+
+
+def test_teacher_forced_positions(engine):
+    # 행 수가 고정 토큰 수와 같고, 행 t가 none 판에서 ids[:prompt_len+t]를 넣은
+    # 마지막 위치 로짓과 같다.
+    cfg, model, tokenizer = engine
+    prompt_ids = tokenizer.encode(FIXED_PROMPT)
+    fixed = [7, 100, 250, 300]
+    ids = prompt_ids + fixed
+    with torch.no_grad():
+        rows = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="prealloc")
+    assert rows.shape[0] == len(fixed)
+    for t in range(len(fixed)):
+        with torch.no_grad():
+            whole = model(torch.tensor([ids[:len(prompt_ids) + t]]))
+        err = _max_abs(rows[t], whole[0, -1])
+        assert err <= CACHE_LOGIT_TOL, f"행 {t}: 오차 {err}"
+
+
+def test_teacher_forcing_survives_divergence(engine):
+    # 고정 토큰열에 greedy가 아닌 토큰을 일부러 넣어도 두 판의 로짓 비교가 끝까지 진행된다.
+    cfg, model, tokenizer = engine
+    prompt_ids = tokenizer.encode(FIXED_PROMPT)
+    fixed = [5, 6, 40000 % cfg.vocab_size, 8, 9, 40001 % cfg.vocab_size, 11]
+    ids = prompt_ids + fixed
+    with torch.no_grad():
+        logits_none = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="none")
+        logits_pre = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="prealloc")
+    assert logits_none.shape == logits_pre.shape == (len(fixed), cfg.vocab_size)
+    assert torch.isfinite(logits_none).all() and torch.isfinite(logits_pre).all()
+
+
+def test_cached_greedy_tokens_identical(engine):
+    # 두 판의 greedy 토큰열이 같다.
+    cfg, model, tokenizer = engine
+    prompt_ids = tokenizer.encode(FIXED_PROMPT)
+    from mie.generate import generate
+    from mie.sampling import SamplingConfig
+
+    sampling = SamplingConfig(temperature=0.0)
+    with torch.no_grad():
+        plain = generate(model.forward, prompt_ids, max_new_tokens=N_TOKENS,
+                         sampling=sampling, eos_id=None, mode="none")
+        cache = ContiguousKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc",
+                                  max_seq=len(prompt_ids) + N_TOKENS)
+        cached = generate(model.forward, prompt_ids, max_new_tokens=N_TOKENS,
+                          sampling=sampling, eos_id=None, mode="prealloc", cache=cache)
+    assert plain.new_ids == cached.new_ids
+    assert len(cached.new_ids) == N_TOKENS
+
+
+def test_cached_matches_hf_use_cache(engine):
+    # 우리 캐시 판 greedy 토큰열 = HF generate(use_cache=True, do_sample=False).
+    cfg, model, tokenizer = engine
+    prompt_ids = tokenizer.encode(FIXED_PROMPT)
+    from mie.generate import generate
+    from mie.sampling import SamplingConfig
+    from transformers import AutoModelForCausalLM
+
+    path = snapshot("smollm2-135m")
+    hf = AutoModelForCausalLM.from_pretrained(path, dtype=torch.float32,
+                                              attn_implementation="eager").eval()
+    n = 32
+    with torch.no_grad():
+        cache = ContiguousKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc",
+                                  max_seq=len(prompt_ids) + n)
+        ours = generate(model.forward, prompt_ids, max_new_tokens=n,
+                        sampling=SamplingConfig(temperature=0.0), eos_id=tokenizer.eos_id,
+                        mode="prealloc", cache=cache)
+        input_ids = torch.tensor([prompt_ids])
+        hf_out = hf.generate(input_ids, do_sample=False, max_new_tokens=n,
+                             eos_token_id=tokenizer.eos_id, use_cache=True)
+    hf_tokens = hf_out[0].tolist()[len(prompt_ids):]
+    assert ours.new_ids == hf_tokens
+
+
+def test_attention_cached_mask_offset():
+    # q_start가 있는 마스크가 같은 위치의 전체 계산 행과 같다.
+    torch.manual_seed(0)
+    q = torch.randn(1, 4, 6, 8)
+    k = torch.randn(1, 2, 6, 8)
+    v = torch.randn(1, 2, 6, 8)
+    whole = attention_naive(q, k, v, causal=True)
+    for p in range(6):
+        cached = attention_cached(q[:, :, p:p + 1], k, v, q_start=p)
+        torch.testing.assert_close(cached[0, :, 0], whole[0, :, p], rtol=0, atol=1e-6)
+
+
+def test_cache_append_shapes():
+    # append 뒤 view의 S축이 누적 길이다.
+    cfg = ModelConfig(
+        vocab_size=16, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=4,
+        rms_norm_eps=1e-5, rope_theta=10000.0, tie_word_embeddings=True,
+        max_position_embeddings=64, qk_norm=False, attention_bias=False,
+    )
+    for impl in ("cat", "prealloc"):
+        cache = ContiguousKVCache(cfg, batch=1, dtype=torch.float32, impl=impl, max_seq=8)
+        assert cache.seq_len == 0
+        k1 = torch.randn(1, 2, 3, 4)
+        v1 = torch.randn(1, 2, 3, 4)
+        k_out, v_out = cache.append(0, k1, v1)
+        assert k_out.shape == (1, 2, 3, 4) and v_out.shape == (1, 2, 3, 4)
+        assert cache.seq_len == 3
+        cache.append(0, torch.randn(1, 2, 2, 4), torch.randn(1, 2, 2, 4))
+        k_view, v_view = cache.view(0)
+        assert k_view.shape[2] == 5 and v_view.shape[2] == 5
+        assert cache.seq_len == 5
