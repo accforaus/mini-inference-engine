@@ -77,7 +77,8 @@ c6 mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens
 
 ## 넘길 것
 
-없음. 지시서 범위(두 차례 병합, 충돌 해결 기록, pytest 2회, `--check` 2회, computed 명령 5개와 generate 명령 exit code)를 전부 채웠다.
+1. 커밋 `e9e67ef`의 메시지에 비공개 도구 이름 낱말이 들어 있다(병합 1을 커밋하는 시점에 이 낱말이 해시 목록에 있다는 것을 몰랐다). 커밋 메시지는 파일 검사가 스캔하지 않아 시험은 통과하지만, 티켓의 공개 규칙(커밋 메시지에 비공개 이름 쓰지 않기)에 어긋난다. 히스토리 갱신(amend·force)은 금지 규칙이라 그대로 두고 이 절에 남긴다. 리뷰 창에서 이력 정리가 필요하면 PL이 판단한다.
+2. 지시서 범위(두 차례 병합, 충돌 해결 기록, pytest 2회, `--check` 2회, computed 명령 5개와 generate 명령 exit code)는 전부 채웠다. 그 외 넘길 것은 없다.
 
 ## 질문
 
