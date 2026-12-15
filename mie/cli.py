@@ -383,7 +383,6 @@ def _cmd_generate(args: argparse.Namespace) -> int:
 
 def _cmd_attn_dump(args: argparse.Namespace) -> int:
     """한 레이어·한 Q 헤드의 인과 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다."""
-    import numpy as np
     import torch
     import torch.nn.functional as F
 
