@@ -172,3 +172,54 @@ illustrative 2. computed 중 명령이 있는 6개를 컨테이너에서 모두 
 - `bench/records.toml`(신규), `tests/test_records.py`(신규),
   `docs/reviews/lab-record-ids.md`(신규). 다른 브랜치가 이 경로를 건드리지
   않는 한 겹치지 않는다.
+
+## 독립 확인 r1
+
+다른 사본에서 지시서 절차대로 다시 측정했다. 확인은 HEAD f3da3e2 새 사본
+($HOME/tmp/ 아래 복제)과 컨테이너에서 돌렸고, 저자 트리는 바꾸지 않았다.
+
+### id 대조와 명령 실측
+
+- 메모 3.6·4.6·5.4·6.6절의 레코드 id 33개를 시험 MEMO_IDS와 대조했다. 빠짐·
+  남음·중복 0으로 정확히 맞고 전사 오류는 없다.
+- computed 명령 6개를 컨테이너에서 돌렸다(EVIDENCE_TABLE_DIR=/tmp/tables, HF
+  캐시 마운트). 전부 exit 0이고 출력 열은 표의 columns와 맞다:
+  - `mie flops` → n_ctx, 2N, lm_head, attention, total, lm_head_over_2N
+  - `mie kv-bytes`(smollm2-135m, seq 16/32/48/64) → seq, bytes(4행)
+  - `mie kv-bytes`(qwen3-8b, seq 7개) → seq, bytes(7행)
+  - `mie kv-bytes --head-dim-check` → head_dim_source, head_dim, bytes_per_token(2행)
+  - `mie kv-bytes --mha-ratio --json` → 스칼라 `{"value": 3, "unit": "배"}`
+  - `mie kv-bytes --budget-gib 24 --json` → 스칼라 `{"value": 63668, "unit": "token"}`
+- 「없음」 9개는 진입점이 정말 없다. mie 하위명령에 per-layer 어텐션 flops,
+  ridge-point, GEMV(M=1)가 없고, mie bench·generate에는 장치 선택 옵션이 없다.
+  `bench/run_ch03_gemm.py`는 정사각 모양만 재고 M=1 진입점이 없다.
+- 허용 밖 변경은 0이다. 바뀐 파일은 `bench/records.toml`,
+  `docs/reviews/lab-record-ids.md`, `tests/test_records.py` 세 개뿐이다.
+- 기준 실측: `pytest -m "not gpu"`를 같은 조건에서 2회 돌리고 각 592 passed,
+  2 deselected. `uv run python sim/make_vectors.py --check`은 exit 0, 출력 없음.
+
+### 뮤턴트
+
+핵심 검사마다 뮤턴트를 컨테이너에서 켰다. 6개 중 3개는 시험이 죽였다:
+
+- ch01-step-latency 레코드의 id를 빼면 `test_ids_match_memo_exactly`가 죽인다.
+- id 철자를 바꿀 수 있는 부분(ch03-gemm-sweep-llc-cpu → -cp)을 바꾸면 같은
+  시험이 죽인다.
+- kind를 유효치 않은 값(observed)으로 바꾸면 `test_each_record_has_required_fields`
+  가 죽인다.
+
+나머지 3개는 시험이 살려 두었다. 시험이 명시적으로 검사하지 않는 영역이라,
+레코드 표의 결함이 아니라 검사 범위의 한계다:
+
+- kind를 다른 유효 값(ch01-fwd-flops의 computed → measured)으로 바꾸면 살았다.
+  시험은 kind가 허용 집합에 있는지만 본다.
+- 명령 인자(ch01-step-latency의 --max-new-tokens 64 → 128)를 바꾸면 살았다.
+  시험은 명령이 절대 경로·URL 아님을 볼 뿐 인자를 보지 않는다.
+- 출력 열 이름(ch01-step-latency의 p95 → max)을 바꾸면 살았다. 시험은 columns
+  필드가 비어 있지 않음을 볼 뿐, 이름이 메모와 맞는지 보지 않는다.
+
+### 지적
+
+- 낮음 1: 보고서 93행 산문이 "kind: measured 24, computed 7"이라고 쓰지만,
+  실제 데이터(33행 표와 `bench/records.toml`)는 measured 22, computed 9이다.
+  보고서 안의 모순이다. 표와 시험은 맞고 산문 숫자만 잘못됐다.
