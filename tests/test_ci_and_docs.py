@@ -73,10 +73,22 @@ def test_ci_step4_runs_ch01_exercises():
                     if "pytest" in ln and "test_ch01_sampling.py" in ln
                     and "test_ch01_generate.py" in ln]
     assert len(pytest_lines) == 1, pytest_lines
-    # ch02 실습 2·3단계의 CLI(--engine, attn-dump)는 아직 없으므로 넣지 않는다(티켓 F61).
-    section = "\n".join(lines)
-    assert "--engine" not in section, "ch02 CLI가 없는데 --engine을 단장이 있다"
-    assert "attn-dump" not in section, "ch02 CLI가 없는데 attn-dump을 단장이 있다"
+    # ch02 실습 2·3단계는 이제 4단계에 있다(티켓 F71). 부재 단언은 test_ci_step4_runs_ch02_exercises가 대체한다.
+
+
+def test_ci_step4_runs_ch02_exercises():
+    # 실습 표(series 01-llm-inference.md, ch02 실습 절차): 2단계 mie generate --engine mie, 3단계 mie attn-dump.
+    # 1단계(ch02 HF 대조 pytest)는 2단계 pytest -m "not gpu"가 이미 돌린다(tests/test_ch02_model_vs_hf.py는 gpu 아님).
+    # --model·--prompt는 CLI 기본값으로 둔다(F61 보고서의 해석: 모델 키 smollm2-135m은 실습 표의 repo와 같고,
+    # 프롬프트는 고정 프롬프트를 쓴다).
+    lines = _ci_step4_section()
+    gen = [ln for ln in lines if "mie generate" in ln and "--engine" in ln]
+    assert len(gen) == 1, gen
+    assert "mie" in gen[0].split("--engine", 1)[1], gen
+    assert "--temperature 0" in gen[0], gen
+    dump = [ln for ln in lines if "mie attn-dump" in ln]
+    assert len(dump) == 1, dump
+    assert "--layer 0" in dump[0] and "--head 0" in dump[0], dump
 
 
 def test_ci_step4_runs_ch03_exercises():
