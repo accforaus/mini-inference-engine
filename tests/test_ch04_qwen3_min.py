@@ -166,10 +166,10 @@ def test_alloc_delta_record_shape():
 
 @pytest.mark.gpu
 def test_alloc_delta_close_to_formula_gpu():
-    """GPU 전용(메모 6.4). 첫 글은 미측정이라 친밀도 기준을 정하지 않는다.
+    """GPU 전용(메모 6.4). 첫 글은 미측정이라 공식과의 근접 기준을 정하지 않는다.
 
     진입점을 Qwen3-8B로 돌려 record 모양과 값의 부호만 확인하고,
-    KV 공식(mie.cost.memory.kv_bytes)과의 비를 출력한다. 친밀도 상한은
+    KV 공식(mie.cost.memory.kv_bytes)과의 비를 출력한다. 근접 상한은
     첫 GPU 실측 뒤에 정한다(F55는 CPU만 돌린다).
     """
     import subprocess
