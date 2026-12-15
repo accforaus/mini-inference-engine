@@ -38,8 +38,9 @@ def test_generate_engine_mie_matches_ch01(capsys):
 
 
 def test_cli_attn_dump_rows_sum_to_one(capsys):
-    # attn-dump 표의 행 합이 1. 행 수는 프롬프트 토큰 수고, causal이라 위치 pos의 행은
-    # pos + 1개(키 0..pos)만 가진다.
+    # attn-dump 표의 행 합이 1. 표는 프롬프트 토큰 수 × 프롬프트 토큰 수(full matrix,
+    # vectors/attention_matrix.json의 expected.probs와 같은 형식)이고, causal이라
+    # 위치 pos의 행에서 pos+1 이후 키는 정확히 0이다.
     rc = cli.main(["attn-dump", "--layer", "0", "--head", "0",
                    "--prompt", "KV caching speeds up decoding"])
     assert rc == 0
@@ -48,10 +49,12 @@ def test_cli_attn_dump_rows_sum_to_one(capsys):
     assert header == ["layer", "0", "head", "0"]
     rows = [line.split("\t") for line in lines[1:]]
     assert rows  # 행이 하나도 없으면 시험할 것이 없다
+    seq = len(rows)
     for pos, row in enumerate(rows):
         assert int(row[0]) == pos
         values = [float(v) for v in row[1].split()]
-        assert len(values) == pos + 1
+        assert len(values) == seq
+        assert all(v == 0.0 for v in values[pos + 1:])
         assert abs(sum(values) - 1.0) <= 1e-9
 
 
