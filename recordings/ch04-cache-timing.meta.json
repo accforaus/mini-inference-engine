@@ -1,0 +1,33 @@
+{
+  "lab_ref": {
+    "sha": "fc62f0f31259b59438b76d39a7d89110a6142ad5",
+    "tag": null,
+    "dirty": false
+  },
+  "image_id": "sha256:787e1d647ca5083821795393c981b8fe0b4f282088584982ea5691efc1f1f97d",
+  "apt_manifest_sha256": "f19cf0afd8fd46639499f657f588dfe715e66c905e3789c96a4e04cb142b5d7f",
+  "recorded_at": "2026-12-15T09:06:56Z",
+  "script": "recordings/ch04-cache-timing.tape",
+  "outputs": [
+    {
+      "name": "ch04-cache-timing.webm",
+      "bytes": 582705,
+      "sha256": "ad0e55aaad089ac8908610bbc68217dc28048318d6791c63870f157dcf9bad84"
+    },
+    {
+      "name": "ch04-cache-timing.png",
+      "bytes": 130890,
+      "sha256": "384083be34bb4ab0ed0bcdb7943e1f5a9b748f9ca4e054b215015e8cd836ae5b"
+    }
+  ],
+  "transcript": [
+    "mkdir -p /tmp/tables && export EVIDENCE_TABLE_DIR=/tmp/tables",
+    "uv run mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq 1024 --batch 1 --dtype bf16",
+    "uv run mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv",
+    "uv run mie generate --model HuggingFaceTB/SmolLM2-135M --no-cache --timing --table-out nocache.json",
+    "uv run mie generate --model HuggingFaceTB/SmolLM2-135M --cache --timing --table-out cache.json",
+    "cat /tmp/tables/nocache.json",
+    "cat /tmp/tables/cache.json",
+    "uv run pytest tests/test_ch04_kv_equivalence.py tests/test_ch04_kv_bytes.py -q"
+  ]
+}

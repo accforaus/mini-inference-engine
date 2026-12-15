@@ -1,0 +1,28 @@
+{
+  "lab_ref": {
+    "sha": "fc62f0f31259b59438b76d39a7d89110a6142ad5",
+    "tag": null,
+    "dirty": false
+  },
+  "image_id": "sha256:787e1d647ca5083821795393c981b8fe0b4f282088584982ea5691efc1f1f97d",
+  "apt_manifest_sha256": "f19cf0afd8fd46639499f657f588dfe715e66c905e3789c96a4e04cb142b5d7f",
+  "recorded_at": "2026-12-15T09:06:52Z",
+  "script": "recordings/ch02-attention.tape",
+  "outputs": [
+    {
+      "name": "ch02-attention.webm",
+      "bytes": 315422,
+      "sha256": "cfab824f57931f17385031746ca0f1331ce9f2dd1e8422f70b67dcd77c4b7ed3"
+    },
+    {
+      "name": "ch02-attention.png",
+      "bytes": 162253,
+      "sha256": "0cb99d7059edfd80fc2ff71eaed3f181ce0662331f2c97b056ce69e3fd967be3"
+    }
+  ],
+  "transcript": [
+    "uv run pytest tests/test_ch02_model_vs_hf.py -v",
+    "uv run mie generate --engine mie --model HuggingFaceTB/SmolLM2-135M --prompt 'The capital of France is' --temperature 0",
+    "uv run mie attn-dump --model HuggingFaceTB/SmolLM2-135M --prompt 'Hi' --layer 0 --head 0"
+  ]
+}
