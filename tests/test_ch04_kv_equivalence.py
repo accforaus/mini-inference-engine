@@ -22,8 +22,10 @@ from mie.prompts import FIXED_PROMPT
 from mie.weights import load_weights
 
 # 결정 Q6 첫 실측: 2026-12-15, fp32, SmolLM2-135M, bench/run_ch04_equivalence.py
-# --teacher-forcing --json의 최대 절대 오차. GREEN 커밋에서 실측 값으로 교체한다.
-CACHE_LOGIT_TOL = 0.0
+# --teacher-forcing --json의 최대 절대 오차. 두 번의 실측이 같은 값이었다.
+# 손으로 정한 상한이 아니라 측정값 그대로다. 같은 입력의 greedy 토큰열은 판이
+# 같았다(벤치 JSON의 greedy_tokens_identical: true).
+CACHE_LOGIT_TOL = 5.4836273193359375e-05
 
 ROOT = Path(__file__).resolve().parent.parent
 N_TOKENS = 64
