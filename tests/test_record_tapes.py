@@ -16,8 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHAPTERS = ("ch01", "ch02", "ch03", "ch04")
 
-# 대본에서 허용하는 셸 준비 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
-SHELL_PREFIXES = ("export ", "cd ", "clear", "mkdir ", "echo ")
+# 대본에서 허용하는 셸 준비·표시 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
+# ch04는 --timing 표가 파일로만 나와서(cat으로 화면에 낸다) cat을 허용한다.
+SHELL_PREFIXES = ("export ", "cd ", "clear", "mkdir ", "echo ", "cat ")
 
 
 def _load_meta():
