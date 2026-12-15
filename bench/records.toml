@@ -53,7 +53,7 @@ note = "메모 3.1절의 명령. n-ctx 목록은 메모가 자리표시자(<목�
 [[record]]
 id = "ch01-sampling-example-illustrative"
 kind = "illustrative"
-command = "mie sampling-example"
+command = "mie sampling-example --table-out sampling_example.json"
 unit = "probability"
 columns = ["temperature", "logit", "probability"]
 note = "설명용 로짓 5개(SAMPLING_EXAMPLE_LOGITS)와 온도별 확률(기본 온도 0.5, 1, 2). 로짓→확률 코드는 mie/sampling.py의 apply_temperature 후 softmax다."
@@ -143,7 +143,7 @@ columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 [[record]]
 id = "ch03-gemv-resident-cpu"
 kind = "measured"
-command = "mie bench gemm --m 1 --size-mode resident"
+command = "mie bench gemm --m 1 --size-mode resident --table-out gemv_resident.json"
 unit = "GB/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC보다 작은 변). 실효 대역폭은 GB/s 열 값이다."
@@ -151,7 +151,7 @@ note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC
 [[record]]
 id = "ch03-gemm-peak-cpu"
 kind = "measured"
-command = "mie bench gemm --size-mode llc"
+command = "mie bench gemm --size-mode llc --table-out gemm_peak.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모드 작업 집합 ≥ 2×LLC인 가장 큰 정사각 변, 변 상한 4096)을 골랐다. 값은 GFLOP/s 열이다."

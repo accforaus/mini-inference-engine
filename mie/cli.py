@@ -289,7 +289,7 @@ def _cmd_sampling_example(args: argparse.Namespace) -> int:
         "columns": [{"name": "temperature"}, {"name": "logit"}, {"name": "probability"}],
         "rows": rows,
     }
-    _emit_table(args.parser, table, None)
+    _emit_table(args.parser, table, args.table_out)
     return 0
 
 
@@ -726,6 +726,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="설명용 로짓 5개의 온도별 확률 표를 낸다(ch01-sampling-example-illustrative)")
     p.add_argument("--temperature-list", default=None,
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
     return parser
 
