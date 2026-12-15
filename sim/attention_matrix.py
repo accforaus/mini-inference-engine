@@ -5,7 +5,14 @@
     out = attention_output(probs, v)
 q [H, S, d], k·v [H_kv, S, d]. GQA는 H % H_kv == 0이고, group_kv_heads가
 Q 헤드 → KV 헤드 대응을 준다(Q 헤드 h는 KV 헤드 h // (H // H_kv)).
+
+내적과 가중합은 NumPy 행렬곱(BLAS)이 아니라 math.fsum으로 순서를 고정해 계산한다.
+BLAS는 CPU에 따라 다른 커널(합산 순서)을 골라 결과의 마지막 비트가 바뀌고,
+그 차이는 vectors/attention_matrix.json의 바이트 대조를 깬다(GitHub Actions
+러너 실패, F79). fsum은 입력 순서와 무관하게 항상 같은 값을 낸다.
 """
+
+import math
 
 import numpy as np
 
@@ -28,8 +35,16 @@ def scaled_dot_scores(q: np.ndarray, k: np.ndarray) -> np.ndarray:
     if k.shape != (k.shape[0], seq, dim):
         raise ValueError(f"q·k의 모양 불일치: q {q.shape}, k {k.shape}")
     group = _check_group(n_heads, k.shape[0])
-    k_rep = np.repeat(k, group, axis=0)
-    return q @ k_rep.transpose(0, 2, 1) / np.sqrt(np.float64(dim))
+    scale = math.sqrt(float(dim))
+    out = np.empty((n_heads, seq, seq), dtype=np.float64)
+    for h in range(n_heads):
+        kv = h // group  # Q 헤드 h는 KV 헤드 h // group을 본다(np.repeat k와 같은 대응)
+        for i in range(seq):
+            qi = q[h, i]
+            for j in range(seq):
+                kj = k[kv, j]
+                out[h, i, j] = math.fsum(float(qi[t]) * float(kj[t]) for t in range(dim)) / scale
+    return out
 
 
 def apply_causal_mask(scores: np.ndarray) -> np.ndarray:
@@ -58,8 +73,16 @@ def attention_output(p: np.ndarray, v: np.ndarray) -> np.ndarray:
         raise ValueError("p는 [H, S, S], v는 [H_kv, S, d]여야 한다")
     n_heads = p.shape[0]
     group = _check_group(n_heads, v.shape[0])
-    v_rep = np.repeat(v, group, axis=0)
-    return p @ v_rep
+    seq = p.shape[1]
+    dim = v.shape[2]
+    out = np.empty((n_heads, seq, dim), dtype=np.float64)
+    for h in range(n_heads):
+        kv = h // group  # Q 헤드 h는 KV 헤드 h // group의 v를 본다(np.repeat v와 같은 대응)
+        for i in range(seq):
+            pi = p[h, i]
+            for t in range(dim):
+                out[h, i, t] = math.fsum(float(pi[j]) * float(v[kv, j, t]) for j in range(seq))
+    return out
 
 
 def group_kv_heads(n_heads: int, n_kv_heads: int) -> list[int]:
