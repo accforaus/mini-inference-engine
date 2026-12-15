@@ -129,3 +129,31 @@ apply_causal_mask → softmax_rows → attention_output`을 돌려 비교한 결
 - 끊긴 턴 수: 0(백그라운드 작업은 턴 안에서 기다리고 이어 받았다)
 - 컨테이너: `mie-labvec2-{test1..5,finalA,finalB,checkA,checkB,probe*,gen,redverify,redcheck,red1,vec2}`,
   로그는 `$HOME/tmp/kb-F80-ci/*.log`
+
+## 독립 확인 r1
+
+이 절은 저자가 커밋한 `d1d9c1a..a3be553`판을 지시서 절차대로 별개 클론에서 실측·뮤턴트로 다시 확인한 결과다. 확인은 저자 트리를 건드리지 않고 `$HOME/tmp/` 아래에 만든 새 사본(HEAD `a3be553`, 저자와 동일)과 별도 이미지(`mie:lab-F80-check-1`)를 컨테이너 안에서 돌렸다.
+
+**범위.** `git diff --name-only d1d9c1a a3be553`은 네 파일(`docs/reviews/lab-vec2.md`, `sim/attention_matrix.py`, `tests/test_vectors.py`, `vectors/attention_matrix.json`)이고 `d1d9c1a`는 `a3be553`의 조상이다. 허용 경로 밖 변경은 없다. `mie/` 엔진은 건드리지 않았다.
+
+**시그니처·시험 이름·단언.** 수정판 `softmax_rows`는 입력과 출력이 모두 `float64` ndarray이고, 의미(마스크 행의 확률, 행 합 1)도 그대로다. 새 시험 세 개(`test_check_survives_numpy_simd_disable`, `test_softmax_rows_matches_python_fsum_exp_bitwise`, `test_attention_generation_source_has_no_numpy_float_ufuncs`)가 가리키는 함수·상수·경로가 실제 코드와 맞는다.
+
+**RED→GREEN.** 옛 코드(`d1d9c1a`의 `sim/attention_matrix.py`)에 새 시험 세 개를 넣어 컨테이너에서 돌리면 `3 failed`다(AST-ufunc 단언이 `np.exp`를 잡는 등). 수정판에서는 세 개가 모두 통과한다.
+
+**뮤턴트 5개.** `sim/attention_matrix.py`에 고의 버그를 넣어 컨테이너에서 `pytest -m "not gpu"`를 돌렸다.
+
+| 뮤턴트 | 변경 | 결과 |
+|---|---|---|
+| M1 | `math.exp`를 `np.exp`로 | 7 실패(죽음) |
+| M2 | `math.fsum`을 내장 `sum`으로 | 17 통과(생존) |
+| M3 | `max(row)` 차감 제거 | 7 실패(죽음) |
+| M4 | 마스크 `-inf`를 `0.0`으로 | 6 실패(죽음) |
+| M5 | 시험의 `NPY_SIMD_DISPATCH`에서 `X86_V4` 제거 | 17 통과(생존) |
+
+세 개가 죽고 M2·M5 두 개가 살아남았다. 살아남은 두 개는 수정에 버그가 아니라, 시험이 «합에 반드시 `fsum`일 것»(M2)와 «SIMD 네 개를 반드시 전부 꺼야 할 것»(M5)을 엄격히 강제하지는 못한다는 뜻이다. advisory 지적으로 남긴다.
+
+**컨테이너 시험.** 수정판에서 `uv run pytest -m "not gpu"`를 두 번 돌리고 둘 다 `617 passed, 2 deselected`(exit 0)를 확인했다. `make_vectors --check`는 SIMD 기본과 `NPY_DISABLE_CPU_FEATURES="X86_V3,X86_V4,AVX512_ICL,AVX512_SPR"`(네 개 전부 끔, `__cpu_features__`의 네 값이 모두 `False`)에서 exit 0이다.
+
+**원인 재현과 수정의 결정성.** 옛 코드에서 `attention_matrix.json`을 SIMD 기본과 전부 끔으로 각각 만들면 바이트 해시가 달라진다(재현 확인). 수정 코드에서는 두 조건 모두 `--check`가 exit 0으로, 생성 경로가 CPU의 SIMD 분기에 무관함을 직접 보였다.
+
+**결론.** 승인(APPROVE). blocker는 없다. «러너에서도 통과» 주장의 근거(수정이 순수 파이썬 결정적 생성이라 CPU SIMD와 무관)는 실측·뮤턴트·RED→GREEN으로 충분하다. M2·M5의 생존은 개선 권고로만 둔다.
