@@ -29,16 +29,35 @@ def _cmd_env(args: argparse.Namespace) -> int:
 
 
 def _resolve_config_mode(args: argparse.Namespace):
-    """--config 방식이면 (cfg, layers, kv_heads, head_dim, batch)를 돌려준다."""
-    cfg = None
+    """--config 또는 --model 방식이면 (cfg, layers, kv_heads, head_dim, batch)를 돌려준다.
+
+    둘 다 없으면 정수 인자 방식이고 cfg는 None이다.
+    """
+    if args.config is not None and args.model is not None:
+        args.parser.error("--config와 --model은 함께 쓸 수 없다")
+    for flag, name in (("layers", "--layers"), ("kv_heads", "--kv-heads"), ("head_dim", "--head-dim")):
+        if getattr(args, flag) is not None and args.config is not None:
+            args.parser.error(f"--config는 {name}와 함께 쓸 수 없다")
+        if getattr(args, flag) is not None and args.model is not None:
+            args.parser.error(f"--model은 {name}와 함께 쓸 수 없다")
     if args.config is not None:
         try:
             cfg = ModelConfig.from_hf(args.config)
         except (OSError, ValueError) as e:
             args.parser.error(f"config를 읽을 수 없다: {e}")
-        for flag, name in (("layers", "--layers"), ("kv_heads", "--kv-heads"), ("head_dim", "--head-dim")):
-            if getattr(args, flag) is not None:
-                args.parser.error(f"--config는 {name}와 함께 쓸 수 없다")
+        batch = 1 if args.batch is None else args.batch
+        return cfg, cfg.num_hidden_layers, cfg.num_key_value_heads, cfg.head_dim, batch
+    if args.model is not None:
+        # models.toml의 고정 revision에서 config와 index만 받는다(가중치는 받지 않는다, 토큰 없이).
+        from mie.models import snapshot
+        try:
+            path = snapshot(args.model, config_only=True, with_index=True)
+        except Exception as e:
+            args.parser.error(f"모델을 받을 수 없다: {e}")
+        try:
+            cfg = ModelConfig.from_hf(path)
+        except (OSError, ValueError) as e:
+            args.parser.error(f"config를 읽을 수 없다: {e}")
         batch = 1 if args.batch is None else args.batch
         return cfg, cfg.num_hidden_layers, cfg.num_key_value_heads, cfg.head_dim, batch
     missing = [name for name in ("--layers", "--kv-heads", "--head-dim", "--batch")
@@ -46,6 +65,13 @@ def _resolve_config_mode(args: argparse.Namespace):
     if missing:
         args.parser.error("정수 인자 방식에는 " + ", ".join(missing) + " 이(가) 필요하다")
     return None, args.layers, args.kv_heads, args.head_dim, args.batch
+
+
+def _require_dtype(args: argparse.Namespace) -> str:
+    """dtype에 의존하는 모드만 받는다(--mha-ratio은 dtype을 쓰지 않는다)."""
+    if args.dtype is None:
+        args.parser.error("--dtype이 필요하다")
+    return args.dtype
 
 
 def _cmd_kv_bytes(args: argparse.Namespace) -> int:
@@ -62,9 +88,11 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
     if args.seq is not None and args.seq_list is not None:
         args.parser.error("--seq와 --seq-list는 함께 쓸 수 없다")
     if (args.mha_ratio or args.budget_gib is not None or args.head_dim_check) and cfg is None:
-        args.parser.error("--mha-ratio, --budget-gib, --head-dim-check는 --config가 필요하다")
+        args.parser.error("--mha-ratio, --budget-gib, --head-dim-check는 --config 또는 --model이 필요하다")
     if args.json and (args.seq_list is not None or args.head_dim_check):
         args.parser.error("--json은 표 출력(--seq-list, --head-dim-check)과 함께 쓸 수 없다")
+    if args.table_out is not None and not (args.seq_list is not None or args.head_dim_check):
+        args.parser.error("--table-out은 --seq-list 또는 --head-dim-check 표에만 쓸 수 있다")
     if not (args.mha_ratio or args.budget_gib is not None or args.head_dim_check or args.seq_list is not None):
         if args.seq is None:
             args.parser.error("--seq가 필요하다")
@@ -80,28 +108,44 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
                 print(ratio)
             return 0
         if args.budget_gib is not None:
+            dtype = _require_dtype(args)
             budget_bytes = int(args.budget_gib * 2**30)
-            n = max_context_for_budget(cfg, budget_bytes=budget_bytes, batch=batch, dtype=args.dtype)
+            n = max_context_for_budget(cfg, budget_bytes=budget_bytes, batch=batch, dtype=dtype)
             if args.json:
                 print(json.dumps({"value": n, "unit": "token"}, ensure_ascii=False))
             else:
                 print(n)
             return 0
         if args.head_dim_check:
+            dtype = _require_dtype(args)
             derived = cfg.hidden_size // cfg.num_attention_heads
-            print("head_dim_source\thead_dim\tbytes_per_token")
+            rows = []
             for source, dim in (("explicit", cfg.head_dim), ("derived", derived)):
                 per_token = kv_bytes_per_token(layers=layers, kv_heads=kv_heads,
-                                               head_dim=dim, dtype=args.dtype)
+                                               head_dim=dim, dtype=dtype)
+                rows.append([source, dim, per_token])
+            if args.table_out:
+                columns = [{"name": "head_dim_source"}, {"name": "head_dim"},
+                           {"name": "bytes_per_token", "unit": "B"}]
+                report.write_table(args.table_out, columns, rows)
+            print("head_dim_source\thead_dim\tbytes_per_token")
+            for source, dim, per_token in rows:
                 print(f"{source}\t{dim}\t{per_token}")
             return 0
         seqs = [args.seq] if args.seq is not None else _parse_seq_list(args.seq_list)
         if args.seq_list is not None:
+            dtype = _require_dtype(args)
+            rows = [[seq, _kv(layers, kv_heads, head_dim, seq, batch, dtype)] for seq in seqs]
+            if args.table_out:
+                # 표(증거 레코드)의 행 순서는 seq 오름차순이다. stdout은 입력 순서를 유지한다.
+                columns = [{"name": "seq", "unit": "token"}, {"name": "bytes", "unit": "B"}]
+                report.write_table(args.table_out, columns, sorted(rows, key=lambda row: row[0]))
             print("seq\tbytes")
-            for seq in seqs:
-                print(f"{seq}\t{_kv(layers, kv_heads, head_dim, seq, batch, args.dtype)}")
+            for seq, byte_count in rows:
+                print(f"{seq}\t{byte_count}")
             return 0
-        n = _kv(layers, kv_heads, head_dim, args.seq, batch, args.dtype)
+        dtype = _require_dtype(args)
+        n = _kv(layers, kv_heads, head_dim, args.seq, batch, dtype)
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
     if args.json:
@@ -335,16 +379,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("kv-bytes", help="KV 캐시 바이트 수를 정수로 출력한다")
     p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)을 읽어 쓴다")
+    p.add_argument("--model", default=None,
+                   help="models.toml 키 또는 repo 이름. 고정 revision에서 config와 index만 받는다(가중치는 받지 않는다)")
     for flag in ("--layers", "--kv-heads", "--head-dim", "--seq", "--batch"):
         p.add_argument(flag, type=int, required=False)
     p.add_argument("--seq-list", default=None, help="쉼표로 끊은 seq 목록. 길이에 따라 표를 출력한다")
     p.add_argument("--mha-ratio", action="store_true",
-                   help="KV 헤드를 Q 헤드 수로 바꾼 값의 비(H/H_kv)를 출력한다. --config가 필요하다")
+                   help="KV 헤드를 Q 헤드 수로 바꾼 값의 비(H/H_kv)를 출력한다. --config 또는 --model이 필요하다")
     p.add_argument("--budget-gib", type=float, default=None,
-                   help="가중치를 뺀 예산(GiB, 2^30바이트)으로 들어가는 최대 문맥 토큰 수. --config가 필요하다")
+                   help="가중치를 뺀 예산(GiB, 2^30바이트)으로 들어가는 최대 문맥 토큰 수. --config 또는 --model이 필요하다")
     p.add_argument("--head-dim-check", action="store_true",
-                   help="명시 head_dim과 파생 head_dim의 토큰당 바이트를 두 행으로 출력한다. --config가 필요하다")
-    p.add_argument("--dtype", required=True, choices=list(DTYPE_BYTES))
+                   help="명시 head_dim과 파생 head_dim의 토큰당 바이트를 두 행으로 출력한다. --config 또는 --model이 필요하다")
+    p.add_argument("--dtype", default=None, choices=list(DTYPE_BYTES),
+                   help="값을 세는 모드(--seq, --seq-list, --budget-gib, --head-dim-check)에서 필요하다. --mha-ratio는 dtype을 쓰지 않는다")
+    p.add_argument("--table-out", default=None,
+                   help="--seq-list·--head-dim-check 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--json", action="store_true", help="evidence run 형식의 JSON 한 줄로 출력한다")
     p.set_defaults(func=_cmd_kv_bytes, parser=p)
 
