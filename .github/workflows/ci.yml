@@ -89,5 +89,16 @@ jobs:
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
               -v "$HOME/.cache/huggingface:/hf" mie:ci "$@"
           }
+          # ch01 실습 1단계: 온도 0 greedy 생성. 토큰마다 id와 문자열을 출력한다.
+          run uv run mie generate --temperature 0 --seed 0 --show-ids
+          # ch01 실습 2단계: 온도 0은 두 번 같은 stdout이다(진행 바 stderr는 비교에서 제외).
+          run bash -c 'uv run mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt && \
+            uv run mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt && \
+            diff /tmp/gen-a.txt /tmp/gen-b.txt'
+          # ch01 실습 3단계: ch01 시험 두 파일.
+          run uv run pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py
+          # ch03 실습: env, 복사 대역폭, GEMM 스윕. CI는 반복 수를 줄인 --quick만 돌린다.
           run uv run mie env
+          run uv run mie bench bandwidth --quick
+          run uv run mie bench gemm --sweep --size-mode llc --quick
           run uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16

@@ -40,6 +40,60 @@ def test_recording_pytest_overrides_cache_dir():
             assert "-o cache_dir=/tmp/pytest-cache" in code, (path, ln)
 
 
+def _ci_step4_section():
+    """ci.yml의 '4. 실습 명령' 단계(마지막 단계)만 끊어 돌려준다."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    lines = ci.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        if "- name:" in ln and "4. 실습 명령" in ln:
+            start = i
+            break
+    assert start is not None, "ci.yml에 '4. 실습 명령' 단계가 없다"
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].lstrip().startswith("- name:"):
+            end = j
+            break
+    return lines[start:end]
+
+
+def test_ci_step4_runs_ch01_exercises():
+    # 메모 3.6절: ch01 실습 3단계가 CI 4단계에서 exit 0으로 돈다.
+    # 1단계 generate(--temperature 0 --seed 0 --show-ids), 2단계 온도 0 두 번 동일 확인, 3단계 pytest 두 파일.
+    lines = _ci_step4_section()
+    gens = [ln for ln in lines
+            if "mie generate" in ln and "--temperature 0" in ln
+            and "--seed 0" in ln and "--show-ids" in ln]
+    # 1단계 한 번 + 2단계(동일 확인용) 두 번 = 최소 세 번.
+    assert len(gens) >= 3, gens
+    # 2단계는 두 실행의 stdout을 받아 비교해야 한다(진행 바 stderr는 비교에서 제외).
+    assert any("diff" in ln for ln in lines), "온도 0 두 실행의 비교(diff)가 없다"
+    pytest_lines = [ln for ln in lines
+                    if "pytest" in ln and "test_ch01_sampling.py" in ln
+                    and "test_ch01_generate.py" in ln]
+    assert len(pytest_lines) == 1, pytest_lines
+    # ch02 실습 2·3단계의 CLI(--engine, attn-dump)는 아직 없으므로 넣지 않는다(티켓 F61).
+    section = "\n".join(lines)
+    assert "--engine" not in section, "ch02 CLI가 없는데 --engine을 단장이 있다"
+    assert "attn-dump" not in section, "ch02 CLI가 없는데 attn-dump을 단장이 있다"
+
+
+def test_ci_step4_runs_ch03_exercises():
+    # 메모 5.6절(결정 Q7): ch03 실습은 mie env, bench bandwidth, bench gemm --sweep --size-mode llc.
+    # CI 러너 시간을 위해 CI는 --quick만 돌린다.
+    lines = _ci_step4_section()
+    assert any("mie env" in ln for ln in lines)
+    bandwidth = [ln for ln in lines if "mie bench bandwidth" in ln]
+    assert len(bandwidth) == 1 and "--quick" in bandwidth[0], bandwidth
+    gemm = [ln for ln in lines if "mie bench gemm" in ln]
+    assert len(gemm) == 1, gemm
+    assert "--sweep" in gemm[0] and "--size-mode llc" in gemm[0] and "--quick" in gemm[0], gemm
+    # --quick 없는 bench는 CI에 없다.
+    bench = [ln for ln in lines if "mie bench" in ln]
+    assert all("--quick" in ln for ln in bench), bench
+
+
 def test_ci_checks_executed_recording_test_floor():
     # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(-k로 일부만 돌려 하한을 피하는 것을 막는다).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
