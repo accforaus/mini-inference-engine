@@ -12,3 +12,24 @@ def test_smollm2_135m_pinned():
     assert re.fullmatch(r"[0-9a-f]{40}", m["revision"])
     assert m["license"] == "apache-2.0"
     assert m["gated"] is False
+
+
+def test_qwen3_8b_pinned():
+    # qwen3-8b는 GPU 단계에서 가중치를 받으므로 config_only를 두지 않는다.
+    doc = tomllib.loads((ROOT / "models.toml").read_text())
+    m = doc["models"]["qwen3-8b"]
+    assert m["repo"] == "Qwen/Qwen3-8B"
+    assert m["revision"] == "b968826d9c46dd6066d109eabc6255188de91218"
+    assert m["license"] == "apache-2.0"
+    assert m["gated"] is False
+    assert "config_only" not in m
+
+
+def test_qwen3_0_6b_pinned_config_only():
+    doc = tomllib.loads((ROOT / "models.toml").read_text())
+    m = doc["models"]["qwen3-0.6b"]
+    assert m["repo"] == "Qwen/Qwen3-0.6B"
+    assert m["revision"] == "c1899de289a04d12100db370d81485cdf75e47ca"
+    assert m["license"] == "apache-2.0"
+    assert m["gated"] is False
+    assert m["config_only"] is True

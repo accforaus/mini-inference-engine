@@ -57,9 +57,11 @@ def test_vector_file_format():
         names = [c["name"] for c in doc["cases"]]
         assert len(names) == len(set(names))
         for case in doc["cases"]:
-            assert {"name", "input", "expected"} <= set(case) <= {"name", "input", "expected", "tolerance"}
+            assert {"name", "input", "expected"} <= set(case) <= {"name", "input", "expected", "tolerance", "func"}
             if "tolerance" in case:
                 check_tolerance(case["tolerance"])
+            if "func" in case:
+                assert case["func"] in {"kv_breakdown", "kv_bytes_per_token", "max_context_for_budget"}
 
 
 def test_integer_vectors_have_exact_tolerance():
@@ -109,10 +111,11 @@ def test_check_fails_on_extra_file(tmp_path):
 
 def test_kv_vectors_cover_boundaries_and_dtypes():
     doc = json.loads((ROOT / "vectors" / "kv_cache.json").read_text())
-    inputs = [c["input"] for c in doc["cases"]]
+    # 전체 바이트 case(kv_breakdown)만 본다. 토큰당·최대 문맥 case에는 bytes가 없다.
+    inputs = [c["input"] for c in doc["cases"] if c.get("func", "kv_breakdown") == "kv_breakdown"]
     assert {i["dtype"] for i in inputs} == {"fp32", "bf16", "fp16", "fp8", "int4"}
     assert any(i["seq"] == 0 for i in inputs)
-    values = [c["expected"]["bytes"] for c in doc["cases"]]
+    values = [c["expected"]["bytes"] for c in doc["cases"] if c.get("func", "kv_breakdown") == "kv_breakdown"]
     # 사이트(TS number)에서 정확히 표현되는 범위로 제한한다.
     assert max(values) == 2**53 - 1
     assert any(v > 2**32 for v in values)
@@ -126,5 +129,23 @@ def test_kv_vectors_expected_breakdown():
 
     doc = json.loads((ROOT / "vectors" / "kv_cache.json").read_text())
     for c in doc["cases"]:
+        if c.get("func", "kv_breakdown") != "kv_breakdown":
+            continue
         assert set(c["expected"]) == KV_KEYS
         assert c["expected"] == kv_breakdown(**c["input"])
+
+
+def test_kv_vectors_expected_new_funcs():
+    # func이 있는 case는 지정된 함수로 재계산하면 같다.
+    from sim.kv_cache import kv_bytes_per_token, max_context_for_budget
+
+    funcs = {"kv_bytes_per_token": kv_bytes_per_token, "max_context_for_budget": max_context_for_budget}
+    doc = json.loads((ROOT / "vectors" / "kv_cache.json").read_text())
+    seen = set()
+    for c in doc["cases"]:
+        func = c.get("func")
+        if func not in funcs:
+            continue
+        seen.add(func)
+        assert c["expected"] == funcs[func](**c["input"]), c["name"]
+    assert seen == set(funcs)
