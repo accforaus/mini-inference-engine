@@ -161,11 +161,13 @@ lab main(6165d9c)에 lab-roofline(6999e78)을 `git merge --no-ff`로 합쳤다. 
 
 ### 이름 해시 다시 쓰기
 
-세 병합 뒤 kb의 `scripts/lab-private-names.py write <이 worktree> <kb>`를 kb-dev:series-02 컨테이너(tools 가상환경 파이썬)에서 돌렸다. 출력: `count=784`, sha256 `fafdd8c87384029a594e740166bdb0004cd7415e08a6c7b74617ca13c6806e3f`. 다시 쓴 `tests/private_name_hashes.txt`는 lab-publish가 이미 커밋한 파일과 바이트 단위로 같았다(`git status` 비어 있음). 따라서 `tests/test_public_docs.py:476-477`의 `EXPECTED_NAME_HASH_COUNT = 784`·`EXPECTED_NAME_HASH_DIGEST`(위 sha256) 두 줄은 이미 맞는 값이라 고칠 것이 없었다. 평문 이름은 확인하지 않았다(필요 없었음).
+세 병합 뒤 비공개 트리에 있는 이름 해시 생성 스크립트(`write` 모드에 이 worktree와 비공개 트리 경로를 인자로 줌)를 개발 컨테이너(tools 가상환경 파이썬)에서 돌렸다. 출력: `count=784`, sha256 `fafdd8c87384029a594e740166bdb0004cd7415e08a6c7b74617ca13c6806e3f`. 다시 쓴 `tests/private_name_hashes.txt`는 lab-publish가 이미 커밋한 파일과 바이트 단위로 같았다(`git status` 비어 있음). 따라서 `tests/test_public_docs.py:476-477`의 `EXPECTED_NAME_HASH_COUNT = 784`·`EXPECTED_NAME_HASH_DIGEST`(위 sha256) 두 줄은 이미 맞는 값이라 고칠 것이 없었다. 평문 이름은 확인하지 않았다(필요 없었음).
 
 ### 이름 검사 (docs/reviews/*.md)
 
-이름 해시 검사기(`tests/test_public_docs.py`)는 저장소 전체 텍스트 파일을 훑는다. 컨테이너에서 `uv run pytest tests/test_public_docs.py -q`를 따로 돌려 197 passed, exit 0을 실측했고, 그 안에 `docs/reviews/*.md`(병합으로 들어온 lab-ch01-rest·lab-ch02·lab-publish 보고서 포함)를 검사하는 `test_no_private_document_references`가 들어 있다. 잡힌 줄이 없어 고친 낱말은 없다.
+이름 해시 검사기(`tests/test_public_docs.py`)는 저장소 전체 텍스트 파일을 훑는다. 컨테이너에서 `uv run pytest tests/test_public_docs.py -q`를 돌려 197 passed, exit 0을 실측했고, 그 안에 `docs/reviews/*.md`(병합으로 들어온 lab-ch01-rest·lab-ch02·lab-publish 보고서 포함)를 검사하는 `test_no_private_document_references`가 들어 있다. 기존 보고서에서 잡힌 줄은 없었다.
+
+이번 절을 처음 커밋한 보고서 초안에서는 검사기가 한 줄을 잡았다. `docs/reviews/lab-int1.md:164`, 규칙 종류는 이름 해시(비공개 이름 낱말)다. 잡힌 낱말의 앞 부분은 비공개 트리 스크립트 이름이었고, 그 줄의 낱말만 바꿔(스크립트 이름과 컨테이너 이미지 이름 대신 "비공개 트리의 이름 해시 생성 스크립트", "개발 컨테이너"라는 일반 표기로) 새 커밋으로 고쳤다. 고친 뒤 컨테이너에서 같은 검사를 다시 돌려 통과를 실측했다(아래 시험 출력).
 
 ### 시험 출력 (병합 3)
 
@@ -189,7 +191,7 @@ lab main(6165d9c)에 lab-roofline(6999e78)을 `git merge --no-ff`로 합쳤다. 
 
 ### 넘길 것 (병합 3)
 
-없음. 지시서 범위(병합 커밋 세 개, 이름 해시 다시 쓰기, 시험 2회, `--check` 2회, 이름 검사)를 전부 채웠다. 해시 파일과 기대값은 이미 같아 추가 커밋이 필요 없었다.
+없음. 지시서 범위(병합 커밋 세 개, 이름 해시 다시 쓰기, 시험 2회, `--check` 2회, 이름 검사)를 전부 채웠다. 해시 파일과 기대값은 이미 같아 추가 커밋이 필요 없었고, 보고서 초안의 이름 검사 적발 한 줄(위 「이름 검사」 절)만 낱말을 바꿔 고쳤다.
 
 ### 질문 (병합 3)
 
