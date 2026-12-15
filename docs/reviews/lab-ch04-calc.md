@@ -389,3 +389,53 @@ $HOME/tmp/ 아래 사본에서 컨테이너로 실측해 확인했다. 저자 �
 - 끊긴 턴 수: 0
 - 임시 파일: `$HOME/tmp` 아래 F54-fix1 이름 접두사 디렉터리에만 두었다(빌드 로그, 시험 로그, 뮤턴트 사본).
   지운 것은 없다.
+
+## 독립 확인 r2 (독립 확인 2차)
+
+날짜: 2026-12-15 · 대상 커밋 `56f853c322b110eff4ab5cd4976c485439676e54`(기준 `46d7359`).
+새 사본을 `$HOME/tmp` 아래에 만들어 실측했다. 대상 작업 트리는 읽기만 했다.
+
+### 방법과 결과
+
+- 사본에서 컨테이너 이미지를 새로 빌드(exit 0)하고 컨테이너 안에서 측정했다.
+- `uv run pytest -m "not gpu" -q` 2회: 모두 exit 0, `395 passed, 1 deselected`
+  (1회차 56.16s, 2회차 52.41s).
+- `uv run python sim/make_vectors.py --check`: exit 0, 출력 없음.
+- 허용 경로 확인: `46d7359..56f853c` 변경 파일은 `docs/reviews/lab-ch04-calc.md`,
+  `tests/test_ch04_kv_bytes.py` 2개뿐이고 허용 경로 밖은 0건이다. 사본 작업 뒤 `git status`는 깨끗하다.
+
+### 메모(시그니처·시험 이름·단언) 대 실제
+
+- `mie/cost/memory.py`의 `kv_bytes_for`, `kv_bytes_per_token`, `weight_bytes`,
+  `max_context_for_budget` 시그니처와 `sim.kv_cache` 호출은 메모 6.2절과 같다.
+- `mie/models.py`의 `snapshot(..., with_index=False)`와 `mie/cli.py`의
+  `snapshot(args.model, config_only=True, with_index=True)` 호출이 시험 이름·단언과 같다.
+- 새 시험 `test_cli_kv_bytes_model_requests_only_config_and_index`는 parametrize 2 case로 쪼개진
+  모델(Qwen3-8B)과 단일 파일 모델(SmolLM2-135M)을 각각 단언한다. `snapshot_download` 가짜로 `repo_id`,
+  `revision`, `allow_patterns` 집합이 `{config.json, model.safetensors.index.json}`인지, 가중치 패턴이
+  없는지, 실제 받은 파일, 계산 바이트(301989888 / 47185920)를 확인한다. 단일 파일 모델에서는 index가
+  저장소에 없어 config만 받는 것까지 본다.
+
+### 뮤턴트 재확인
+
+사본에서만 실행했다(결과는 모두 exit 1, 사본 원복 뒤 깨끗함). 대상 파일은 `tests/test_ch04_kv_bytes.py`,
+시험 24개다.
+
+| 번호 | 뮤턴트 | 결과 | 출력 |
+|---|---|---|---|
+| M1 | `kv_bytes_for`가 derived head_dim 대신 explicit 사용 | KILLED | `2 failed, 22 passed` |
+| M2 | `kv_bytes_per_token`이 kv_heads 대신 q_heads 사용 | KILLED | `3 failed, 21 passed` |
+| M3 | `max_context_for_budget` 가중치 0으로 계산 | KILLED | `3 failed, 21 passed` |
+| M4 | `weight_bytes`가 tied에도 lm_head를 더함 | KILLED | `1 failed, 23 passed` |
+| M5 | `--mha-ratio` 계산 뒤집음 | KILLED | `2 failed, 22 passed` |
+| M6 | `--budget-gib`에 `10**9` 사용 | KILLED | `1 failed, 23 passed` |
+| M7 | `--seq-list` 표 정렬 제거 | KILLED | `1 failed, 23 passed` |
+| M8 | `cli.py`의 `with_index=True`를 `False`로 | KILLED | `2 failed, 22 passed` — 새 시험 2 case 모두 실패 |
+| M10 | `models.py`의 `with_index` 무시(index 패턴 제거) | KILLED | `2 failed, 22 passed` — 새 시험 2 case 모두 실패 |
+
+### 지적과 판정
+
+- 새 기준 안에서 높음·중간·낮음 모두 0건이다. 앞선 확인의 중간 지적(`--model`이 config와 index만
+  받는다는 시험 부재)은 새 시험이 쪼개진 모델과 단일 파일 모델 두 경우를 모두 단언하고 M8·M10을
+  직접 사멸시켜 해소되었다.
+- 판정: **APPROVE**
