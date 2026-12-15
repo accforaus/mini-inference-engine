@@ -276,6 +276,11 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     from mie.stats import position_table
 
     modes = _resolve_generate_modes(args)
+    if args.engine == "hf" and (args.timing or args.report_kv or modes != ["none"]):
+        # --timing·--report-kv·캐시 판은 우리 엔진(Transformer)만 쓴다. HF 모델에는 cfg가 없다.
+        args.parser.error(
+            "--engine hf는 캐시 없는 생성(mode none)만 받다. "
+            "--timing·--report-kv·캐시 판(cat/prealloc)은 우리 엔진(mie)으로 돈다")
     torch.set_num_threads(CPU_THREADS)
     prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
     sampling = SamplingConfig(
@@ -335,12 +340,20 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         return 0
 
     if modes == ["none"]:
-        # ch01 경로 그대로: 순전파는 HF 모델, eos에서 멈춘다.
-        model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype)
+        if args.engine == "mie":
+            # 우리 엔진(ch02), 캐시 없음: 매 단계 전체 문맥을 다시 순전파한다.
+            model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
 
-        def forward(ids):
-            with torch.no_grad():
-                return model(input_ids=ids).logits
+            def forward(ids):
+                with torch.no_grad():
+                    return model(ids)
+        else:
+            # ch01 경로 그대로: 순전파는 HF 모델, eos에서 멈춘다. 기본값(--engine 미지정)도 여기 탄다.
+            model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype)
+
+            def forward(ids):
+                with torch.no_grad():
+                    return model(input_ids=ids).logits
 
         prompt_ids = tokenizer.encode(prompt)
         result = generate(
@@ -365,6 +378,53 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print(f"new_tokens: {len(result.new_ids)}")
     else:
         print(tokenizer.decode(result.new_ids))
+    return 0
+
+
+def _cmd_attn_dump(args: argparse.Namespace) -> int:
+    """한 레이어·한 Q 헤드의 인과 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    from mie.generate import CPU_THREADS
+    from mie.model.layers import apply_rope, rope_cos_sin
+    from sim.attention_matrix import apply_causal_mask, scaled_dot_scores, softmax_rows
+
+    torch.set_num_threads(CPU_THREADS)
+    model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, "fp32")
+    if not 0 <= args.layer < cfg.num_hidden_layers:
+        args.parser.error(f"--layer는 0부터 {cfg.num_hidden_layers - 1}까지여야 하다: {args.layer}")
+    if not 0 <= args.head < cfg.num_attention_heads:
+        args.parser.error(f"--head는 0부터 {cfg.num_attention_heads - 1}까지여야 하다: {args.head}")
+    prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
+    prompt_ids = tokenizer.encode(prompt)
+    if not prompt_ids:
+        args.parser.error("프롬프트의 토큰이 비어 있다")
+    ids = torch.tensor([prompt_ids])
+    with torch.no_grad():
+        x = model.embed_weight[ids]
+        positions = torch.arange(ids.shape[1])
+        cos, sin = rope_cos_sin(positions, cfg.head_dim, cfg.rope_theta, dtype=x.dtype)
+        probs = None
+        for i, block in enumerate(model.blocks):
+            if i == args.layer:
+                h = block.input_norm(x)
+                q = F.linear(h, block.q_weight).view(1, -1, cfg.num_attention_heads, cfg.head_dim).transpose(1, 2)
+                k = F.linear(h, block.k_weight).view(1, -1, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
+                q = apply_rope(q, cos, sin)
+                k = apply_rope(k, cos, sin)
+                # GQA: Q 헤드 h는 KV 헤드 h // (H / H_kv)를 본다(sim/attention_matrix.group_kv_heads와 같은 대응).
+                kv_head = args.head // (cfg.num_attention_heads // cfg.num_key_value_heads)
+                q_np = q[0, args.head].double().cpu().numpy()[None]
+                k_np = k[0, kv_head].double().cpu().numpy()[None]
+                # vectors/attention_matrix.json과 같은 체인을 float64로 돌린다.
+                probs = softmax_rows(apply_causal_mask(scaled_dot_scores(q_np, k_np)))[0]
+                break
+            x = block(x, cos, sin)
+    print(f"layer\t{args.layer}\thead\t{args.head}")
+    for pos, row in enumerate(probs):
+        print(str(pos) + "\t" + " ".join(repr(float(value)) for value in row))
     return 0
 
 
@@ -472,8 +532,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-ids", action="store_true", help="토큰마다 id와 문자열을 더 출력한다")
     p.set_defaults(func=_cmd_tokenize, parser=p)
 
-    p = sub.add_parser("generate", help="토큰 생성. --cache/--cache-impl로 KV 캐시 판을 고른다")
+    p = sub.add_parser("generate", help="토큰 생성. --engine으로 순전파 엔진, --cache/--cache-impl로 KV 캐시 판을 고른다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--engine", choices=["mie", "hf"], default=None,
+                   help="순전파 엔진. mie는 우리 엔진(ch02), hf는 HF 경로. 캐시 없는 생성에만 쓴다. "
+                        "기본값은 hf(인자를 생략하면 HF 경로)")
     p.add_argument("--prompt", default=None, help=f"기본값은 FIXED_PROMPT: {FIXED_PROMPT!r}")
     p.add_argument("--max-new-tokens", type=int, default=64)
     p.add_argument("--temperature", type=float, default=0.0, help="0이면 greedy")
@@ -499,6 +562,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-ids", action="store_true",
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")
     p.set_defaults(func=_cmd_generate, parser=p)
+
+    p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다")
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--prompt", default=None, help=f"기본값은 FIXED_PROMPT: {FIXED_PROMPT!r}")
+    p.add_argument("--layer", type=int, required=True, help="레이어 번호(0부터)")
+    p.add_argument("--head", type=int, required=True, help="Q 헤드 번호(0부터). GQA이면 해당 KV 헤드를 본다")
+    p.set_defaults(func=_cmd_attn_dump, parser=p)
 
     p = sub.add_parser("flops", help="토큰당 순전파 FLOPs 표를 낸다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
