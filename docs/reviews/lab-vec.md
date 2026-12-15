@@ -265,3 +265,53 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
 
 - 이미지 재빌드 후 전체 pytest 1회: `614 passed, 2 deselected in 121.44s`(exit 0).
 - `uv run python sim/make_vectors.py --check`: exit 0.
+
+## 독립 확인 r2
+
+새 사본($HOME/tmp/ 아래 사본, 끝 `27d7ef9`, 기준 `bc21e32`)에서 실측한 2차 확인
+결과다. 판정은 **APPROVE**다.
+
+### 수정 1 확인
+
+- 지정 뮤턴트 m7(`tests/test_vectors.py`의 `BLAS_KERNEL_ENVS`를 Prescott에서
+  Haswell로 바꾼 사본): `1 failed`(exit 1). `test_check_survives_blas_kernel_env`의
+  `assert saw_diff`(103행)가 실패했다. m7은 죽었다.
+- 수정 1의 판별 단언(`_recomputed_attention_under_kernel`)은 수정 전 공식 사본의
+  계산 결과가 기본 커널과 다른지 비교한다. 앞선 확인 r1의 다른 뮤턴트도 모두 다시
+  넣어 돌렸고 모두 죽었다(아래 표).
+- 공개 문서 시험 `tests/test_public_docs.py`: `197 passed`(exit 0).
+- 컨테이너 이미지 `mie:lab-F79-check-2`를 새 사본에서 다시 빌드했다(exit 0).
+- 10개 BLAS 설정에서 `make_vectors --check` exit 0:
+  native·Haswell·SkylakeX·Zen·Prescott × 스레드 1·4 모두 exit 0.
+  기본 설정도 exit 0.
+- 컨테이너 전체 시험 2회(기본 CMD `uv run pytest -m "not gpu"`):
+  - 1회: `614 passed, 2 deselected in 114.10s`(exit 0)
+  - 2회: `614 passed, 2 deselected in 103.57s`(exit 0)
+
+### 뮤턴트 표 (r2)
+
+고친 판 사본에 뮤턴트를 넣고 `tests/test_vectors.py`,
+`tests/test_ch02_attention_matrix.py`, `tests/test_ch02_attention.py`를 돌렸다.
+
+| 번호 | 뮤턴트 | 대상 함수 | 결과 | 걸린 시험 수 |
+|---|---|---|---|---|
+| m1 | 지정: 두 `fsum`을 옛 `np.repeat` + `@`로 되돌리기 | `scaled_dot_scores`·`attention_output` | exit 1 | 5 failed |
+| m2 | 인과 마스크 `-inf` 대입 제거 | `apply_causal_mask` | exit 1 | 8 failed |
+| m3 | 스케일 나누기 제거 | `scaled_dot_scores` | exit 1 | 8 failed |
+| m4 | softmax 안정화 `x - x.max(...)` 제거 | `softmax_rows` | exit 1 | 5 failed |
+| m5 | `attention_output` GQA 매핑 `%`로 바꿈 | `attention_output` | exit 1 | 7 failed |
+| m6 | `group_kv_heads` 매핑 `%`로 바꿈 | `group_kv_heads` | exit 1 | 1 failed |
+| m7 | 지정: `BLAS_KERNEL_ENVS`의 Prescott을 Haswell로 바꿈 | 시험 목록 | exit 1 | 1 failed (`assert saw_diff`) |
+
+### 메모 대조와 범위
+
+- 메모 4.2의 함수 5개 시그니처(`scaled_dot_scores`, `apply_causal_mask`,
+  `softmax_rows`, `attention_output`, `group_kv_heads`)와 반환 의미가 실제
+  `sim/attention_matrix.py`와 같다.
+- 메모 4.3의 시험 이름 2개(`test_attention_matrix_vectors_match`,
+  `test_sim_attention_matrix_matches_numpy_ref`)와 단언이
+  `tests/test_ch02_attention_matrix.py`에 그대로 있다.
+- `bc21e32..27d7ef9`에서 바뀐 파일은 `sim/attention_matrix.py`,
+  `tests/test_vectors.py`, `vectors/attention_matrix.json`,
+  `docs/reviews/lab-vec.md` 넷뿐이고 허용 경로 밖 변경은 0이다. 각 커밋의 변경
+  파일도 이 넷 안에 있다.
