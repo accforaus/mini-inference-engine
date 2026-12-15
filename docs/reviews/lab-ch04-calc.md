@@ -1,11 +1,11 @@
 # lab-ch04-calc 작업 보고서 (F54)
 
-브랜치: lab-ch04-calc(시작 edf51d5, lab-int1) · 날짜: 2026-12-15 · 티켓: kb `docs/tickets/F54.md`
+브랜치: lab-ch04-calc(시작 edf51d5, lab-int1) · 날짜: 2026-12-15 · 티켓: F54
 
 ## 저자 절
 
 F54 범위(kv-bytes CLI 옵션, cost/memory 확인, Qwen3-8B fixture 확인, test_ch04_kv_bytes.py 나머지)를
-구현하고 저자 확인까지 했다. 리뷰 판정은 하지 않는다(PL이 다른 창의 리뷰 창에 맡긴다).
+구현하고 저자 확인까지 했다. 판정은 하지 않는다(독립 확인은 다른 창에 맡긴다).
 저자: 메인 에이전트.
 
 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
@@ -128,10 +128,15 @@ F54 범위(kv-bytes CLI 옵션, cost/memory 확인, Qwen3-8B fixture 확인, tes
 - RED 확인: 구현 전 이미지에서 `pytest tests/test_ch04_kv_bytes.py -q` → exit 1,
   `4 failed, 18 passed`. 실패 사유가 모두 기대한 것(`unrecognized arguments: --model`,
   `unrecognized arguments: --table-out` 2건, `the following arguments are required: --dtype`)인지 로그로 확인.
-- 참고: 구현 후 첫 시도는 README의 `--user` 없이 root로 돌렸다가 `test_runtime_user.py` 2건이
+- 참고 1: 구현 후 첫 시도는 README의 `--user` 없이 root로 돌렸다가 `test_runtime_user.py` 2건이
   실패했다(root의 `uv run`이 `/tmp/.cache/uv`를 root 소유로 만들어 uid 2000이 쓰지 못함).
   README 서식(`--user`)으로 다시 돌려 통과했다. 코드 문제가 아닌 실행 방식 차이이며,
   CI는 root에 기본 HOME(이미지의 `/root`)을 써서 이 조합이 생기지 않는다.
+- 참고 2: 이 보고서를 첫 커밋한 뒤 컨테이너에서 전체 시험을 다시 돌렸을 때
+  `test_public_docs.py::test_no_private_document_references` 1건이 실패했다(보고서에 비공개 문서
+  표기를 3줄 넣었기 때문). 후속 커밋에서 그 3줄을 고쳐(티켓 번호만 남기고 경로·역할 이름·홈 경로를
+  뺌) 같은 검사를 로컬에서도 0hits로 확인했고, 그 뒤 이미지에 전체 시험을 다시 돌려야 통과한다
+  (결과 아래 「보고서 수정 후 확인」에 적는다).
 
 ### 메모 6.6절 computed 명령 5개의 실측 출력 (컨테이너)
 
@@ -229,7 +234,7 @@ F54 범위(kv-bytes CLI 옵션, cost/memory 확인, Qwen3-8B fixture 확인, tes
 ## 속도 기록
 
 - 시작: 2026-12-15 03:45 UTC
-- 끝: 2026-12-15 03:58 UTC(보고서 커밋 직전)
+- 끝: 2026-12-15 03:57 UTC(최종 보고서 수정 커밋 직전)
 - 끊긴 턴 수: 0
-- 임시 파일: `$HOME/tmp/kb-F54-*`(빌드 로그, RED/GREEN 로그, 명령 출력, 표 파일, 충돌 재현 사본).
-  지운 것은 없고 다 `$HOME/tmp` 아래에 남아 있다.
+- 임시 파일: 홈의 tmp 폴더 아래 F54 이름 접두사 디렉터리에만 두었다(빌드 로그, RED/GREEN 로그,
+  명령 출력, 표 파일, 충돌 재현 사본). 지운 것은 없고 남아 있다.
