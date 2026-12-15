@@ -87,3 +87,57 @@
 ## merge 때 겹칠 파일
 
 - `README.md`(「챕터 태그」 절), `tests/test_readme_chapter_table.py`(신규), `docs/reviews/lab-readme.md`(신규). 다른 브랜치가 이 경로를 건드리지 않는 한 겹치지 않는다.
+
+## 독립 확인 r1
+
+- 방법: 대상 브랜치를 `$HOME/tmp/ 아래 사본`에 새로 clone하고 기준 `17b2cba`와 끝 커밋 `01837e2`를 확인한 뒤, 사본에서 컨테이너 이미지 `mie:lab-F76-check-1`을 빌드해(exit 0) 시험과 뮤턴트를 실행했다. 저자 트리는 고치지 않았다. 사본은 실행 뒤 전부 `HEAD`로 되돌려 `git status --short` 출력이 없다.
+- 허용 경로: `git diff --name-status 17b2cba..01837e2` = `M README.md`, `A docs/reviews/lab-readme.md`, `A tests/test_readme_chapter_table.py`. 그 밖의 경로 변경 0. `git tag -l` 0줄.
+- 메모 대조: 메모 3.6·4.6·5.6·6.7절의 장 태그 기준과 비교했다. 메모가 이 표 시험의 함수 이름·단언을 따로 지정하지는 않는다(새 시험 6개 함수: `_chapter_rows`, `_commands`, `test_table_has_a_row_for_each_chapter`, `test_tag_column_is_before_tag_for_every_row`, `test_recording_scripts_exist_and_match_their_chapter`, `test_exercise_commands_match_the_cli`).
+
+### 실측 결과
+
+- 컨테이너 `uv run pytest -m "not gpu"`: 1회 exit 0 `605 passed, 2 deselected in 85.47s`, 2회 exit 0 `605 passed, 2 deselected in 95.01s`.
+- 컨테이너 `uv run python sim/make_vectors.py --check` 1회·2회 둘 다 exit 0, 출력 없음.
+- README 「챕터 태그」 표 실습 명령 14개(명령 앞에 `uv run`을 붙여 실행): 전부 exit 0. ch01 generate `new_tokens: 64`, tokenize `n_tokens: 8`, pytest 29 passed; ch02 pytest 2 passed, generate `--engine mie` exit 0, attn-dump exit 0; ch03 env exit 0, bandwidth `--quick` exit 0, gemm `--sweep --size-mode llc --quick` exit 0, pytest 15 passed; ch04 kv-bytes exit 0, generate `--cache --report-kv` 공식·`nbytes` 줄 일치(seq=64 2949120), `EVIDENCE_TABLE_DIR=/tmp` generate `--no-cache --timing --table-out` exit 0, `pytest tests/ -k ch04` `52 passed, 555 deselected`.
+- 「그때 → 지금」 표 재확인(8행 초과): 위 표 명령 전부에 더해 온도 0 두 번 stdout 비교 `diff` exit 0(`SAME_STDOUT`), 전체 `mie bench bandwidth` exit 0, 전체 `mie bench gemm --sweep --size-mode llc` exit 0, `pytest -m gpu --collect-only -q` 2 collected exit 0, CI 4단계 내용(`ci.yml`) ch01 generate·diff·pytest, ch02 `--engine mie`·`attn-dump`, ch03 `--quick` 두 개, `kv-bytes` 확인.
+- 표 명령을 `uv run` 없이 그대로 실행하면 `mie: command not found`(exit 127)다. README 「재현」 절과 CI 4단계는 `uv run`을 붙이고, `bench/records.toml` 머리 주석도 그 규례를 적는다.
+- 태그 규칙 절과 표: 표 5행 태그 열은 모두 「태그 전」이고 `test_tag_column_is_before_tag_for_every_row`가 고정한다. 규칙 절은 태그 시점·이동·순서·증거 연결을 적고 표의 「태그 전」과 부딪히지 않는다. 새 git 태그 없음(0).
+
+### 뮤턴트
+
+지시서가 이름으로 지정한 뮤턴트는 없고, README 표 고정 시험의 세 종류(없는 하위 명령·인자, 행 빼기, 태그 열 바꾸기)를 R1~R4로, 나머지는 직접 골랐다. 뮤턴트는 사본에서만 적용하고 `git show HEAD:<path>`로 되돌렸다. 실행은 `uv run pytest tests/test_readme_chapter_table.py`다.
+
+| 번호 | 뮤턴트 | 결과 | 죽음/생존 |
+|---|---|---|---|
+| R1 (지정 유형) | README 표 ch01 `mie tokenize`→`mie tokenizer`(없는 하위 명령) | exit 1 `1 failed, 3 passed` | 죽음 |
+| R2 (지정 유형) | README 표 `mie env`→`mie env --bogus-flag`(없는 인자) | exit 1 `1 failed, 3 passed` | 죽음 |
+| R3 (지정 유형) | README 표 ch03 행 삭제 | exit 1 `1 failed, 3 passed` | 죽음 |
+| R4 (지정 유형) | README 표 ch03 태그 열 `태그 전`→`ch00` | exit 1 `1 failed, 3 passed` | 죽음 |
+| R5 (자체) | `mie attn-dump --layer 0 --head 0`에서 `--head 0` 제거(필수 인자 누락) | exit 1 `1 failed, 3 passed` | 죽음 |
+| R6 (자체) | ch02 녹화 경로를 다른 장 `.tape`로 변경 | exit 1 `1 failed, 3 passed` | 죽음 |
+| R7 (자체) | ch01 행에서 `mie tokenize` 명령 한 줄 삭제 | exit 0 `4 passed` | 생존 |
+| T1 (자체) | `_chapter_rows()`가 빈 사전 반환 | exit 1 `1 failed, 3 passed` | 죽음 |
+| T2 (자체) | `_commands()`가 빈 목록 반환 | exit 1 `1 failed, 3 passed` | 죽음 |
+| T3 (자체) | `test_table_has_a_row_for_each_chapter` 단언 무력화 | exit 0 `4 passed` | 생존(시험 자체 변이) |
+| C1 (자체) | `mie.generate`의 `--show-ids` 제거 | exit 1 `1 failed, 3 passed` | 죽음 |
+| C2 (자체) | `mie.cli`의 `tokenize` 하위 명령 이름 `tokenise`로 변경 | exit 1 `1 failed, 3 passed` | 죽음 |
+| C3 (자체) | `mie.cli`의 `attn-dump` 옵션 `--layer`→`--layer-x` | exit 0 `4 passed` | 생존 |
+| C4 (자체) | `mie.cli`의 `bench bandwidth` `--quick` 제거 | exit 1 `1 failed, 3 passed` | 죽음 |
+
+생존 뮤턴트의 영향:
+
+- R7: 시험은 표에 적힌 명령의 유효성만 보고 행별 명령 목록의 완전성·개수는 고정하지 않는다. 행에서 명령 한 줄이 빠지거나 더해져도 통과한다.
+- C3: argparse가 긴 옵션의 고유 접두사를 받아들여 `--layer`가 `--layer-x`의 축약으로 해석되기 때문이다. README의 `--layer`는 실제로 동작하므로 실행 영향은 작고, 옵션 이름이 접두 관계로 바뀌어도 시험이 잡지 못하는 약점이다.
+- T3: 시험 코드 자체의 단언을 끈 변이로 제품 코드 뮤턴트가 아니다. 같은 파일의 다른 시험이 행 누락은 잡는다(R3).
+
+### 지적
+
+- 높음: 없음.
+- 중간: 없음(수용 기준 안).
+- 낮음:
+  1. README 표 실습 명령에 `uv run`이 없고 표 옆에 그 안내도 없다. 컨테이너에서 그대로 실행하면 exit 127이다. 「재현」 절 서식과 `bench/records.toml` 규례를 따르면 사용자는 `uv run`을 붙이겠지만 표만 복사하면 실패한다.
+  2. README ch03 표 실습 명령은 `--quick` 변형(`mie bench bandwidth --quick`, `mie bench gemm --sweep --size-mode llc --quick`)이고, 메모 5.6절·장 실습 절차 표의 전체 명령이 아니다. 보고서 「메모와 설치본이 다른 곳」에 이 치환이 적히지 않았다.
+  3. R7 생존: 표 행 명령 완전성이 시험으로 고정되지 않는다.
+  4. C3 생존: 옵션 이름 변경이 접두사 축약으로 가려져 시험이 통과한다.
+  5. 메모 6.7절은 ch04 행과 「첫 글 링크 자리」를 요구하는데 README 표에는 링크 자리가 없고 보고서도 이 차이를 적지 않았다.
+  6. 메모 3.6절 괄호의 `mie tokenize`는 CI 4단계에 없다. 보고서는 「그때 → 지금」 ch01 CI 행을 통과로 적고 tokenize를 별도 행으로 두었다. 앞선 점검 보고서와 `tests/test_ci_and_docs.py`가 ch01 실습 3단계를 generate/diff/pytest로 해석해 왔으므로 해석 차이로 본다.
