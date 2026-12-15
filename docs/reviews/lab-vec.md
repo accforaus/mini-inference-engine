@@ -63,14 +63,14 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
 - sampling 벡터는 `mie/sampling.py`의 원소별 연산·정수 index라 행렬곱이 없고,
   CI 러너들이 모두 통과한 내역도 있다. 건드릴 것이 없다고 판단했다.
 
-### kb 사이트가 이 벡터를 쓰는 곳(grep 결과, kb는 고치지 않음)
+### 사이트가 이 벡터를 쓰는 곳(grep 결과, 사이트 저장소는 고치지 않음)
 
 - `scripts/sync-vectors.ts`는 `--lab <lab>`로 lab의 `vectors/` 디렉터리를
   `test-vectors/<lab>/`에 통째로 복사한다. 파일 이름별 특례는 없다.
 - 현재 `test-vectors/mini-inference-engine/`에는 `kv_cache.json`, `prng.json`만
   있고(출처 `6165d9c`, 다른 lab 저장소 커밋), `attention_matrix.json`은 아직
   동기화되지 않았다.
-- 사이트의 어텐션 계산기(`src/sim/attention.ts`의 `attentionMatrix`)는 벡터
+- 사이트의 어텐션 계산기(`attentionMatrix` 함수)는 벡터
   파일을 읽지 않고, `tests/site/sim-attention.test.ts`도 행 합·결정성만 본다.
   즉 지금 kb 코드 중 `attention_matrix.json`의 값을 소비하는 곳은 없다.
   설계 메모의 계획(사이트 `attentionMatrix.ts` 대조)이 이어지면 새 값이 그대로
