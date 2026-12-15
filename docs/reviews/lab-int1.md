@@ -213,3 +213,54 @@ sim/make_vectors.py --check(컨테이너 lab-int1-f52-fvec1, lab-int1-f52-fvec2)
 - 시작: 2026-12-15 03:39 UTC(지시서 읽기, 첫 저장소 확인 명령)
 - 끝: 2026-12-15 03:50 UTC(최종 이미지로 확인 시험 재실행: 548 passed 2회, `--check` exit 0 2회)
 - 끊긴 턴 수: 0
+
+## 독립 확인 r1
+
+브랜치: lab-int1(끝 `4de1327`, 기준 `6165d9c`) · 날짜: 2026-12-15 · 확인: 다른 모델이 새 사본에서 실측
+
+이 절은 저자 트리를 고치지 않고 `$HOME/tmp/` 아래 사본을 새로 만들어 실측으로 확인한 결과다. 대상 저장소는 읽기만 하고, 확인은 그 사본을 담은 이미지에서 돌렸다.
+
+### 시그니처·시험 이름·단언 대조
+
+설계 메모의 공개 API 시그니처와 상수값을 지금 설치본과 대조했다. `model_forward_flops(cfg_like, *, n_ctx)`와 `mie/cost/memory.py`의 `kv_bytes_for`·`kv_bytes_per_token`·`weight_bytes`·`max_context_for_budget` 시그니처가 메모와 같다. 상수 `KV_REPORT_SEQS = (16, 32, 48, 64)`, `SEQ_QWEN3_8B = (1024, 2048, 4096, 8192, 16384, 32768, 40960)`도 메모 값 그대로다. 메모가 밝힌 시험 이름 중 이 갈래(ch01-rest·ch02·ch03·publish)에 속하는 것은 전부 들어 있고 통과했다. 메모에 ch04 파일에 있는 시험 이름 세 개(`test_kv_report_seqs_reachable`, `test_cached_matches_hf_use_cache`, `test_qwen3_tiny_random_matches_hf`)는 이 갈래에 없는데, ch04는 아직 합쳐지지 않아서다. 범위 밖이므로 보고 하지 않는다.
+
+### 뮤턴트(모두 시험이 잡음)
+
+병합 충돌이 났던 파일과 그 파일이 몰고 드는 핵심 함수에 뮤턴트를 하나씩 넣어 컨테이너 시험이 죽는지 보였다. 넣은 일곱 개 모두 시험이 잡았다.
+
+| 함수(파일) | 바꾼 것 | 죽은 시험 수 |
+|---|---|---|
+| `kv_bytes_per_token`(sim/kv_cache.py) | 앞의 2를 곱하는 것을 빼감 | 9 |
+| `attainable_flops`(sim/roofline.py) | min을 max로 바꿈 | 6 |
+| `top_k_filter`(mie/sampling.py) | 지울 자리에 +inf를 채움 | 7 |
+| `scaled_dot_scores`(sim/attention_matrix.py) | 나누기가 아니라 곱셈으로 스케일 | 7 |
+| `Mulberry32.next_u32`(sim/prng.py) | 첫 갱신 증분 상수를 1 바꾸음 | 11 |
+| kv-bytes 예산 환산(mie/cli.py) | 2^30을 10^9로 바꿈 | 1 |
+| `FLOAT_TOLERANCE`(sim/make_vectors.py) | 1e-12를 1e-6으로 바꿈 | 4 |
+
+### 병합 충돌 해결 검사
+
+세 병합 커밋(`4f8e11f`·`9517fdc`·`5bbfa2f`)의 결합 diff를 두 부모와 대조했다. 시험 파일에서 삭제된 단언이나 명령 줄은 없었고, `mie/cli.py`에서는 양쪽 하위 명령(kv-bytes `--config`·`--seq-list`·`--mha-ratio`·`--budget-gib`·`--head-dim-check`와 bench bandwidth·gemm·warmup, tokenize·generate·flops)이 모두 살아 있다. `tests/test_vectors.py`의 벡터 파일 목록은 양쪽을 합친 다섯 파일(prng·kv_cache·roofline·sampling·attention_matrix)로 벌어졌고 좁혀지지 않았다.
+
+병합 전 부모들이 가진 시험 이름 집합을 최종 HEAD와 대조하니, 빠진 이름은 `test_readme_records_history_cleanup` 하나였다. 이 시험은 publish 갈래(F49 승인)가 의도적으로 `test_readme_has_no_history_justification`으로 바꾼 것이고, 병합이 아니라 그 갈래의 승인된 변경이라 유실로 보지 않는다.
+
+### 시험 수·이름 해시·공개 문서
+
+- 컨테이너에서 `pytest -m "not gpu"`를 2회 돌렸다: 548 passed, 1 deselected, exit 0. 제외된 1 개는 `tests/test_ch03_gpu.py::test_gemm_measure_with_cuda_sync`(gpu 표식)이다. `sim/make_vectors.py --check`도 2회 exit 0.
+- 시험 수 548은 모인 개수(전체 549, gpu 1 제외)다. 갈래별 끝 값(각 보고서의 286·287·448)을 더하면 겹쳐서 의미가 없지만, 이름 집합 대조로 빠진 시험이 위 하나뿐임을 확인했다.
+- 이름 해시 목록(`tests/private_name_hashes.txt`)을 다른(비공개) 설계 저장소의 지금 main으로 다시 써 대조했다: 개수 784, sha256 `fafdd8c87384029a594e740166bdb0004cd7415e08a6c7b74617ca13c6806e3f`, 지금 커밋된 파일과 바이트 단위로 같다. 평문 이름은 확인하지 않았다.
+- 공개 문서 검사(`tests/test_public_docs.py`): 197 passed, exit 0.
+
+### 넘길 것
+
+없음. 지시서 범위(시그니처·시험 이름·단언 대조, 뮤턴트 7개, 병합 충돌 해결 검사, 시험 2회, `--check` 2회, 이름 해시, 공개 문서 검사)를 전부 채웠다.
+
+### 질문
+
+없음. 멈출 조건(한쪽 시험을 지우거나 느슨하게 해야만 녹색이 되는 경우)에 걸리지 않았다.
+
+### 속도 기록 (독립 확인 r1)
+
+- 시작: 2026-12-15(첫 사본 생성)
+- 끝: 2026-12-15(뮤턴트 7개 실측 + 최종 pytest 재확인)
+- 끊긴 턴 수: 1(서버 재시작 1회)
