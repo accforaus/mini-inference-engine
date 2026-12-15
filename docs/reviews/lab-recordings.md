@@ -186,3 +186,77 @@ RUN mkdir /tmp/vhs && tar -xzf /tmp/vhs.tar.gz -C /tmp/vhs --strip-components=1 
 - 중간(기준 안): 대본 고정 시험이 하위 명령 옵션을 전혀 검사하지 못한다. `tests/test_record_tapes.py` 56~57행이 자식 파서에 `_SubParsersAction`이 없으면 옵션 검사(58행 이하) 전에 `return`한다. `mie env` 같은 말단 하위 명령에서 옵션을 검사하도록 재귀로 들어가면 바로 이 반환을 타므로, S2처럼 없는 옵션을 대본에 넣어도 시험이 통과한다(실측 `2 passed`). 티켓의 「대본 안 명령이 CLI에 있는 하위 명령·인자만 쓰는지」 중 옵션 쪽이 비어 있다. 또한 이 검사는 옵션 값의 선택지와 필수 옵션 여부도 보지 않는다. 고칠 때 `sub_action is None`일 때도 옵션 검사를 하게 하고, 없는 옵션·하위 명령·잘못된 값을 넣은 음성 시험을 함께 두면 되돌아오지 않는다.
 - 낮음: 메모가 적은 ch04 `.meta.json`·`.apt-manifest.txt`가 저장소에 없다. 저자 보고에 이유가 있어 오류는 아니지만, 메모 문구와 실제 산출물이 다르므로 다음 작업에서 메타 기록을 만들지 정하거나 메모 문구를 맞춘다.
 - 이번 확인에서 스스로 고른 M1~M4는 모두 죽었다. S2는 위 지적과 같은 원인이다.
+
+## 수정 1(F72-fix1)
+
+브랜치 lab-recordings(시작 `d5057e1`). 독립 확인 r1의 중간 지적(대본 고정 시험이 말단 하위 명령의 옵션을 검사하지 못함)과 낮음 지적(ch01~ch04 메타 기록 없음)을 고치고 저자 확인까지 했다. 판정은 PL이 맡는다. 저자: 메인 에이전트.
+
+커밋(새 커밋만, 경로 지정 `git add`만 사용):
+
+- `ec21a6b` RED: 말단 하위 명령 옵션 검사 회귀 시험 추가(수정 전 실패 확인)
+- `fc62f0f` GREEN: `_validate_mie`의 조기 return을 없애 말단 하위 명령도 옵션을 검사(S2 뮤턴트 죽음 확인)
+- `1c7bf76` rec: ch01~ch04 `.meta.json`·`.apt-manifest.txt` 추가
+- `4786564` 회귀 시험 설명의 문서 참조 표현을 공개 문서 검사에 맞게 순화(첫 컨테이너 시험 실패 원인, 아래 「시험 출력」)
+- (이 보고서 커밋)
+
+### 중간: 말단 하위 명령 옵션 검사
+
+- 원인: `tests/test_record_tapes.py` 56~57행이 자식 파서에 `_SubParsersAction`이 없으면 옵션 검사 전에 조기 return 했다. `mie env` 같은 말단 하위 명령에서 재귀로 들어가면 바로 이 반환을 타서 없는 옵션이 통과했다(독립 확인 r1 뮤턴트 S2 실측 생존).
+- 고침: 조기 return을 없애고 하위 명령 분기 조건을 `sub_action is not None and tok in sub_action.choices`로 바꿨다. 말단(하위 하위 명령이 없는) 파서에서도 옵션 검사가 돈다. `mie/` 코드와 대본 내용은 바꾸지 않았다.
+- RED 기록(수정 전, 기존 `mie:lab-recordings` 이미지에 파일 하나만 마운트):
+  - S2 뮤턴트(ch03 대본 `mie env`에 `--bogus-flag` 추가), 컨테이너 `mie-lab-recordings-f72fix1-red-s2`: `2 passed in 0.18s`, exit 0(생존, r1과 같음).
+  - 새 회귀 시험, 컨테이너 `mie-lab-recordings-f72fix1-red-unit`: `1 failed, 2 passed in 0.25s`, exit 1.
+- GREEN 기록(수정 후):
+  - 깨끗한 트리: `3 passed in 0.21s`, exit 0(컨테이너 `mie-lab-recordings-f72fix1-green2`, 당시는 고친 시험 파일을 옛 이미지에 마운트해 돌렸다).
+  - 뮤턴트 표(고친 트리에서 이미지를 다시 빌드해 `mie:lab-recordings`로 태그하고, 파일 하나를 마운트해 `uv run pytest tests/test_record_tapes.py -q`로 각각 돌렸다. 컨테이너 이름 `mie-lab-recordings-f72fix1-<번호>`):
+
+| 번호 | 넣은 변경 | 결과 |
+|---|---|---|
+| S1 | ch02 대본에 없는 하위 명령 `mie bogusthing` 추가 | 죽음(1 failed, 2 passed, exit 1) |
+| S2 | ch03 대본 `mie env`에 없는 옵션 `--bogus-flag` 추가 | 죽음(1 failed, 2 passed, exit 1) |
+| M1 | `transcript`가 명령 대신 출력 목록을 돌려주게 변경 | 죽음(1 failed, 2 passed, exit 1) |
+| M2 | `chapter_tapes`의 glob을 `ch0[1-3]-*.tape`로 좁힘 | 죽음(1 failed, 2 passed, exit 1) |
+| M3 | 시험의 `mie` 토큰을 `moe`로 변경 | 죽음(1 failed, 2 passed, exit 1) |
+| M4 | `SHELL_PREFIXES`에서 `cat ` 제거 | 죽음(1 failed, 2 passed, exit 1) |
+
+- 스스로 고친 실수 기록: 뮤턴트 첫 실행에서 `-v "$src:$dst:ro"`를 썼는데 셸(zsh)이 `$dst:ro`의 `:r`을 zsh의 접미사 제거 표기로 해석해 대상 경로의 끝을 잘라 내면, 마운트가 엉뚱한 경로로 잡혀 뮤턴트 6개가 모두 살아 있는 것처럼 보였다. `md5sum`으로 마운트 전후 파일을 대조해 원인을 확정하고 `-v "${src}:${dst}:ro"`로 고친 뒤 위 표대로 다시 돌려 전부 죽는 것을 확인했다.
+
+### 낮음: ch01~ch04 메타 기록
+
+- ch00에 `.meta.json`과 `.apt-manifest.txt`가 있으므로 티켓대로 ch01~ch04도 같은 방식으로 만들었다(파일 8개, 커밋 `1c7bf76`는 이 8개 파일만 바꾼다).
+- 방식: `scripts/record.sh`의 절차를 따라 실제 녹화에 쓴 이미지 `mie-rec-lab:lab-recordings`(ID `sha256:787e1d647ca5…`) 안에서 돌렸다.
+  - `python3 -I recordings/meta.py check <tape>`: 대본 4개 모두 exit 0.
+  - apt-manifest: 녹화 이미지 안에서 `dpkg-query -W`(368행).
+  - `python3 -I recordings/meta.py make <tape>`: `LAB_SHA=fc62f0f31259b59438b76d39a7d89110a6142ad5`(메타 커밋의 부모 커밋), `LAB_DIRTY=0`, `IMAGE_ID=sha256:787e1d647ca5083821795393c981b8fe0b4f282088584982ea5691efc1f1f97d`.
+- `python3 -I recordings/check_meta_commit.py` exit 0(끝 커밋 `4786564` 뒤에도 다시 확인).
+- 원래 녹화와의 차이(있는 그대로 적는다):
+  - `recorded_at`은 생성 시각(2026-12-15T09:06:50Z)이다. 원래 녹화 시각(08:35~08:43 UTC, 위 「녹화」 절 표)이 아니다. meta.py의 명령 줄은 시각 덮어쓰기를 받지 않아 생성 파일을 손으로 고치지 않았다.
+  - apt-manifest는 녹화에 쓴 것과 같은 이미지(원래 녹화 이후 손대지 않은 이미지)에서 사후에 받았다. 원래 녹화 순간의 목록이 아니라 이미지 내용의 목록이다.
+  - 원래 저자가 메타를 만들지 않은 이유(녹화 전용 경로 이미지에 mie·torch가 없음)는 실제 녹화에 쓴 `mie-rec-lab` 이미지에서 생성하므로 풀어졌다. `image_id`도 그 이미지의 ID라 이미지 불일치가 없다.
+  - 메모는 ch04에만 메타 기록을 적었으나, 티켓 문구(ch01~ch04도 같은 방식으로)대로 ch01~ch04 전부에 만들었다.
+
+### 시험 출력
+
+- 첫 컨테이너 시험(트리 `1c7bf76`, 그때 빌드한 이미지): `1 failed, 590 passed, 2 deselected in 207.39s` exit 1, `1 failed, 590 passed, 2 deselected in 97.03s` exit 1, 벡터 확인 2회 모두 exit 0. 실패 1건은 `test_public_docs`로, 회귀 시험 설명에 r1 확인 문구를 「리뷰」 낱말과 함께 적어 비공개 문서 참조 검사 정규식에 걸린 것이다. `4786564`에서 문구를 순화해 고쳤다.
+- 공식 시험(트리 `4786564`에서 `docker build -t mie:lab-recordings -f Dockerfile .` exit 0, 컨테이너 이름에 브랜치 이름을 넣음):
+  - 1회차(컨테이너 `mie-lab-recordings-f72fix1-final1`): `591 passed, 2 deselected in 90.46s` exit 0.
+  - 2회차(컨테이너 `mie-lab-recordings-f72fix1-final2`): `591 passed, 2 deselected in 106.17s` exit 0.
+  - `uv run python sim/make_vectors.py --check`: 1회차(컨테이너 `mie-lab-recordings-f72fix1-finalvec1`) exit 0, 2회차(컨테이너 `mie-lab-recordings-f72fix1-finalvec2`) exit 0.
+- 시험 수: 593 collected, 591 passed + 2 deselected(GPU 표시). 591은 F72 본문의 590에 회귀 시험 1개를 더한 수다.
+- 시험은 이미지 안 `/app` 트리에서 돌렸다(호스트 저장소를 마운트하지 않음). 뮤턴트 표만 파일 하나를 읽기 전용으로 마운트했다.
+
+### 넘길 것
+
+- 옵션 값의 선택지(`--dtype` 등)와 필수 옵션 검사는 하지 않았다. 독립 확인 r1이 언급했지만 이 티켓 범위(조기 return 수정) 밖이다.
+- 녹화 이미지 정의 파일(`Dockerfile.rec-lab`)은 여전히 저장소 밖 임시 폴더에 있다(F72에서 넘김). ch01~ch04 메타 기록을 그 이미지로 만들었으니 다음 작업에서 커밋할 것을 권한다.
+- ch01~ch04 메타의 `recorded_at`을 원래 녹화 시각으로 맞추려면 재녹화나 meta.py의 시각 인수 추가가 필요하다. 이번에는 생성 시각으로 두고 위 절에 적었다.
+
+### 질문
+
+- 하트비트 파일 이름을 지시서(`F72-ready-fix1.md`)와 작업 지시 메시지(`F72-fix1-ready.md`)가 다르게 적었어서 두 경로에 같은 내용으로 썼다.
+
+### 속도 기록
+
+- 시작: 2026-12-15 08:55 UTC 전후(티켓 수신, 정확 시각은 기록하지 않았다).
+- 끝: 2026-12-15 09:2x UTC(보고서 커밋 직전). 걸린 시간 약 30분.
+- 끊긴 턴 수: 0(사용자 지시로 계속 이어감).
