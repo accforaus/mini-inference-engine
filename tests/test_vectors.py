@@ -14,7 +14,7 @@ def test_committed_vectors_match_regeneration():
 
 
 def test_check_fails_after_one_byte_change(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     p = tmp_path / "kv_cache.json"
@@ -102,7 +102,7 @@ def test_prng_vectors_match_reference():
 
 
 def test_check_fails_on_extra_file(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     (tmp_path / "stale.json").write_text("{}\n")
