@@ -149,3 +149,70 @@ RED 확인(커밋 `f9c14fb`, 구현 전):
 - `tests/test_roofline.py`: F45 파일이다. 임포트 한 줄과 `test_sim_roofline_matches_mie_cost`
   함수 끝에 대조 블록을 더했다.
 - `mie/cost/flops.py`: 독스트링 첫 줄, `__all__`, 파일 끝 함수 추가만 있다.
+
+## 독립 확인 r1
+
+확인자: 메인 에이전트. 확인 시각: 2026-12-15. 대상 트리는 읽기만 했고 새 사본은
+`$HOME/tmp/ 아래 사본`에 만들었다. 아래 명령은 모두 그 사본과 컨테이너에서 실측했다.
+
+### 1. 메모 대조
+
+- 메모 5.2절 시그니처와 실제가 같다: `bench.harness.measure(fn, *, warmup=3, repeat=30, sync=None) -> Stats`,
+  `collect_env() -> dict`, `matmul_flops(m, n, k) -> int`, `matmul_bytes(m, n, k, elem_bytes) -> int`,
+  `gemm_shape_for_llc(llc_bytes, *, factor, elem_bytes) -> tuple[int, int]`.
+- 메모 5.3절 시험 이름이 모두 있다. F45 몫(`test_attainable_is_min`, `test_ridge_point`,
+  `test_roofline_vectors_match`, `test_llc_mode_working_set_exceeds_llc`)과 ch03 신규 시험 17개,
+  확장한 `test_sim_roofline_matches_mie_cost`(flops 입력 묶음 3개), gpu 1개를 수집했다.
+- 단언도 메모와 같다: 행렬곱 손계산(48, 104), GEMV 강도 \(2/b\), 하네스 호출 수 warmup+repeat,
+  sync 앞뒤 호출 순서, `collect_env` 키 집합, CLI 표 열과 행 수, rotate 버퍼 합계와 최소 세트 수,
+  roofline 경계(\(I=0\), \(I=I^*\), \(M=1\)).
+- 메모와 설치본 차이 하나: 메모는 `arithmetic_intensity`로 적었고 설치본(F45)은
+  `operational_intensity`다. 저자 보고서의 기록대로 설치본 이름을 썼고 시험도 그 이름을 부른다.
+- 메모에 없는 이름·열은 저자 보고서 「질문」에 이미 적혀 있다: rotate 상수 `ROTATE_FACTOR = 2`,
+  gemm 표 넷째 열 `workset/llc`, bandwidth 표 median 단위 ms.
+
+### 2. 뮤턴트 8개 (핵심 함수마다 하나씩, 전부 시험이 죽는다)
+
+| 뮤턴트 | 바꾼 곳 | 사망한 시험 | 종료 코드 |
+|---|---|---|---|
+| M1 | `bench/harness.py` `measure`에서 fn 뒤 sync 호출 제거 | `test_measure_calls_sync_around_each_sample` | 1 |
+| M2 | `bench/harness.py` `collect_env`에서 `OMP_NUM_THREADS` 키 제거 | `test_collect_env_keys` | 1 |
+| M3 | `mie/cost/flops.py` `matmul_flops`에서 2배 제거 | `test_matmul_flops_by_hand` (`assert 24 == 48`) | 1 |
+| M4 | `mie/cost/flops.py` `matmul_bytes`에서 MN 항 제거 | `test_matmul_bytes_by_hand` (`assert 80 == 104`) | 1 |
+| M5 | `bench/run_ch03_gemm.py` `rotate_sets_for_llc`에서 3 제거 | `test_rotate_mode_total_exceeds_llc` (4 failed, 1 passed) | 1 |
+| M6 | `bench/run_ch03_gemm.py` `gemm_sweep_table`의 `GFLOP/s` 열 이름 변경 | `test_cli_bench_gemm_columns` (3 failed) | 1 |
+| M7 | `mie/cli.py` `QUICK_REPEAT = 10`을 9로 | `test_cli_bench_bandwidth_quick_columns` | 1 |
+| M8 | `bench/run_ch03_bandwidth.py` `warmup_table` iteration을 1부터 | `test_cli_bench_warmup_quick_columns` | 1 |
+
+뮤턴트는 새 사본에서만 넣었고 매번 `git show HEAD:<path>`로 원복했다(원복 뒤 `git status --porcelain` 출력 없음).
+
+### 3. 허용 경로 밖 변경
+
+ch03 자체 커밋(`f9c14fb`, `1d3b003`, `17b9745`, `74c230b`, `1cfb803`)이 건드린 경로는
+`tests/test_ch03_*.py`, `tests/test_roofline.py`, `bench/harness.py`, `bench/run_ch03_bandwidth.py`,
+`bench/run_ch03_gemm.py`, `mie/cli.py`, `mie/cost/flops.py`, `docs/reviews/lab-ch03.md`뿐이다.
+F45가 만든 `mie/cost/roofline.py`·`sim/roofline.py`·`pyproject.toml`과 `mie/stats.py`·`mie/models.py`·
+`mie/report.py`·`bench/sysinfo.py`는 바뀌지 않았다. 병합 커밋 두 개는 지시서가 지정한 부모 그대로다.
+
+### 4. 컨테이너 시험
+
+이미지: 새 사본에서 `docker build -t mie:lab-ch03 -f Dockerfile .`(exit=0).
+
+- `uv run pytest -m "not gpu"` 1회: exit=0, `311 passed, 1 deselected in 13.56s`
+- `uv run pytest -m "not gpu"` 2회: exit=0, `311 passed, 1 deselected in 14.75s`
+- `uv run python sim/make_vectors.py --check`: exit=0
+
+### 5. 병합 커밋과 `--quick`
+
+- `b5db751`의 부모는 `528fcb7`(lab-ch01-pure)과 `03732c1`(lab-a)다. `03732c1..b5db751` 차이는 추가만 있고
+  삭제가 없다. `6c9266c`의 부모는 `b5db751`과 `d304213`(lab-roofline)다. `d304213..6c9266c` 차이도 삭제가 없다.
+  두 부모 쪽 시험 파일(`tests/test_models.py`, `tests/test_report.py`, `tests/test_roofline.py`,
+  `tests/test_ch01_stats.py`, `tests/test_ch01_flops.py`)이 모두 트리에 있고 전체 시험 311개에 들어가 통과했다.
+- 관련 시험 파일 7개 수집: `61 tests collected`(gpu 표시 없음).
+- CLI `--quick` 시험 `tests/test_ch03_cli.py`: exit=0, `5 passed in 1.97s`. 가장 느린 하나가
+  `test_cli_bench_gemm_columns[rotate]` 0.64s, llc 0.63s, resident 0.53s였다. 측정 레코드 파일을
+  저장소에 남기지 않고 표는 `tmp_path`에만 썼다.
+
+### 지적
+
+높음·중간·낮음 0.
