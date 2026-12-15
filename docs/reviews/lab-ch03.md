@@ -70,7 +70,7 @@ ch03의 나머지(측정 하네스, 행렬곱 비용, bench CLI, 실험 진입�
 - CI에 ch03 단계를 붙이지 않았다(메모 5.6, 이 티켓 목표 밖).
 - 다른 브랜치가 만든 파일(`mie/stats.py`, `mie/models.py`, `mie/report.py`, `mie/cost/roofline.py`,
   `sim/roofline.py`, `pyproject.toml`)은 고치지 않았다. `bench/sysinfo.py`도 고칠 필요가 없었다.
-- 리뷰 판정 내리지 않았다.
+- 최종 판정은 내리지 않았다(판정은 PL이 다른 창에 맡긴다).
 
 ## 시험 출력 줄
 
@@ -132,7 +132,7 @@ RED 확인(커밋 `f9c14fb`, 구현 전):
   양쪽 다 임포트 블록과 `build_parser` 뒤에 줄을 추가하는 방식이라 임포트 줄과 등록 끝부분에서
   충돌할 수 있다. 기존 줄은 옮기지 않았으니 충돌은 추가 블록 사이다.
 - `bench/run_ch03_gemm.py`: F45가 만든 파일이다. 이 변경은 기존 줄을 옮기지 않고 함수를 더한
-  것(머리말 독스트링 한 줄과 임포트 두 줄 제외)이라 F45 리뷰에서 고치면 겹칠 수 있다.
+  것(머리말 독스트링 한 줄과 임포트 두 줄 제외)이라 F45 쪽에서 고치면 겹칠 수 있다.
 - `tests/test_roofline.py`: F45 파일이다. 임포트 한 줄과 `test_sim_roofline_matches_mie_cost`
   함수 끝에 대조 블록을 더했다.
 - `mie/cost/flops.py`: 독스트링 첫 줄, `__all__`, 파일 끝 함수 추가만 있다.
