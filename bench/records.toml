@@ -1,0 +1,286 @@
+# 증거 레코드 진입점 표 (티켓 F69).
+#
+# 메모의 레코드 id 마다, 그 레코드를 만드는 명령이 이 표에서 이름으로 찾아진다.
+# id 목록은 설계 메모의 장 태그 기준 표(3.6절 ch01, 4.6절 ch02, 5.4절 ch03, 6.6절 ch04)에서
+# 옮겨 적었다. 대조 시험은 tests/test_records.py가 고정한다(빠짐·남음·중복 0).
+#
+# 표 형식:
+#   id      레코드 id. 메모와 같아야 한다.
+#   kind    measured(실측), computed(구성값 계산), illustrative(설명용 예).
+#   command 만드는 명령. 명령이 아직 없는 레코드는 "없음"으로 적는다.
+#           명령은 컨테이너 안에서 `uv run`을 붙여 실행한다(예: `uv run mie env`).
+#           pytest로 끝나는 진입점은 시험이 판정만 내고 표를 쓰지 않는다.
+#   unit    레코드 값의 단위. 표 레코드는 주요 열의 단위를 적는다.
+#   columns 출력 열 이름. 스칼라 레코드는 빈 목록([])이다.
+#   note    근거와 주석(선택).
+#
+# measured 명령은 이 표가 이름을 붙여 주기만 한다. 실측은 run-experiment 절차에서 따로 돌린다.
+
+# --- ch01 (메모 3.6절) ---
+
+[[record]]
+id = "ch01-step-latency-smollm2-135m-nocache-cpu"
+kind = "measured"
+command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none --warmup 3 --repeat 30 --table-out step_latency.json"
+unit = "ms"
+columns = ["position", "mode", "n", "median", "p95"]
+note = "메모 3.2절의 ch01 레코드 명령. 프롬프트는 기본값 FIXED_PROMPT."
+
+[[record]]
+id = "ch01-tokens-per-sample-ko-en-cpu"
+kind = "measured"
+command = "python bench/run_ch01_tokens.py"
+unit = "token"
+columns = ["sample", "text", "n_tokens"]
+note = "진입점 이름은 bench/run_ch01_tokens.py 첫 줄에도 있다."
+
+[[record]]
+id = "ch01-greedy-match-hf-smollm2-135m-cpu"
+kind = "measured"
+command = "pytest tests/test_ch01_generate.py -k test_greedy_matches_hf_generate"
+unit = "match"
+columns = ["match"]
+note = "시험 기반 진입점. 일치 판정 코드는 tests/test_ch01_generate.py에 있다. match 열은 0/1 숫자."
+
+[[record]]
+id = "ch01-fwd-flops-smollm2-135m-model"
+kind = "computed"
+command = "mie flops --model HuggingFaceTB/SmolLM2-135M --n-ctx-list 1,64 --table-out fwd_flops.json"
+unit = "FLOPs/token"
+columns = ["n_ctx", "2N", "lm_head", "attention", "total", "lm_head_over_2N"]
+note = "메모 3.1절의 명령. n-ctx 목록은 메모가 자리표시자(<목록>)라 시험이 쓰는 1,64로 적었다. lm_head_over_2N은 무차원."
+
+[[record]]
+id = "ch01-sampling-example-illustrative"
+kind = "illustrative"
+command = "없음"
+unit = "probability"
+columns = ["logit", "probability"]
+note = "명령 없음. 로짓→확률 코드는 mie/sampling.py에 있고 설명용 예는 아직 만드는 명령이 없다."
+
+[[record]]
+id = "ch01-sampling-dist-test-cpu"
+kind = "measured"
+command = "pytest tests/test_ch01_sampling.py -k test_sample_distribution_chi_square"
+unit = "chi2"
+columns = ["chi2"]
+note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed 고정)은 tests/test_ch01_sampling.py에 있다."
+
+# --- ch02 (메모 4.6절) ---
+
+[[record]]
+id = "ch02-logits-maxabs-smollm2-135m-fp32-cpu"
+kind = "measured"
+command = "python bench/run_ch02_maxabs.py --dtype fp32"
+unit = "logit"
+columns = []
+note = "스칼라 값은 logits_maxabs. 같은 명령이 greedy 일치율도 함께 낸다."
+
+[[record]]
+id = "ch02-logits-maxabs-smollm2-135m-bf16-cpu"
+kind = "measured"
+command = "python bench/run_ch02_maxabs.py --dtype bf16"
+unit = "logit"
+columns = []
+note = "fp32 판과 같은 명령의 bf16 실행."
+
+[[record]]
+id = "ch02-greedy-agree-smollm2-135m-bf16-cpu"
+kind = "measured"
+command = "python bench/run_ch02_maxabs.py --dtype bf16"
+unit = "비율"
+columns = []
+note = "스칼라 값은 greedy.rate. bench/run_ch02_maxabs.py 한 명령이 logits-maxabs bf16과 함께 낸다."
+
+[[record]]
+id = "ch02-attn-flops-per-layer-smollm2-135m-model"
+kind = "computed"
+command = "없음"
+unit = "FLOPs"
+columns = []
+note = "명령 없음. 레이어당 어텐션 FLOPs를 내는 명령과 이름이 아직 없다."
+
+[[record]]
+id = "ch02-attn-matrix-example-illustrative"
+kind = "illustrative"
+command = "mie attn-dump --model HuggingFaceTB/SmolLM2-135M --layer 0 --head 0"
+unit = "probability"
+columns = []
+note = "짧은 문장(FIXED_PROMPT)의 어텐션 행렬(token×token)을 내는 mie attn-dump을 진입점으로 붙였다. 짝 코드는 sim/attention_matrix.py."
+
+[[record]]
+id = "ch02-gqa-equivalence-cpu"
+kind = "measured"
+command = "pytest tests/test_ch02_attention.py -k test_gqa_with_hkv_equal_h_is_mha"
+unit = "logit"
+columns = []
+note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다."
+
+# --- ch03 (메모 5.4절. 5.6절에는 레코드 표가 없다) ---
+
+[[record]]
+id = "ch03-llc-size-cpu"
+kind = "measured"
+command = "mie env"
+unit = "B"
+columns = []
+note = "mie env의 JSON에 sysfs에서 읽은 캐시 계층 크기가 들어 있다."
+
+[[record]]
+id = "ch03-copy-bw-cpu"
+kind = "measured"
+command = "mie bench bandwidth"
+unit = "GB/s"
+columns = ["bytes", "n", "median", "GB/s"]
+
+[[record]]
+id = "ch03-gemm-sweep-llc-cpu"
+kind = "measured"
+command = "mie bench gemm --sweep --size-mode llc"
+unit = "GFLOP/s"
+columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
+
+[[record]]
+id = "ch03-gemv-resident-cpu"
+kind = "measured"
+command = "없음"
+unit = "GB/s"
+columns = []
+note = "명령 없음. mie bench gemm은 정사각(M=K=N) 모양만 재고 M=1(GEMV) 진입점이 없다."
+
+[[record]]
+id = "ch03-gemm-peak-cpu"
+kind = "measured"
+command = "없음"
+unit = "GFLOP/s"
+columns = []
+note = "명령 없음. '큰 정방 GEMM'의 모양을 메모가 정하지 않았다. mie bench gemm의 단일 실행이 가장 가깝지만 확정이 아니다."
+
+[[record]]
+id = "ch03-warmup-effect-cpu"
+kind = "measured"
+command = "mie bench warmup"
+unit = "ns"
+columns = ["iteration", "ns"]
+
+[[record]]
+id = "ch03-ridge-point-cpu"
+kind = "computed"
+command = "없음"
+unit = "FLOP/byte"
+columns = []
+note = "명령 없음. inputs(ch03-copy-bw-cpu, ch03-gemm-peak-cpu)에서 증거 수집 도구가 파생한다. 공식은 mie/cost/roofline.py의 ridge_point."
+
+[[record]]
+id = "ch03-gemv-intensity-model"
+kind = "computed"
+command = "없음"
+unit = "FLOP/byte"
+columns = []
+note = "명령 없음. dtype별 M=1 연산 강도 공식은 sim/roofline.py의 operational_intensity에 있다."
+
+[[record]]
+id = "ch03-copy-bw-gpu"
+kind = "measured"
+command = "없음"
+unit = "GB/s"
+columns = []
+note = "명령 없음. mie bench에는 장치 선택 옵션이 없다."
+
+[[record]]
+id = "ch03-gemm-sweep-gpu"
+kind = "measured"
+command = "없음"
+unit = "GFLOP/s"
+columns = []
+note = "명령 없음. mie bench에는 장치 선택 옵션이 없다."
+
+# --- ch04 (메모 6.6절) ---
+
+[[record]]
+id = "ch04-kv-bytes-smollm2-135m-bf16-model"
+kind = "computed"
+command = "mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq-list \"16,32,48,64\" --batch 1 --dtype bf16 --table-out kv_bytes.json"
+unit = "B"
+columns = ["seq", "bytes"]
+note = "seq 목록은 메모 6.2절 상수 KV_REPORT_SEQS(16,32,48,64)."
+
+[[record]]
+id = "ch04-kv-bytes-qwen3-8b-bf16-model"
+kind = "computed"
+command = "mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --seq-list \"1024,2048,4096,8192,16384,32768,40960\" --batch 1 --dtype bf16 --table-out kv_bytes.json"
+unit = "B"
+columns = ["seq", "bytes"]
+note = "seq 목록은 메모 6.2절 상수 SEQ_QWEN3_8B. config fixture만 읽는다(가중치 없음)."
+
+[[record]]
+id = "ch04-kv-bytes-qwen3-0-6b-head-dim-model"
+kind = "computed"
+command = "mie kv-bytes --config tests/fixtures/configs/qwen3-0.6b/config.json --head-dim-check --dtype bf16 --table-out head_dim.json"
+unit = "B"
+columns = ["head_dim_source", "head_dim", "bytes_per_token"]
+note = "행 순서는 explicit, derived. bytes_per_token의 단위만 B다."
+
+[[record]]
+id = "ch04-kv-gqa-vs-mha-ratio-smollm2-135m-model"
+kind = "computed"
+command = "mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --mha-ratio --json"
+unit = "배"
+columns = []
+note = "스칼라. H/H_kv 비(무차원)."
+
+[[record]]
+id = "ch04-max-context-qwen3-8b-bf16-24gib-model"
+kind = "computed"
+command = "mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --budget-gib 24 --json"
+unit = "token"
+columns = []
+note = "스칼라. GiB는 2^30 바이트. 가중치를 예산에서 뺀다."
+
+[[record]]
+id = "ch04-kv-bytes-actual-smollm2-135m-cpu"
+kind = "measured"
+command = "mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv --seq-list \"16,32,48,64\" --dtype bf16 --table-out kv_actual.json"
+unit = "B"
+columns = ["seq", "nbytes"]
+note = "실측. 계산 레코드 ch04-kv-bytes-smollm2-135m-bf16-model과 같은 seq 목록을 쓴다."
+
+[[record]]
+id = "ch04-logits-equivalence-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch04_equivalence.py --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --teacher-forcing --json"
+unit = "logit"
+columns = []
+note = "실측. 스칼라: teacher forcing 위치별 로짓의 최대 절대 오차."
+
+[[record]]
+id = "ch04-step-latency-smollm2-135m-cpu"
+kind = "measured"
+command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,prealloc --interleave --warmup 3 --repeat 30 --table-out step_latency.json"
+unit = "ms"
+columns = ["position", "mode", "n", "median", "p95"]
+note = "실측. 두 판을 한 표에 번갈아 실행한다(메모 6.6절)."
+
+[[record]]
+id = "ch04-cache-impl-latency-smollm2-135m-cpu"
+kind = "measured"
+command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,cat,prealloc --interleave --warmup 3 --repeat 30 --table-out cache_impl.json"
+unit = "ms"
+columns = ["position", "mode", "n", "median", "p95"]
+note = "실측. 세 판(메모 6.6절, 같은 명령에 --cache-impl 목록과 --table-out만 다르다)."
+
+[[record]]
+id = "ch04-kv-alloc-delta-qwen3-8b-gpu"
+kind = "measured"
+command = "python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json"
+unit = "B"
+columns = []
+note = "실측(GPU). 스칼라+stats. --seq <n>은 메모 6.6절 자리표시자 그대로다."
+
+[[record]]
+id = "ch04-step-latency-qwen3-8b-cache-gpu"
+kind = "measured"
+command = "없음"
+unit = "ms"
+columns = ["position", "mode", "n", "median", "p95"]
+note = "명령 없음. 메모 6.6절 명령은 mie generate --device cuda를 쓰는데 설치본 mie/cli.py의 generate 해석기에 --device 옵션이 없다."
