@@ -144,7 +144,7 @@ RED 커밋 `394216f`는 시험 파일 두 개만 추가했고(구현 미추가�
 
 ### (3) 이미지 import + torch CPU 휠 — 통과
 
-`docker run mie:lab-a uv run python -c "import torch, transformers, tokenizers, safetensors, huggingface_hub"`은 rc=0으로 메모 7.1 A 완료 기준을 충족한다. torch는 `2.15.0+cpu`이고 `torch.version.cuda`는 `None`이라 CPU 휠임を確認했다. transformers 5.25.0과 huggingface_hub 2.5.0도 이미지에서 설치되어 import에 성공한다.
+`docker run mie:lab-a uv run python -c "import torch, transformers, tokenizers, safetensors, huggingface_hub"`은 rc=0으로 메모 7.1 A 완료 기준을 충족한다. torch는 `2.15.0+cpu`이고 `torch.version.cuda`는 `None`이라 CPU 휠임을 확인했다. transformers 5.25.0과 huggingface_hub 2.5.0도 이미지에서 설치되어 import에 성공한다.
 
 ### (4) 결정 Q3 — transformers dev 그룹 (기준 안에서 다룸, 지적 아님)
 

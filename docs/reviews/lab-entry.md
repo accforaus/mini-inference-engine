@@ -21,8 +21,8 @@
 메모와 설치본이 다른 곳(가장 보수적인 쪽으로 진행):
 
 - 메모 5.1절의 `mie bench gemm --size-mode llc|rotate|resident`는 설치본에 있고(`mie/cli.py` gemm 파서), resident 모드는 정사각 변만 낸다(`bench/run_ch03_gemm.py`의 `sweep_sides`). M=1 진입점이 없어 `--m` 옵션을 새로 더했다. 기존 레코드 진입점 이름과 기본 동작은 바꾸지 않았다.
-- `bench/records.toml`의 `ch04-step-latency-qwen3-8b-cache-gpu` 행 노트는 설치본 `mie/cli.py`의 generate 해석기에 `--device` 옵션이 없다고 적혀 있다. 지금 트리에도 indeed 없다(GPU 레코드라 이 티켓 범위 밖, 「없음」으로 그대로 둔다).
-- `--quick`이 sides를 명시적으로 받아도 변 상한(512)을 적용하도록 고쳤다(`bench/run_ch03_gemm.py`).此前的에는 스윕이 아닌 호출에서 `--quick`이 변 상한을 못 막아, 시험이 「작은 입력」으로 못 돌렸다. CI의 `--sweep --quick` 동작은 그대로다.
+- `bench/records.toml`의 `ch04-step-latency-qwen3-8b-cache-gpu` 행 노트는 설치본 `mie/cli.py`의 generate 해석기에 `--device` 옵션이 없다고 적혀 있다. 지금 트리에도 없다(GPU 레코드라 이 티켓 범위 밖, 「없음」으로 그대로 둔다).
+- `--quick`이 sides를 명시적으로 받아도 변 상한(512)을 적용하도록 고쳤다(`bench/run_ch03_gemm.py`). 이전에는 스윕이 아닌 호출에서 `--quick`이 변 상한을 못 막아, 시험이 「작은 입력」으로 못 돌렸다. CI의 `--sweep --quick` 동작은 그대로다.
 
 RED → GREEN 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
 
@@ -41,7 +41,7 @@ RED → GREEN 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
 
 ## 질문
 
-1. `ch03-gemm-peak-cpu`: 메모가 「큰 정방 GEMM」의 모양을 정하지 않았다(llc 모드 가장 큰 정사각 변, 변 상한 4096으로 선택).peak로 의도한 모양(예: 더 큰 변, 다른 크기 모드)이 있으면 알려 달라.
+1. `ch03-gemm-peak-cpu`: 메모가 「큰 정방 GEMM」의 모양을 정하지 않아(llc 모드 가장 큰 정사각 변, 변 상한 4096)으로 선택했다. peak로 의도한 모양(예: 더 큰 변, 다른 크기 모드)이 있으면 알려 달라.
 2. `ch03-gemv-intensity-model`: 메모가 K, N 모양을 정하지 않아 M=1 연산 강도의 극한값 2/b(fp32 0.5, bf16 1.0)를 냈고 dtype 행도 fp32·bf16으로 좁혔다. 특정 모양의 정확한 값이나 다른 dtype 목록이 필요하면 알려 달라.
 3. `ch03-ridge-point-cpu`: 명령에 `<GFLOP/s>`, `<GB/s>` 자리표시자를 두었다(GPU 레코드의 `--seq <n>` 선례). 수집 때 measured 두 레코드의 값으로 채우는 방식이 맞는지 확인해 달라.
 4. `ch01-sampling-example-illustrative`의 열을 `["logit", "probability"]`에서 `["temperature", "logit", "probability"]`로 바꿨다(메모 「온도별 확률」에 맞춰 온도 차원을 더했다). 메모 고정 파일은 이 행의 열을 고정하지 않는다.
