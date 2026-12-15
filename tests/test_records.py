@@ -176,15 +176,18 @@ def _parse_memo_fixture():
                 columns[rid] = "scalar"
             elif col_cell.startswith("같음") or col_cell.startswith("위"):
                 # "같음", "위 지연 표와 같은 열"은 앞 행의 열과 같다.
+                # 스칼라 행은 열을 못 물려주므로 prev_columns는 목록 행만 갱신한다.
                 assert prev_columns, f"{rid}: '같음'인데 앞 행의 열을 못 읽었다"
                 columns[rid] = prev_columns
             else:
                 columns[rid] = _column_names(col_cell)
                 assert columns[rid], f"{rid}: 메모 열 (단위) cell에서 열 이름을 못 읽었다: {col_cell!r}"
-            prev_columns = columns[rid]
+            if isinstance(columns[rid], list):
+                prev_columns = columns[rid]
         elif section.startswith(FIXTURE_SERIES_PREFIX) and "ch04" not in section:
-            # ch01~ch03 메모 표에서는 "열 `...`"이라고 쓴 행만 열 이름을 준다.
-            m = re.search(r"열 (.+)$", cells[2])
+            # ch01~ch03 메모 표에서는 "열 `이름`, ..."이라고 쓴 행만 열 이름을 준다.
+            # "토큰열 일치" 같은 낱말 속 "열 "에 걸리지 않게 백틱으로 시작하는지 본다.
+            m = re.search(r"열 (`[^`]+`.+)$", cells[2])
             if m:
                 columns[rid] = _column_names(m.group(1))
     return kind, columns, no_kind

@@ -1,0 +1,95 @@
+# 메모 레코드 표 고정 파일 (티켓 F69 수정 1)
+
+메모 파일이 lab 저장소에 없으므로, 메모 표를 그대로 옮긴 이 파일을 tests/fixtures/
+아래 두고 tests/test_records.py가 읽어 표의 kind·출력 열과 대조한다. 아래 표는
+메모 표 행을 글자 그대로 옮긴 것이며 문구를 바꾸지 않았다. 메모가 바뀌면
+다시 옮기고 아래 출처 커밋도 함께 갱신한다.
+
+출처(메모 저장소. 경로는 공개 문서 표기 규칙에 따라 파일 이름과 커밋으로 적는다):
+
+1. 01-llm-inference.md @ 7ef534e412008c5405685dd910dc221b9031aca1
+  : ch01, ch02, ch03, ch04 레코드 표(kind 열, ch01-step-latency 행의 열 이름)
+2. lab-plan 문서 @ 1fa050b1f6c6292521c35d2c801345cae06d64f7
+  : 6.6절 ch04 표(kind, 형식, 열 (단위) 열)
+3. lab-plan 문서 @ 1fa050b1f6c6292521c35d2c801345cae06d64f7
+  : 3.6, 4.6, 5.4절에 적힌 책 확장안 신규 id(메모가 kind를 주지 않는 id)
+
+옮긴 시각: 2026-12-15 (lab 브랜치 lab-record-ids, 티켓 F69 수정 1).
+
+## series 01 문서 ch01 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch01-step-latency-smollm2-135m-nocache-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 워밍업 3회, 생성 전체 30회 반복. 열 `position`, `mode`(`none`), `n`, `median`, `p95`(ch04 지연 표와 같다) | CPU |
+| `ch01-tokens-per-sample-ko-en-cpu` | measured | 표 레코드(S14). 같은 의미의 한국어·영어 문장 묶음의 토큰 수(두 토크나이저) | CPU |
+| `ch01-greedy-match-hf-smollm2-135m-cpu` | measured | 표 레코드(S14). 우리 루프와 `generate`의 토큰열 일치 여부(불리언 + 비교 토큰 수) | CPU |
+| `ch01-fwd-flops-smollm2-135m-model` | computed | 표 레코드(S14). 항별 FLOPs(\(2N\), LM head, 어텐션)와 합, \(2N\) 대비 비율 | 계산 |
+| `ch01-sampling-example-illustrative` | illustrative | 표 레코드(S14). 설명용 로짓 5개와 온도별 확률 | 계산 |
+
+## series 01 문서 ch02 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch02-logits-maxabs-smollm2-135m-fp32-cpu` | measured | 프롬프트 묶음에서 로짓 최대 절대 오차 | CPU |
+| `ch02-logits-maxabs-smollm2-135m-bf16-cpu` | measured | 같은 측정, bf16 | CPU |
+| `ch02-greedy-agree-smollm2-135m-bf16-cpu` | measured | greedy 토큰 일치율 | CPU |
+| `ch02-attn-flops-per-layer-smollm2-135m-model` | computed | 표 레코드(S14). 시퀀스 길이별 어텐션 FLOPs | 계산 |
+| `ch02-attn-matrix-example-illustrative` | illustrative | 표 레코드(S14). 짧은 문장의 어텐션 행렬(시각화용) | 계산 |
+
+## series 01 문서 ch03 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch03-llc-size-cpu` | measured | 표 레코드(S14). sysfs에서 읽은 캐시 계층 크기(실험 조건 기록용) | CPU |
+| `ch03-copy-bw-cpu` | measured | 큰 텐서 복사 대역폭 | CPU |
+| `ch03-gemm-sweep-llc-cpu` | measured | 표 레코드(S14). LLC보다 큰 행렬로 \(M\) 스윕 처리량·실효 대역폭 | CPU |
+| `ch03-gemv-resident-cpu` | measured | 대조: 캐시 상주 크기의 \(M=1\) 실효 대역폭 | CPU |
+| `ch03-gemm-peak-cpu` | measured | 큰 정방 GEMM 처리량 | CPU |
+| `ch03-ridge-point-cpu` | computed (측정 파생, 4.1절) | `inputs` = `ch03-copy-bw-cpu`, `ch03-gemm-peak-cpu` | 계산 |
+| `ch03-copy-bw-gpu` | measured | 같은 측정 | **GPU** |
+| `ch03-gemm-sweep-gpu` | measured | 표 레코드(S14). 같은 측정 | **GPU** |
+| `ch03-gemv-intensity-model` | computed | 표 레코드(S14). dtype별 \(M=1\) 연산 강도 | 계산 |
+
+## series 01 문서 ch04 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch04-kv-bytes-smollm2-135m-bf16-model` | computed | 표 레코드(S14). 공식으로 계산한 문맥 길이별 캐시 바이트 | 계산 |
+| `ch04-kv-bytes-qwen3-8b-bf16-model` | computed | 표 레코드(S14). 같은 계산 | 계산 |
+| `ch04-kv-gqa-vs-mha-ratio-smollm2-135m-model` | computed | 같은 모델을 MHA로 가정했을 때와의 비 | 계산 |
+| `ch04-kv-bytes-actual-smollm2-135m-cpu` | measured | 표 레코드(S14). 문맥 길이별 생성 후 `cache.nbytes` 합. 행은 공식값 레코드와 같은 문맥 길이 목록 | CPU |
+| `ch04-logits-equivalence-smollm2-135m-cpu` | measured | 캐시 판과 없는 판의 로짓 최대 절대 오차 | CPU |
+| `ch04-step-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 캐시 없는 판과 캐시 판을 한 실행 안에서 반복마다 번갈아 돌리고, 열 `mode`(`none`, `prealloc`)로 구분한다 | CPU |
+| `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | `torch.cuda.memory_allocated` 증가량. **첫 글 범위 밖**(미측정으로 발행, 나중에 수정 이력) | **GPU** |
+| `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 레코드(S14). 위치별 단계 지연. 첫 글 범위 밖 | **GPU** |
+| `ch04-max-context-qwen3-8b-bf16-24gib-model` | computed | 가상 24 GiB 예산에서 Qwen3-8B 가중치를 뺀 나머지로 담을 수 있는 최대 토큰 수(활성값·오버헤드 무시한 단순 모델) | 계산 |
+| `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 레코드(S14). `head_dim` 명시값과 계산값으로 각각 센 토큰당 캐시 바이트(2행) | 계산 |
+| `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 구현은 열 `mode`(`none`, `cat`, `prealloc`)로 구분한다. 04-3 편. **첫 공개 범위 밖**(대표 결정 C1, 04-3은 다음에 낸다) | CPU |
+
+## 설계 메모 6.6절 ch04 표
+
+| id | kind | 형식 | 열 (단위) | lab 명령(PLAN.md 8절과 같음) | 편 |
+|---|---|---|---|---|---|
+| `ch04-kv-bytes-smollm2-135m-bf16-model` | computed | 표 | `seq`(token), `bytes`(B) | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq-list "$KV_REPORT_SEQS" --batch 1 --dtype bf16 --table-out kv_bytes.json` | 04-2 |
+| `ch04-kv-bytes-qwen3-8b-bf16-model` | computed | 표 | 같음 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --seq-list "$SEQ_QWEN" --batch 1 --dtype bf16 --table-out kv_bytes.json` | 04-2 |
+| `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 | `head_dim_source`(문자열: `explicit`/`derived`), `head_dim`, `bytes_per_token`(B). 행 순서 explicit, derived. 열마다 단위가 달라 차트는 `y="bytes_per_token"`을 명시한다 | `mie kv-bytes --config tests/fixtures/configs/qwen3-0.6b/config.json --head-dim-check --dtype bf16 --table-out head_dim.json` | 04-2 |
+| `ch04-kv-gqa-vs-mha-ratio-smollm2-135m-model` | computed | 스칼라 | 비(무차원) | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --mha-ratio --json` | 04-2 |
+| `ch04-max-context-qwen3-8b-bf16-24gib-model` | computed | 스칼라 | 토큰 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --budget-gib 24 --json` | 04-2 |
+| `ch04-kv-bytes-actual-smollm2-135m-cpu` | measured | 표 | `seq`(token), `nbytes`(B) | `mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv --seq-list "$KV_REPORT_SEQS" --dtype bf16 --table-out kv_actual.json` | 04-2 |
+| `ch04-logits-equivalence-smollm2-135m-cpu` | measured | 스칼라 | teacher forcing 위치별 로짓의 최대 절대 오차(로짓 단위) | `python bench/run_ch04_equivalence.py --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --teacher-forcing --json` | 04-1 |
+| `ch04-step-latency-smollm2-135m-cpu` | measured | 표 | `position`(token), `mode`(문자열: `none`/`prealloc`), `n`, `median`(ms), `p95` 또는 `max`(ms) | `mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,prealloc --interleave --warmup 3 --repeat 30 --table-out step_latency.json` | 04-1 |
+| `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 | `position`, `mode`(문자열: `none`/`cat`/`prealloc`), `n`, `median`(ms), `p95` 또는 `max`(ms) | 같은 명령에 `--cache-impl none,cat,prealloc`, `--table-out cache_impl.json` | 04-3 |
+| `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
+| `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
+
+## 메모가 kind를 주지 않는 id
+
+아래 세 id는 설계 메모 3.6·4.6·5.4절에 「책 확장안 신규」로 적혀 있지만 어떤
+레코드 표에도 없으므로 메모가 kind를 주지 않는다. 대조 시험은 kind를 건너뛰고
+이 목록에 적힌 id가 표에 있는 것만 확인한다.
+
+| id | 메모 위치 |
+|---|---|
+| `ch01-sampling-dist-test-cpu` | 설계 메모 3.6절 |
+| `ch02-gqa-equivalence-cpu` | 설계 메모 4.6절 |
+| `ch03-warmup-effect-cpu` | 설계 메모 5.4절 |
