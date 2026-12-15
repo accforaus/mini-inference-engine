@@ -184,3 +184,57 @@ RED → GREEN 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
 
 - 시작: 2026-12-15 15:40 UTC(이 세션). 끝: 2026-12-15 15:48 UTC(보고서 커밋 직전).
 - 끊긴 턴 수: 0.
+
+## 독립 확인 r2
+
+대상 `b98d328`(기준 `17b2cba`)을 `$HOME/tmp/ 아래 사본`에서 확인했다. 모든 실행과 뮤턴트는 사본에서만 했고 구현 트리는 보고서 커밋 전까지 고치지 않았다. 이미지 `mie:lab-F78-check-2` 빌드 exit 0.
+
+### 메모·시험 대조
+
+- 5.2절 시그니처 `ridge_point(peak_flops: float, bandwidth: float) -> float`, `gemm_shape_for_llc(llc_bytes: int, *, factor: int, elem_bytes: int) -> tuple[int, int]`, `matmul_flops`·`matmul_bytes`가 실제 소스와 같다.
+- 5.3절 시험 이름(`test_matmul_flops_by_hand`, `test_matmul_bytes_by_hand`, `test_gemv_intensity_is_about_2_over_b`, `test_attainable_is_min`, `test_ridge_point`, `test_measure_excludes_warmup`, `test_measure_uses_mie_stats`, `test_measure_calls_sync_around_each_sample`, `test_llc_mode_working_set_exceeds_llc`, `test_rotate_mode_total_exceeds_llc`, `test_roofline_vectors_match`, `test_cli_bench_gemm_columns`, `test_sim_roofline_matches_mie_cost`, `test_collect_env_keys`)가 `tests/`에 있다.
+- 6.7절 ch04 실습 4단계 명령이 `.github/workflows/ci.yml` 4단계와 `test_ci_step4_runs_ch04_exercises`에 맞다.
+- F78 시험은 `tests/test_records.py`의 `test_f78_*` 7개와 `tests/test_ci_and_docs.py`의 `test_ci_step4_runs_ch04_exercises` 하나다. 단언은 레코드 명령을 그대로 실행해 `EVIDENCE_TABLE_DIR`에 쓴 JSON의 열·값을 본다.
+- 변경 파일은 10개다: `.github/workflows/ci.yml`, `bench/records.toml`, `bench/run_ch03_gemm.py`, `mie/cli.py`, `mie/sampling.py`, `tests/test_ci_and_docs.py`, `tests/test_records.py`, `docs/reviews/lab-entry.md`, 한자 낱말 수정을 위한 `docs/reviews/lab-a.md`·`docs/reviews/lab-roofline.md`. 허용 경로 밖 변경 0. README와 GPU 레코드 명령은 바뀌지 않았다.
+
+### 컨테이너 시험
+
+- `uv run pytest -m "not gpu"` 1회: exit 0, `609 passed, 2 deselected in 119.64s (0:01:59)`
+- 2회: exit 0, `609 passed, 2 deselected in 114.30s (0:01:54)`
+- `uv run python sim/make_vectors.py --check`: exit 0, 출력 없음.
+
+### 수정 1 확인(「독립 확인 r1」 고칠 것 1~3)
+
+1. `bench/records.toml`의 표 레코드 3개 명령을 바꾸지 않고 컨테이너에서 `EVIDENCE_TABLE_DIR`를 임시 폴더로 두어 돌렸다(모두 exit 0). 결과 파일의 키는 `columns`·`rows`뿐이다.
+   - `sampling_example.json`: 열 `temperature`, `logit`, `probability`, 15행, 첫 행 `[0.5, 2.0, 0.829245]`.
+   - `gemv_resident.json`: 열 `M`, `GFLOP/s`, `GB/s`, `workset/llc`, 1행 `[1, 0.131, 0.263, 0.107]`.
+   - `gemm_peak.json`: 같은 열 4개, 1행 `[4096, 1090.075, 1.597, 5.12]`.
+   - 시험의 `_run_table_command`는 명령에 `--table-out`을 더하지 않고 records 명령을 그대로 쓴다.
+2. 손계산 대조: 온도 0.5의 softmax 확률은 `[0.829245, 0.112226, 0.041286, 0.015188, 0.002055]`로 표 값과 같다. 온도 2.0은 가장 큰 로짓에서 0.374545로 달라 온도 무시 뮤턴트를 잡는다. M=1 workset은 `(2·1024 + 1024²)·4 = 4,202,496` B이고 `0.107 × 39,321,600` B(LLC)와 1% 안에서 같다. `GFLOP/s÷GB/s = 0.131/0.263 = 0.498`은 `2·1024²/4,202,496 = 0.499`와 1% 안이다. 정사각 peak는 `3·4096²·4 = 201,326,592` B이고 `5.12 × 39,321,600` B와 같다. `1090.075/1.597 = 682.58`은 `2·4096³/201,326,592 = 682.67`와 1% 안이다.
+3. 낱말·한자: 저자 절 24·25·44행의 지적 낱말 3건은 고쳤고 `docs/reviews/lab-a.md`·`lab-roofline.md`의 한자 2건도 고쳤다. 공개 문서 전체 한자 grep은 3줄이 남는데 모두 잘못된 낱말을 그대로 인용한 기록(r1 보고서 문장 2줄과 `docs/reviews/lab-recordings.md` 1줄)이다. 새로 들어간 한자는 없다.
+
+### 뮤턴트
+
+사본에서 파일을 고친 뒤 그 파일 하나를 컨테이너 `/app`에 읽기 전용으로 마운트해 관련 시험을 돌리고 `git show HEAD:<path>`로 복원했다(매회 `git status --short` 빈 출력). r1 지정 6개(S1~S6)와 O2·O3·O5는 모두 사망했다. 자체 선택 O1·O7은 사망, O6은 동치 생존이다. 뮤턴트 12개 중 사망 11, 동치 생존 1이다.
+
+| 뮤턴트 | 구분 | 변경 | 돌린 시험 | 결과 |
+|---|---|---|---|---|
+| S1 ci-drop-timing | r1 지정 | `.github/workflows/ci.yml`의 `--timing --table-out` 실행 줄 삭제 | `tests/test_ci_and_docs.py -k ch04_exercises` | 사망(1 failed, exit 1) |
+| S2 ridge-invert | r1 지정 | `sim/roofline.py` `peak_flops / bandwidth` → `bandwidth / peak_flops` | `tests/test_roofline.py tests/test_records.py -k ridge` | 사망(2 failed, exit 1) |
+| S3 intensity-double-bytes | r1 지정 | `mie/cli.py` 강도 표 바이트 수 ×2 | `tests/test_records.py -k gemv_intensity_runs` | 사망(1 failed, exit 1) |
+| S4 sampling-col-rename | r1 지정 | `bench/records.toml` 열 `temperature` → `temp` | `tests/test_records.py -k f78_sampling_example_runs` | 사망(1 failed, exit 1) |
+| S5 command-empty | r1 지정 | `bench/records.toml` ridge 명령 → `없음` | `tests/test_records.py -k f78_records_have_commands` | 사망(1 failed, exit 1) |
+| S6 m-ignored | r1 지정 | `bench/run_ch03_gemm.py` `row_m = side if m is None else m` → `row_m = side` | `tests/test_records.py -k f78_gemv_resident_runs` | 사망(1 failed, exit 1) |
+| O1 attn-divide-heads | 자체 | `mie/cli.py` `divmod(attention, cfg_like.n_layers)` → `num_attention_heads` | `tests/test_records.py -k f78_attn_flops_per_layer_runs` | 사망(1 failed, exit 1) |
+| O2 sampling-temp-ignored | r1 자체·이번 지정 | `mie/cli.py` `apply_temperature(logits, temperature).softmax(dim=-1)` → `logits.softmax(dim=-1)` | `tests/test_records.py -k f78_sampling_example_runs` | 사망(1 failed, exit 1) |
+| O3 gemm-workset-double | r1 자체·이번 지정 | `bench/run_ch03_gemm.py` workset `* ELEM_BYTES` → `* ELEM_BYTES * 2` | `tests/test_records.py tests/test_ch03_cli.py -k "f78_gemv_resident_runs or f78_gemm_peak_runs or cli_bench_gemm_columns"` | 사망(2 failed, 3 passed, exit 1) |
+| O5 gemm-gflops-double | r1 자체·이번 지정 | `bench/run_ch03_gemm.py` GFLOP/s `2 * row_m * side * side` → `4 * row_m * side * side` | 위와 같은 시험 | 사망(2 failed, 3 passed, exit 1) |
+| O6 ridge-scale-drop | 자체 | `mie/cli.py` `ridge_point(args.peak_gflops * 1e9, args.bandwidth_gbps * 1e9)` → 두 배율 제거 | `tests/test_records.py -k ridge_point_runs` | 동치 생존(1 passed, exit 0) |
+| O7 ridge-one-sided-scale-drop | 자체 | `mie/cli.py` peak 쪽 `1e9`만 제거 | `tests/test_records.py -k ridge_point_runs` | 사망(1 failed, exit 1) |
+
+O6은 `ridge_point`가 `peak_flops / bandwidth`라 분자의 1e9과 분모의 1e9이 약분되어 출력이 2.0으로 같아지는 동치 변형이다. 함수 계약을 어기는 변경이 아니므로 시험 약점으로 보지 않는다. 같은 CLI 자리에서 배율을 한쪽만 빠뜨린 O7은 죽어 단위 처리 시험이 유효함을 확인했다.
+
+### 남은 것
+
+- 높음·중간 지적 없다. 낮음 0.
+- 질문 없음.
