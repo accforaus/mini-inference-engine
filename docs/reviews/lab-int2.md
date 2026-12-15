@@ -167,3 +167,104 @@ c6 mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens
 ### 확인 범위
 
 - 하지 않은 것: GPU 표시 시험 1건(deselected, 기준과 같음)은 돌리지 않았다. F55 갈래는 티켓대로 병합하지 않았다. push·PR·배포는 하지 않았다.
+# F64: lab main(F61)과 lab-ch04-qwen(F55) 병합
+
+브랜치: lab-int2(시작 `ea862c0`, F62 APPROVE 끝) · 날짜: 2026-12-15
+
+## 저자 절 (F64)
+
+`ea862c0`에서 두 갈래를 차례로 `git merge --no-ff`로 합쳤다. 병합 3(lab main `c6c5b0a`, F61 CI 실습 명령)은 충돌이 없었다. 병합 4(lab-ch04-qwen `e43bc7e`, F55 2차 APPROVE)는 `mie/cli.py` 세 블록과 `sim/make_vectors.py` 세 블록이 충돌했고, `tests/test_vectors.py`는 자동 병합됐다. 충돌 해결은 아래 「병합 3」·「병합 4」 절에 파일·줄 단위로 적었다. 지시서의 「병합 2」라는 이름은 위 「충돌 해결 (파일·줄 단위)」 절에 이미 써 둔 상태라 이번 두 병합은 3·4로 이어 번호를 매겼다. 새 기능은 더하지 않았고, 한쪽 시험을 지우거나 느슨하게 하지 않았다. lab-ch02-cli(F63)는 리뷰 중이라 넣지 않았다. 저자: 메인 에이전트(구현과 저자 확인까지만 하고, 판정은 다른 창에 맡긴다).
+
+커밋(새 커밋만, 경로 지정 `git add`만 사용):
+
+- `d3b6451` merge: lab main 병합(F61 CI 실습 명령, c6c5b0a)
+- `1fb8924` merge: lab-ch04-qwen 병합(F55 2차 APPROVE, e43bc7e)
+- `38f4d55` fix: 병합으로 들어온 F55 파일의 --json 도움말 낱말 교체(공개 문서 검사)
+- (이 보고서 커밋)
+
+### 병합 3: lab main c6c5b0a(F61)
+
+충돌이 없다. `git merge --no-ff`가 자동으로 세 파일을 합쳤다: `.github/workflows/ci.yml`(+11, 4단계 실습 명령에 ch01 실습 1~3단계와 ch03 실습 추가), `tests/test_ci_and_docs.py`(+54, `test_ci_step4_runs_ch01_exercises`·`test_ci_step4_runs_ch03_exercises` 두 시험과 `_ci_step4_section` 헬퍼 추가), `docs/reviews/lab-ci-practice.md`(신규 보고서). F61이 건드린 자리에 F62 갈래가 만져 둔 파일이 없었다.
+
+### 병합 4: lab-ch04-qwen e43bc7e(F55)
+
+충돌은 `mie/cli.py` 세 블록, `sim/make_vectors.py` 세 블록이었다. `tests/test_vectors.py`는 자동 병합됐고, 차이는 주석 한 줄(HEAD 쪽 "브라우저 계산기(JavaScript number)" 문구 유지)뿐이다.
+
+1. `mie/cli.py` 블록 1(해결 전 228~373행): HEAD 측이 비어 있고 theirs 측에 구 ch01 함수 묶음(`_load_model_and_tokenizer`·`_cmd_tokenize`·구버전 `_cmd_generate`·`_cmd_flops`)이 있었다. 갈래에서 `mie/cli.py`를 건드린 커밋은 F46 병합(`6c40c64`) 하나이고, 그 내용은 이미 병합된 트리에 더 최신 형태로 들어 있다. HEAD의 `_cmd_generate`(캐시판, `modes == ["none"]` 분기가 ch01 경로인 HF 모델 순전파를 그대로 실행)·`_resolve_generate_modes`·`_load_engine_and_tokenizer`가 theirs의 구버전 함수들을 모두 포함함을 `git show` 양쪽 파일의 함수 목록과 diff로 대조해 확인했다. HEAD 측(빈 쪽)을 채택해 구버전 함수 묶음을 지웠다. theirs의 `_require_dtype`·`--model` kv-bytes 받기 등 F53·F54 기능은 HEAD가 더 최신 버전으로 갖고 있다.
+2. `mie/cli.py` 블록 2(해결 전 670~674행, generate 파서 도움말): HEAD 측을 채택했다("토큰 생성. --cache/--cache-impl로 KV 캐시 판을 고른다"). theirs의 "캐시 없는 토큰 생성(ch01)"은 F53 이전 문구다.
+3. `mie/cli.py` 블록 3(해결 전 683~697행, generate 캐시 옵션): HEAD 측을 채택했다. F53의 `--cache`·`--no-cache`·`--cache-impl`(쉼표 목록)·`--interleave`·`--report-kv`·`--seq-list` 여섯 옵션이 살았고, theirs의 구 `--cache-impl choices=["none"]`는 버렸다(포함 범위만 좁히는 구버전이라 기능 손실이 없다).
+4. `mie/cli.py` 152행 부근 주석(비공개 도구 이름 낱말): 충돌 블록 밖 자동 병합에서 HEAD 문구("증거 수집 도구")가 유지됐다. theirs 측 낱말은 비공개 이름 해시 목록에 등록되어 있어 공개 저장소 규칙상 HEAD 문구가 맞다.
+5. `sim/make_vectors.py` 블록 1·2(해결 전 8~11행, 22~26행): `import numpy as np`의 자리 차이다. HEAD는 `import torch` 앞, theirs는 `mie.sampling` import 뒤. 같은 import를 두 곳 중 어디에 두는지만 다르므로 HEAD 쪽을 채택했다.
+6. `sim/make_vectors.py` 블록 3(해결 전 281~287행): 반환 dict의 key 순서 차이다(HEAD는 `sampling.json`이 `roofline.json` 앞, theirs는 반대). 각 파일은 따로 쓰이므로 기능상 같고, HEAD 쪽 순서를 채택했다.
+7. 해결 검증: 병합 후 `mie/cli.py`·`sim/make_vectors.py`는 각각 HEAD판과 바이트 단위로 동일했다(diff exit 0). `python3 -c "import ast; ast.parse(...)"`로 구문 검사를 통과했다. F55의 실제 추가분(`mie/model/transformer.py`의 qk_norm·attention_bias 가드, `mie/weights.py` docstring, `bench/run_ch04_alloc_delta.py`, `tests/test_ch04_qwen3_min.py`)은 자동 병합으로 그대로 들어왔다.
+
+### 병합 뒤 공개 문서 검사 적발과 수정 (`38f4d55`)
+
+병합 4 직후 컨테이너 `uv run pytest -m "not gpu"`에서 `tests/test_public_docs.py::test_no_private_document_references` 1건이 실패했다(1 failed, 582 passed, 2 deselected). 적발 지점은 F55 갈래의 `bench/run_ch04_alloc_delta.py` 38행 `--json` 도움말의 비공개 도구 이름 낱말이었다. F55 갈래가 공개 저장소 정리(메인 쪽) 이전 기준에서 나와 들어온 낱말이다. 같은 갈래 보고서와 F61 보고서에는 적발 지점이 없었다. 낱말을 HEAD 문구("증거 수집 도구가 읽는다")로 바꿔 커밋했다(`38f4d55`). 시험을 지우거나 느슨하게 하지 않았다.
+
+## 시험 출력 (F64)
+
+이미지: `docker build -t mie:lab-int2 -f Dockerfile .`(exit 0, 빌드 로그는 로컬 임시 폴더에 받음). 컨테이너 실행은 lab README의 명령(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`, HF 캐시 마운트)을 따랐고 컨테이너 이름에 브랜치 이름을 넣었다. HF는 토큰 없이 받았고, 컨테이너 안에서는 마운트한 HF 캐시만 썼다. 첫 실행은 `38f4d55` 이전 트리에서 돌렸고(공개 문서 검사 1건 실패, 그 외 전부 통과), 수정 뒤 이미지를 다시 빌드해 아래 결과를 전부 재실행했다.
+
+`uv run pytest -m "not gpu"` 2회(수정 뒤):
+
+```
+1회차(컨테이너 mie-lab-int2-f64-test1): ============= 583 passed, 2 deselected in 66.50s (0:01:06) =============  exit=0
+2회차(컨테이너 mie-lab-int2-f64-test2): ============= 583 passed, 2 deselected in 70.68s (0:01:10) =============  exit=0
+```
+
+`uv run python sim/make_vectors.py --check` 2회(수정 뒤): 각각 exit=0(컨테이너 `mie-lab-int2-f64-vec1`·`vec2`, stdout 없음).
+
+시험 수: 583 passed + 2 deselected = 585 collected. 시작점 `ea862c0`의 576(575 passed + 1 deselected)에서 +9이다. 추가 내역: F61이 `tests/test_ci_and_docs.py`에 더한 시험 정의 2개(`test_ci_step4_runs_ch01_exercises`·`test_ci_step4_runs_ch03_exercises`), F55가 새로 만든 `tests/test_ch04_qwen3_min.py`의 시험 정의 7개(그중 `test_alloc_delta_close_to_formula_gpu` 1개가 `@pytest.mark.gpu`라 deselected). 시험 정의 수는 `git grep -c '^def test_'` 기준 270(`ea862c0`)→279(병합 뒤)로 +9이고, 수집 차이와 같다. 줄어든 시험은 없다. deselected는 기존 GPU 표시 1건에 F55 GPU 표시 1건이 추가된 2건이다.
+
+F55의 Qwen3 시험(모델 파일을 받지 않는 구성: 무작위 config의 HF 대조, 픽스처 index 이름 대응):
+
+```
+컨테이너 mie-lab-int2-f64-qwen3: uv run pytest tests/test_ch04_qwen3_min.py -v
+→ ============= 6 passed, 1 deselected in 3.16s =============  exit=0 (deselected는 GPU 표시 1건)
+```
+
+F61이 CI 4단계에 넣은 명령을 컨테이너에서 그대로 실행(컨테이너 `mie-lab-int2-f64-ci4`, `set -x` 로그):
+
+```
+uv run mie generate --temperature 0 --seed 0 --show-ids  (2회 실행 후 stdout diff 비교)  → exit 0
+uv run pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py  → 29 passed, exit 0
+uv run mie env  → exit 0 (JSON 출력)
+uv run mie bench bandwidth --quick  → exit 0 (표 출력)
+uv run mie bench gemm --sweep --size-mode llc --quick  → exit 0 (표 출력)
+uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16  → 47185920, exit 0
+전체 exit=0
+```
+
+메모 6.6절 computed 명령 5개(컨테이너 `mie-lab-int2-f64-cmds`, `EVIDENCE_TABLE_DIR` 지정):
+
+```
+c1 mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq-list "16,32,48,64" --batch 1 --dtype bf16 --table-out kv_bytes.json
+   → exit 0, 표 4행(16→368640 B, 32→737280 B, 48→1105920 B, 64→1474560 B)
+c2 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --seq-list "1024,...,40960" --batch 1 --dtype bf16 --table-out kv_bytes.json
+   → exit 0, 표 7행(1024→150994944 B ~ 40960→6039797760 B)
+c3 mie kv-bytes --config tests/fixtures/configs/qwen3-0.6b/config.json --head-dim-check --dtype bf16 --table-out head_dim.json
+   → exit 0, explicit 128/114688 B, derived 64/57344 B
+c4 mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --mha-ratio --json
+   → exit 0, {"value": 3, "unit": "배"}
+c5 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --budget-gib 24 --json
+   → exit 0, {"value": 63668, "unit": "token"}
+전체 exit=0
+```
+
+공개 문서 검사(`uv run pytest tests/test_public_docs.py -q`, 보고서 파일을 이미지에 마운트해 실행)를 다섯 번 돌렸다(컨테이너 `mie-lab-int2-f64-docs`~`docs5`): 다섯 회차 모두 `197 passed`, exit 0이다. 1~4회차는 이 문단이 확정되는 과정의 텍스트로 돌렸고, 5회차는 커밋 직전 최종 텍스트(이 문장을 포함)로 돌렸다. 5회차 이후 이 파일은 고치지 않는다.
+
+## 넘길 것 (F64)
+
+1. `38f4d55` 이전 커밋 `1fb8924`(병합 4)의 트리에는 `bench/run_ch04_alloc_delta.py` 38행에 비공개 도구 이름 낱말이 들어 있다. 병합 커밋을 만들기 전에 적발할 수 있었다면 좋았으나, 공개 문서 검사 시험이 이미 그 낱말을 잡도록 되어 있어 첫 시험 실행에서 적발되고 다음 커밋에서 고쳤다. 히스토리 갱신은 금지 규칙이라 그대로 두는다.
+2. 지시서 범위(두 차례 병합, 충돌 해결 기록, pytest 2회, `--check` 2회, CI 4단계 명령, Qwen3 시험, computed 명령 5개)는 전부 채웠다. 그 외 넘길 것은 없다.
+
+## 질문 (F64)
+
+없음. 멈출 조건(한쪽 시험을 지우거나 느슨하게 해야만 녹색이 되는 경우)에 걸리지 않았다. 충돌 해결에서 두 갈래의 기능을 모두 살렸고, 공개 저장소 표기 정리(비공개 도구 이름 제거)만 HEAD 쪽 규칙으로 유지했다.
+
+## 속도 기록 (F64)
+
+- 시작: 2026-12-15 약 05:35 UTC(지시서 확인. 병합 3 커밋 `d3b6451`은 05:39:18 UTC)
+- 끝: 2026-12-15 05:52 UTC(보고서 최종 커밋 직전)
+- 끊긴 턴 수: 0(한 턴에서 계속 이어 감. 셸 권한 거부 1회(`rm` 사용 명령)가 있었으나 금지 목록대로 `mv`로 다시 보내 즉시 해결했다)
