@@ -8,6 +8,7 @@ import pytest
 
 from bench.run_ch03_gemm import gemm_shape_for_llc
 from mie.cost import roofline as mie_roofline
+from mie.cost.flops import matmul_bytes, matmul_flops
 from sim import roofline as sim_roofline
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,8 +92,7 @@ def test_llc_mode_working_set_exceeds_llc(llc_bytes, factor, elem_bytes):
 
 def test_sim_roofline_matches_mie_cost():
     # 같은 입력 묶음에서 sim과 mie.cost.roofline이 같은 값을 낸다.
-    # 경계는 I=0, I=I*, M=1(GEMV)을 포함한다. mie/cost/flops.py 관련 대조는
-    # 그 모듈이 들어온 뒤 더한다.
+    # 경계는 I=0, I=I*, M=1(GEMV)을 포함한다. mie/cost/flops.py 대조는 아래에 더한다.
     m, k, n, elem_bytes = 1, 4096, 4096, 2
     pairs = [
         (0, 8192),                                          # I = 0
@@ -110,6 +110,17 @@ def test_sim_roofline_matches_mie_cost():
             )
     for peak, bandwidth in ((PEAK_FLOPS, BANDWIDTH), (2.0**40, 2.0**27)):
         assert sim_roofline.ridge_point(peak, bandwidth) == mie_roofline.ridge_point(peak, bandwidth)
+    # mie/cost/flops.py 대조: matmul_flops·matmul_bytes로 만든 입력에서도
+    # sim과 mie.cost.roofline이 같은 값을 낸다.
+    for m_, k_, n_, elem in ((1, 4096, 4096, 2), (64, 128, 256, 4), (256, 256, 256, 4)):
+        flops = matmul_flops(m_, n_, k_)
+        bytes_ = matmul_bytes(m_, n_, k_, elem)
+        intensity = sim_roofline.operational_intensity(flops, bytes_)
+        assert intensity == mie_roofline.operational_intensity(flops, bytes_)
+        for peak, bandwidth in ((PEAK_FLOPS, BANDWIDTH), (2.0**40, 2.0**27)):
+            assert sim_roofline.attainable_flops(intensity, peak, bandwidth) == (
+                mie_roofline.attainable_flops(intensity, peak, bandwidth)
+            )
 
 
 @pytest.mark.parametrize(
