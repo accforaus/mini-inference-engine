@@ -148,3 +148,41 @@ RUN mkdir /tmp/vhs && tar -xzf /tmp/vhs.tar.gz -C /tmp/vhs --strip-components=1 
  && rm -rf /tmp/vhs /tmp/vhs.tar.gz \
  && vhs --version
 ```
+## 독립 확인 r1
+
+대상 끝 `6495688`(기준 `d2c9d53`), `$HOME/tmp/` 아래 새 사본에서 확인했다. 대상 트리는 읽기와 이 절 추가만 했다.
+
+### 변경 경로와 시험
+
+- 기준 대비 변경 경로는 6개뿐이다: `docs/reviews/lab-recordings.md`, `recordings/ch01-tokens.tape` ~ `recordings/ch04-cache-timing.tape`, `tests/test_record_tapes.py`. 허용 경로 밖 변경은 없다.
+- 컨테이너 이미지를 새 사본에서 `docker build -t mie:lab-recordings -f Dockerfile .`(exit 0)으로 만들고 두 번 돌렸다.
+  - 1회차(`mie-lab-recordings-f72rev1`): `590 passed, 2 deselected in 132.60s` exit 0, `uv run python sim/make_vectors.py --check` exit 0.
+  - 2회차(`mie-lab-recordings-f72rev2`): `590 passed, 2 deselected in 111.19s` exit 0, 같은 벡터 확인 exit 0.
+- 대본 4개의 명령 19개(ch01 4, ch02 3, ch03 4, ch04 8)를 컨테이너(`mie-lab-recordings-f72cli`, HF 캐시 읽기 전용·오프라인)에서 그대로 차례로 돌려 모두 exit 0을 확인했다. 3분 한도에 걸린 명령은 없다.
+- 결과 파일(`recordings/out/` 아래, 저장소 밖)을 직접 쟀다. 크기와 길이는 저자 표와 같다: ch01 419,745B·39.88초, ch02 315,422B·18.88초, ch03 184,176B·15.08초, ch04 582,705B·37.64초. 모두 40초·1MB 이내다. ffprobe 태그에는 인코더 이름만 있다.
+- 대본·고정 시험·결과 화면에서 홈 경로, 호스트 이름, 토큰 문자열을 기계 검색으로 찾지 못했다. 결과 PNG의 직접 눈 검사는 하지 않았다(저자 보고의 2회 검사 기록만 확인).
+
+### 계획 메모와 실제
+
+- 메모는 ch04에 `recordings/ch04-cache-timing.tape`와 `.meta.json`·`.apt-manifest.txt`를 신규로 적는다. 대본은 있고 meta·apt 목록은 없다. 저자가 녹화 이미지에 mie·torch가 없어 만들지 않았고 그 이유를 「메모와 설치본이 달랐던 곳」에 적었다. 이탈 자체는 숨기지 않았다.
+- 대본 고정 시험 이름은 메모에 없고 티켓이 요구한 새 시험이다. tape 파싱은 기존 `recordings/meta.py`의 `parse_tape`를 그대로 쓴다.
+- ch01 대본은 `--stream` 대신 `--show-ids`를 쓰고, ch04는 `--timing`을 `--table-out`과 세트로 쓰며 `cat`으로 표를 낸다. `mie/cli.py` 580·605·635행과 맞다.
+
+### 뮤턴트
+
+새 사본의 시험 파일 또는 대본에 하나씩 넣고 컨테이너에서 `uv run pytest tests/test_record_tapes.py -q`를 돌렸다.
+
+| 번호 | 넣은 변경 | 결과 |
+|---|---|---|
+| S1 | ch02 대본에 없는 하위 명령 `mie bogusthing` 추가 | 죽음(1 failed) |
+| S2 | ch03 대본 `mie env`에 없는 옵션 `--bogus-flag` 추가 | **살아남음(2 passed)** |
+| M1 | `transcript`가 명령 대신 출력 목록을 돌려주게 변경 | 죽음(1 failed) |
+| M2 | `chapter_tapes`의 glob을 `ch0[1-3]-*.tape`로 좁힘 | 죽음(1 failed) |
+| M3 | `test_tape_commands_use_existing_cli`의 `mie` 토큰을 `moe`로 변경 | 죽음(1 failed) |
+| M4 | `SHELL_PREFIXES`에서 `cat ` 제거 | 죽음(1 failed) |
+
+### 지적
+
+- 중간(기준 안): 대본 고정 시험이 하위 명령 옵션을 전혀 검사하지 못한다. `tests/test_record_tapes.py` 56~57행이 자식 파서에 `_SubParsersAction`이 없으면 옵션 검사(58행 이하) 전에 `return`한다. `mie env` 같은 말단 하위 명령에서 옵션을 검사하도록 재귀로 들어가면 바로 이 반환을 타므로, S2처럼 없는 옵션을 대본에 넣어도 시험이 통과한다(실측 `2 passed`). 티켓의 「대본 안 명령이 CLI에 있는 하위 명령·인자만 쓰는지」 중 옵션 쪽이 비어 있다. 또한 이 검사는 옵션 값의 선택지와 필수 옵션 여부도 보지 않는다. 고칠 때 `sub_action is None`일 때도 옵션 검사를 하게 하고, 없는 옵션·하위 명령·잘못된 값을 넣은 음성 시험을 함께 두면 되돌아오지 않는다.
+- 낮음: 메모가 적은 ch04 `.meta.json`·`.apt-manifest.txt`가 저장소에 없다. 저자 보고에 이유가 있어 오류는 아니지만, 메모 문구와 실제 산출물이 다르므로 다음 작업에서 메타 기록을 만들지 정하거나 메모 문구를 맞춘다.
+- 이번 확인에서 스스로 고른 M1~M4는 모두 죽었다. S2는 위 지적과 같은 원인이다.
