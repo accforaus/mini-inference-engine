@@ -8,6 +8,12 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy==2.5.5",
+    # ch01부터 엔진과 도구. 버전은 PyPI에서 게시 2주 이상 지난 것을 2026-12-15에 다시 확인하고 고정한다.
+    # torch는 CPU 휠만 받는다(아래 tool.uv.index pytorch-cpu, uv 공식 안내 방식).
+    "torch==2.15.0",
+    "tokenizers==0.23.3",
+    "safetensors==0.8.0",
+    "huggingface-hub==2.5.0",
 ]
 
 [project.scripts]
@@ -16,6 +22,21 @@ mie = "mie.cli:main"
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    # 엔진은 HF 구현에 기대지 않는다. HF는 기준 구현 대조 시험에만 쓰므로 dev 그룹에 둔다.
+    # transformers 5.25.0의 범위: tokenizers<0.24,>=0.23.1, safetensors>=0.8.0, huggingface-hub<3.0,>=2.4.0.
+    "transformers==5.25.0",
+]
+
+# torch CPU 휠 색인. uv 공식 안내(https://docs.astral.sh/uv/guides/integration/pytorch/)에서 옮긴 형태.
+# explicit = true라 다른 패키지는 이 색인에서 받지 않는다.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cpu" },
 ]
 
 [build-system]
