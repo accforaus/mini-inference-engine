@@ -101,7 +101,8 @@ def test_gqa_vs_mha_ratio():
 
 def test_max_context_inverts_kv_bytes():
     # n = max_context_for_budget이면 weight + kv(n) <= budget < weight + kv(n+1).
-    for budget in (24 * 2**30, 8 * 2**30, 17 * 10**9):
+    # 예산이 가중치보다 작은 경우는 0을 돌려주는 시험에서 따로 본다.
+    for budget in (24 * 2**30, 32 * 2**30, 17 * 10**9):
         cfg = qwen3_8b_cfg()
         weight = weight_bytes(cfg, dtype="bf16")
         n = max_context_for_budget(cfg, budget_bytes=budget, batch=1, dtype="bf16")

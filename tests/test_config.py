@@ -21,6 +21,7 @@ QWEN3_06B = FIXTURES / "qwen3-0.6b" / "config.json"
 
 def write_config(tmp_path, doc):
     p = tmp_path / "config.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(doc))
     return p
 
