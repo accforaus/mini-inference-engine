@@ -95,6 +95,9 @@ jobs:
           run bash -c 'uv run mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt && \
             uv run mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt && \
             diff /tmp/gen-a.txt /tmp/gen-b.txt'
+          # ch01 실습 3단계(책 확장안, 메모 3.6절): 예문의 토큰 수와 id 목록을 출력한다.
+          # 예문은 README ch01 행의 자리표시자 그대로다. 토크나이저만 쓰므로 모델 가중치는 필요 없다.
+          run uv run mie tokenize --text "<예문>"
           # ch01 실습 3단계: ch01 시험 두 파일.
           run uv run pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py
           # ch02 실습 2단계: 엔진 mie 생성(온도 0). --model·--prompt는 CLI 기본값
