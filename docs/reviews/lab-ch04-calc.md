@@ -243,3 +243,90 @@ F54 범위(kv-bytes CLI 옵션, cost/memory 확인, Qwen3-8B fixture 확인, tes
 - 끊긴 턴 수: 0
 - 임시 파일: 홈의 tmp 폴더 아래 F54 이름 접두사 디렉터리에만 두었다(빌드 로그, RED/GREEN 로그,
   명령 출력, 표 파일, 충돌 재현 사본). 지운 것은 없고 남아 있다.
+
+## 독립 확인 r1
+
+$HOME/tmp/ 아래 사본에서 컨테이너로 실측해 확인했다. 저자 트리는 읽기만 했다.
+
+- 확인 대상: 브랜치 `lab-ch04-calc`, 끝 SHA `d46f67d040247156d9ff69f80ffecd46ba4aca80`(기준 `edf51d5`).
+- 판정: **CHANGES**. 기준 안 중간 지적 1건(아래 「지적」). 나머지 수용 기준은 실측으로 맞았다.
+
+### 대조 (메모·시그니처·시험 이름·단언)
+
+- `mie/cost/memory.py`의 공개 함수 `kv_bytes_for(cfg, *, seq, batch, dtype)`, `kv_bytes_per_token(cfg, *, dtype)`,
+  `max_context_for_budget(cfg, *, budget_bytes, batch, dtype)`, `weight_bytes(cfg, *, dtype)`가 메모 6.2절 시그니처와
+  같고, `sim.kv_cache`의 `kv_bytes_per_token`·`max_context_for_budget`을 호출한다.
+- `mie/models.py`의 `snapshot(name, *, config_only=False, with_index=False)`는 기존 호출부와 양립하며,
+  `with_index`가 참일 때만 `allow_patterns`에 `model.safetensors.index.json`을 더한다.
+- `tests/test_ch04_kv_bytes.py`의 시험 이름 22개+보조 2개는 메모 6.3절 이름과 같다. 더한 4개
+  (`test_cli_kv_bytes_model_matches_ints`, `test_cli_kv_bytes_seq_list_table`, `test_cli_head_dim_table_two_rows`,
+  `test_cli_mha_ratio_json_without_dtype`)의 단언도 메모 6.6절 표의 열·값과 맞는다.
+- `models.toml` qwen3 항목의 revision·license(apache)·gated(false)·config_only(true)가 메모 6.1절과 같다.
+- fixture sha256이 보고서와 같다: `config.json`
+  `f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30`, `model.safetensors.index.json`
+  `f9fdbcb91c23971c13ec5d5f2573d2349e8f61f2f049371ec699281748fdb1bc`.
+- `--model`은 가중치를 받지 않는다: `mie/cli.py`의 `snapshot(args.model, config_only=True, with_index=True)`와
+  `allow_patterns = ["config.json", "model.safetensors.index.json"]`를 확인했고, 실측 로그에도 SmolLM2는
+  "Fetching 1 files"(index가 없는 저장소라 config만)가 찍혔다.
+
+### 시험 (컨테이너)
+
+| 실행 | 명령 | 결과 |
+|---|---|---|
+| 1회차 | `uv run pytest -m "not gpu" -q` | 393 passed, 1 deselected in 71.55s, exit 0 |
+| 2회차 | 같은 명령 | 393 passed, 1 deselected in 69.67s, exit 0 |
+| 벡터 | `uv run python sim/make_vectors.py --check` | 출력 없음, exit 0 |
+
+이미지에 소스가 구워져 있고 `UV_NO_SYNC=1`이라, 사본을 컨테이너에 읽기 전용으로 마운트하고 `/app`으로
+복사한 뒤 돌렸다. HF 캐시는 호스트 캐시를 복사해 마운트했다.
+
+### computed 명령 5개 실측
+
+표의 열 이름·단위·행 순서·값이 메모 6.6절 computed 레코드 5개와 같다.
+
+1. seq 표: 열 `seq`(token), `bytes`(B); 행 16→368640, 32→737280, 48→1105920, 64→1474560. exit 0.
+2. 경계: 같은 열; 1024→150994944, 2048→301989888, 4096→603979776, 8192→1207959552,
+   16384→2415919104, 32768→4831838208, 40960→6039797760. exit 0.
+3. head_dim: 열 `head_dim_source`, `head_dim`, `bytes_per_token`(B); explicit 128 114688,
+   derived 64 57344. 손계산 2·28·8·128·2=114688, 2·28·8·64·2=57344. exit 0.
+4. `--mha-ratio --json`: `{"value": 3, "unit": "배"}`. exit 0.
+5. `--config ... --dtype bf16 --budget-gib 24 --json`: `{"value": 63668, "unit": "token"}`. exit 0.
+   손계산: per_token = 2·36·8·128·2 = 147456, 가중치 16381470720,
+   (24·2^30 − 16381470720) // 147456 = (25769803776 − 16381470720) // 147456 = 63668.
+
+표 파일(`--table-out`)의 JSON은 `{"columns": [...], "rows": [...]}`이고 `unit`을 열 메타데이터에 담는다.
+
+### 허용 경로와 병합
+
+- 저자 커밋(`8e92c12`..`d46f67d`)이 바꾼 파일은 `mie/cli.py`, `mie/models.py`, `tests/test_ch04_kv_bytes.py`,
+  `docs/reviews/lab-ch04-calc.md` 4개뿐이다. 허용 경로 밖 변경은 0건이다.
+- `git diff --name-only 9517fdc HEAD`도 이 4개와 같다.
+- 첫 커밋 `8e92c12`(ch01 나머지 F46 병합)와 `2a939c3`(ch02 F47 병합)은 각 부모 대비 삭제 파일이 0건이고,
+  ch01·ch02 시험 파일이 모두 남아 있으며, 최종 HEAD에서 393개가 모두 통과한다. 충돌 해결은 양쪽 기능과
+  시험을 모두 보존한 형태다.
+
+### 뮤턴트 (10개: 8 KILLED, 2 SURVIVED)
+
+사본에서 하나씩 넣고 대상 시험(필요하면 전체 스위트)을 돌린 뒤 `git show HEAD:<path>`로 되돌렸다.
+
+| 번호 | 뮤턴트 | 결과 | 잡은 시험 |
+|---|---|---|---|
+| M1 | `kv_bytes_for`가 derived head_dim 대신 explicit 사용 | KILLED | `test_kv_bytes_qwen3_0_6b_uses_explicit_head_dim` 등 2개 |
+| M2 | `kv_bytes_per_token`이 kv_heads 대신 q_heads 사용 | KILLED | `test_kv_bytes_boundaries` 등 3개 |
+| M3 | `max_context_for_budget` 가중치 0으로 계산 | KILLED | `test_max_context_inverts_kv_bytes` 등 3개 |
+| M4 | `weight_bytes`가 항상 lm_head를 더함 | KILLED | `test_weight_bytes_counts_tied_embedding_once` |
+| M5 | `--mha-ratio` 계산 뒤집음 | KILLED | `test_cli_mha_ratio_json` 등 2개 |
+| M6 | `--budget-gib`에 1e9 사용 | KILLED | `test_cli_budget_gib_json` |
+| M7 | `--seq-list` 표 정렬 안 함 | KILLED | `test_cli_kv_bytes_seq_list_table` |
+| M8 | `cli.py`의 `with_index=True`를 `False`로 | SURVIVED | 없음 (대상 시험 29개 통과) |
+| M9 | `--head-dim-check` derived를 explicit과 같게 | KILLED | `test_cli_head_dim_table_two_rows` 등 2개 |
+| M10 | `snapshot`의 `allow_patterns`에서 index 제거 | SURVIVED | 없음 (대상 시험 26개 통과) |
+
+### 지적
+
+- 중간 1건: `--model`이 config와 index만 받는다는 지시서 수용 기준을 고정하는 시험이 없다(M8·M10 생존).
+  `test_cli_kv_bytes_model_matches_ints`가 쓰는 SmolLM2에는 index 파일이 없어, index 요청 여부나
+  `allow_patterns`에서 index가 빠져도 시험이 통과한다. 쪼개진 모델(Qwen3 등)에서 index를 받지 못하면
+  가중치 바이트 계산이 달라지므로, `snapshot_download`를 가짜로 바꿔 `allow_patterns`와 `with_index` 전달
+  (또는 `cli` 호출에서 index 포함)을 단언하는 시험을 더해야 한다. 대상은 `tests/test_ch04_kv_bytes.py`
+  또는 `tests/test_models.py`다. 코드 동작 자체는 위 대조대로 확인했다.
