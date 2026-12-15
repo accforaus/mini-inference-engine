@@ -173,18 +173,29 @@ lab main(6165d9c)에 lab-roofline(6999e78)을 `git merge --no-ff`로 합쳤다. 
 
 이미지: `docker build -t mie:lab-int1 -f Dockerfile .`(빌드 로그는 로컬 임시 폴더에 받음, exit 0). 컨테이너 실행은 lab README의 명령(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`, HF 캐시 마운트)을 따랐고 컨테이너 이름에 브랜치 이름을 넣었다.
 
-`uv run pytest -m "not gpu"` 2회:
+`uv run pytest -m "not gpu"` 2회(병합 직후 트리):
 
 ```
 1회차(컨테이너 lab-int1-f52-pytest1): ================= 548 passed, 1 deselected in 61.19s =================  exit=0
 2회차(컨테이너 lab-int1-f52-pytest2): ================= 548 passed, 1 deselected in 62.37s =================  exit=0
 ```
 
-`uv run python sim/make_vectors.py --check` 2회(컨테이너 lab-int1-f52-vec1, lab-int1-f52-vec2):
+`uv run python sim/make_vectors.py --check` 2회(병합 직후 트리, 컨테이너 lab-int1-f52-vec1, lab-int1-f52-vec2):
 
 ```
 1회차: exit=0
 2회차: exit=0
+```
+
+보고서 커밋과 이름 검사 수정 커밋을 반영한 최종 이미지(같은 태그 `mie:lab-int1`, 캐시 재빌드)로 확인 시험을 다시 2회씩 돌렸다:
+
+```
+pytest -m "not gpu"(컨테이너 lab-int1-f52-final1, lab-int1-f52-final2):
+  final1: ====================== 548 passed, 1 deselected in 54.51s ======================  exit=0
+  final2: ====================== 548 passed, 1 deselected in 58.77s ======================  exit=0
+sim/make_vectors.py --check(컨테이너 lab-int1-f52-fvec1, lab-int1-f52-fvec2):
+  fvec1: exit=0
+  fvec2: exit=0
 ```
 
 시험 수: 548 collected(549에서 gpu 1건 deselected). 병합 2 끝의 344(343 passed + 1 deselected)에서 ch01-rest·ch02·publish 추가분이 합쳐진 수다. 갈래별 끝 값은 lab-ch01-rest 286 passed, lab-ch02 287 passed, lab-publish 448 passed(각 갈래 보고서)이고, 시험 정의 개수는 `git grep`로 세어 HEAD 244, 각 갈래 끝 148·158·178이라 HEAD가 합보다 적지 않다. 줄어든 것은 없다. 다만 갈래별 끝 이름 비교에서 하나만 확인했다: `test_readme_records_history_cleanup`(tests/test_public_docs.py)은 lab-ch01-rest·lab-ch02 끝에 있던 시험인데 HEAD에 없다. 없앤 것은 병합이 아니라 lab-publish 갈래다. lab-publish는 이 시험(README에 이력 정리 사실을 적게 하는 방향)을 정반대 방향의 `test_readme_has_no_history_justification`(이력 정리 해명을 README에 쓰지 않는 것을 검사하는 시험)로 의도적으로 대체했고, 그 갈래의 승인된 설계 일부다. 대체 관계이므로 유실로 보지 않는다.
@@ -200,5 +211,5 @@ lab main(6165d9c)에 lab-roofline(6999e78)을 `git merge --no-ff`로 합쳤다. 
 ### 속도 기록 (병합 3)
 
 - 시작: 2026-12-15 03:39 UTC(지시서 읽기, 첫 저장소 확인 명령)
-- 끝: 2026-12-15 03:52 UTC(보고서 커밋 직전)
+- 끝: 2026-12-15 03:50 UTC(최종 이미지로 확인 시험 재실행: 548 passed 2회, `--check` exit 0 2회)
 - 끊긴 턴 수: 0
