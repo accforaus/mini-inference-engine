@@ -108,3 +108,11 @@ jobs:
           run uv run mie bench bandwidth --quick
           run uv run mie bench gemm --sweep --size-mode llc --quick
           run uv run mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16
+          # ch04 실습 1단계: 모델 키 방식 kv-bytes(정수 인자 방식은 위 줄).
+          run uv run mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16
+          # ch04 실습 2단계: 캐시 생성. 지정한 seq 길이에 도달할 때마다 nbytes 줄을 낸다.
+          run uv run mie generate --cache --report-kv
+          # ch04 실습 3단계: 캐시 없는 위치별 지연 표(CI는 기본 반복 수 1).
+          run env EVIDENCE_TABLE_DIR=/tmp uv run mie generate --no-cache --timing --table-out step_latency.json
+          # ch04 실습 4단계: ch04 시험.
+          run uv run pytest tests/ -k ch04

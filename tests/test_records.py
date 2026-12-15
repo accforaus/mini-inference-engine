@@ -264,3 +264,204 @@ def test_computed_table_commands_emit_table_columns(tmp_path):
         )
         ran += 1
     assert ran, "돌릴 computed --table-out 명령이 하나도 없다"
+
+
+# --- 티켓 F78: 명령이 "없음"이었던 비 GPU 레코드 6개의 진입점 ---
+
+F78_IDS = [
+    "ch01-sampling-example-illustrative",
+    "ch02-attn-flops-per-layer-smollm2-135m-model",
+    "ch03-gemv-resident-cpu",
+    "ch03-gemm-peak-cpu",
+    "ch03-ridge-point-cpu",
+    "ch03-gemv-intensity-model",
+]
+
+
+def _run_mie(argv, *, env_extra=None, timeout=900):
+    env = {**os.environ, **(env_extra or {})}
+    return subprocess.run(
+        [sys.executable, "-m", "mie.cli", *argv],
+        capture_output=True, text=True, cwd=ROOT, env=env, timeout=timeout,
+    )
+
+
+def _run_table_command(rec, extra_argv, tmp_path):
+    """레코드 명령을 그대로 두고 $EVIDENCE_TABLE_DIR만 주어 돌려 쓴 JSON을 확인한다.
+
+    증거 수집기는 명령을 바꾸지 않고 EVIDENCE_TABLE_DIR만 주고 돌린 뒤
+    $EVIDENCE_TABLE_DIR/<이름>의 JSON(columns, rows 키뿐임)을 읽는다. 시험은
+    그 경로 그대로 읽는다(--table-out을 시험이 덧붙이지 않는다).
+    """
+    argv = shlex.split(rec["command"]) + list(extra_argv)
+    assert argv[0] == "mie", rec["command"]
+    assert "--table-out" in argv, f"{rec['id']}: 명령에 --table-out이 없다(증거 수집기가 읽을 수 없다)"
+    out_name = argv[argv.index("--table-out") + 1]
+    result = _run_mie(argv[1:], env_extra={"EVIDENCE_TABLE_DIR": str(tmp_path)})
+    assert result.returncode == 0, f"{rec['id']}: exit {result.returncode}: {result.stderr}"
+    path = tmp_path / out_name
+    assert path.is_file(), f"{rec['id']}: $EVIDENCE_TABLE_DIR에 {out_name}이(가) 쓰이지 않았다"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert set(doc) == {"columns", "rows"}, f"{rec['id']}: 표 JSON의 키가 {{'columns','rows'}}가 아니다"
+    return doc
+
+
+def _llc_size_bytes() -> int:
+    """CLI와 같은 경로(sysfs)에서 읽은 LLC 바이트 수."""
+    from bench import sysinfo
+
+    llc, reason = sysinfo.read_llc(Path("/sys"))
+    assert llc is not None, f"LLC를 읽지 못했다: {reason}"
+    return llc["size_bytes"]
+
+
+def test_f78_records_have_commands():
+    """F78의 6개 레코드에 명령이 붙었다(아직 '없음'이 아니다)."""
+    records = {r["id"]: r for r in _load()["record"]}
+    for rid in F78_IDS:
+        assert records[rid]["command"] != NO_COMMAND, f"{rid}: 명령이 아직 '없음'이다"
+
+
+def _manual_softmax(logits: list[float], temperature: float) -> list[float]:
+    """torch 없이 손으로 계산한 softmax(logits/temperature)(float64)."""
+    import math
+
+    scaled = [value / temperature for value in logits]
+    top = max(scaled)
+    exps = [math.exp(value - top) for value in scaled]
+    total = sum(exps)
+    return [value / total for value in exps]
+
+
+def test_f78_sampling_example_runs(tmp_path):
+    """ch01-sampling-example-illustrative: 레코드 명령 그대로 + EVIDENCE_TABLE_DIR.
+
+    온도 0.5와 2.0의 확률이 apply_temperature 후 softmax와 같다(손계산 값과 대조).
+    온도를 무시한 출력이 통과하지 못하게 온도별 분포 차이를 함께 단언한다(뮤턴트 O2).
+    """
+    from mie.sampling import SAMPLING_EXAMPLE_LOGITS, SAMPLING_EXAMPLE_TEMPERATURES
+
+    records = {r["id"]: r for r in _load()["record"]}
+    rec = records["ch01-sampling-example-illustrative"]
+    doc = _run_table_command(rec, [], tmp_path)
+    assert [c["name"] for c in doc["columns"]] == rec["columns"]
+    rows = doc["rows"]
+    assert rows, "행이 없다"
+    by_temp: dict[float, dict[float, float]] = {}
+    for temp, logit, prob in rows:
+        by_temp.setdefault(float(temp), {})[float(logit)] = float(prob)
+    assert sorted(by_temp) == sorted(SAMPLING_EXAMPLE_TEMPERATURES), sorted(by_temp)
+    for temperature, probs in sorted(by_temp.items()):
+        assert len(probs) == 5, f"온도 {temperature}의 로짓은 5개다"
+        # 표 값은 소수 6자리로 반올림하므로 오차는 0.5e-6을 넘지 않는다.
+        assert abs(sum(probs.values()) - 1.0) < 5e-6, f"온도 {temperature} 확률의 합은 1이다"
+        expected = _manual_softmax(SAMPLING_EXAMPLE_LOGITS, temperature)
+        for logit, want in zip(SAMPLING_EXAMPLE_LOGITS, expected):
+            assert abs(probs[logit] - want) < 1e-6, (
+                f"온도 {temperature} 로짓 {logit}: 표 {probs[logit]} != 손계산 {want}"
+            )
+    # 온도 0.5와 2.0의 분포는 실제로 다르다(온도를 무시하면 둘이 같아져 실패한다).
+    # 가장 큰 로짓의 확률은 온도가 낮을수록 커진다.
+    top_logit = max(SAMPLING_EXAMPLE_LOGITS)
+    assert by_temp[0.5][top_logit] > by_temp[2.0][top_logit], (by_temp[0.5], by_temp[2.0])
+    assert abs(by_temp[0.5][top_logit] - by_temp[2.0][top_logit]) > 0.05, (by_temp[0.5], by_temp[2.0])
+
+
+def test_f78_attn_flops_per_layer_runs(tmp_path):
+    """ch02-attn-flops-per-layer-…: 레이어당 어텐션 FLOPs = 4·n_ctx·H_q·d(config 대조)."""
+    records = {r["id"]: r for r in _load()["record"]}
+    rec = records["ch02-attn-flops-per-layer-smollm2-135m-model"]
+    argv = shlex.split(rec["command"])
+    doc = _run_table_command(rec, [], tmp_path)
+    assert [c["name"] for c in doc["columns"]] == rec["columns"]
+    # 메모 3.2절: attention 항(4·L·n_ctx·H_q·d, 전체 레이어 합)을 레이어 수로 나눈 값.
+    from transformers import AutoConfig
+
+    from mie.models import snapshot
+
+    config = AutoConfig.from_pretrained(snapshot("smollm2-135m", config_only=True))
+    head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+    n_ctx_list = [int(p) for p in argv[argv.index("--n-ctx-list") + 1].split(",")]
+    assert [row[0] for row in doc["rows"]] == n_ctx_list
+    for n_ctx, per_layer in doc["rows"]:
+        assert per_layer == 4 * n_ctx * config.num_attention_heads * head_dim, (n_ctx, per_layer)
+
+
+def test_f78_gemv_resident_runs(tmp_path):
+    """ch03-gemv-resident-cpu: 레코드 명령 그대로(스윕 없음 → resident 최대 변 한 행).
+
+    M=1에서 workset = (2·side + side²)·4 바이트, GFLOP/s = 2·M·side²/시간이 맞는지
+    workset/llc 열과 GFLOP/s·GB/s 열의 비로 단언한다(뮤턴트 O3·O5: 한쪽만 2배가
+    되면 두 단언이 모두 어긋난다).
+    """
+    from bench.run_ch03_gemm import ELEM_BYTES, sweep_sides
+
+    records = {r["id"]: r for r in _load()["record"]}
+    rec = records["ch03-gemv-resident-cpu"]
+    doc = _run_table_command(rec, [], tmp_path)
+    assert [c["name"] for c in doc["columns"]] == rec["columns"]
+    assert doc["rows"], "행이 없다"
+    llc_bytes = _llc_size_bytes()
+    side = sweep_sides(llc_bytes, mode="resident")[-1]
+    assert len(doc["rows"]) == 1, f"--sweep이 아닌 명령은 행 하나여야 하다: {doc['rows']}"
+    m, gflops, gbps, ratio_llc = doc["rows"][0]
+    assert m == 1, f"M=1(GEMV)이어야 하다: {doc['rows'][0]}"
+    assert gflops > 0 and gbps > 0, doc["rows"][0]
+    # workset = (M·K + K·N + M·N)·b, K = N = side, M = 1.
+    workset = (m * side + side * side + m * side) * ELEM_BYTES
+    # workset/llc 열은 소수 3자리 반올림이므로 1% 이내의 오차를 본다.
+    assert abs(ratio_llc * llc_bytes - workset) / workset < 0.01, (ratio_llc, workset)
+    # GFLOP/s = 2·M·side²/시간, GB/s = workset/시간이므로 비 = 2·M·side²/workset.
+    # 두 열은 같은 시간으로 나눈 값이라 시간(중앙값 ns)은 약분된다. 3자리 반올림 오차를 고려해 3%로 둔다.
+    expected_ratio = (2 * m * side * side) / workset
+    assert abs(gflops / gbps - expected_ratio) / expected_ratio < 0.03, (gflops, gbps, expected_ratio)
+
+
+def test_f78_gemm_peak_runs(tmp_path):
+    """ch03-gemm-peak-cpu: 레코드 명령 그대로(스윕 없음 → llc 최대 정사각 변 한 행).
+
+    정사각(M = K = N = side)에서 workset = 3·side²·4 바이트,
+    GFLOP/s = 2·side³/시간이 맞는지 workset/llc 열과 두 성능 열의 비로 단언한다(뮤턴트 O3·O5).
+    """
+    from bench.run_ch03_gemm import ELEM_BYTES, sweep_sides
+
+    records = {r["id"]: r for r in _load()["record"]}
+    rec = records["ch03-gemm-peak-cpu"]
+    doc = _run_table_command(rec, [], tmp_path)
+    assert [c["name"] for c in doc["columns"]] == rec["columns"]
+    assert doc["rows"], "행이 없다"
+    llc_bytes = _llc_size_bytes()
+    side = sweep_sides(llc_bytes, mode="llc")[-1]
+    assert len(doc["rows"]) == 1, f"--sweep이 아닌 명령은 행 하나여야 하다: {doc['rows']}"
+    m, gflops, gbps, ratio_llc = doc["rows"][0]
+    assert m == side, f"정사각 GEMM이어야 하다(M = side = {side}): {doc['rows'][0]}"
+    assert gflops > 0 and gbps > 0, doc["rows"][0]
+    # workset = (M·K + K·N + M·N)·b, M = K = N = side → 3·side²·4.
+    workset = (m * side + side * side + m * side) * ELEM_BYTES
+    assert abs(ratio_llc * llc_bytes - workset) / workset < 0.01, (ratio_llc, workset)
+    expected_ratio = (2 * m * side * side) / workset
+    assert abs(gflops / gbps - expected_ratio) / expected_ratio < 0.03, (gflops, gbps, expected_ratio)
+
+
+def test_f78_ridge_point_runs():
+    """ch03-ridge-point-cpu: π/β. 자리표시자를 작은 값(π=8, β=4)으로 채워 돌린다."""
+    records = {r["id"]: r for r in _load()["record"]}
+    command = records["ch03-ridge-point-cpu"]["command"]
+    assert "<GFLOP/s>" in command and "<GB/s>" in command, command
+    command = command.replace("<GFLOP/s>", "8").replace("<GB/s>", "4")
+    result = _run_mie(shlex.split(command)[1:])
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout.strip().splitlines()[-1])
+    assert doc["value"] == 2.0, doc
+    assert doc["unit"] == "FLOP/byte", doc
+
+
+def test_f78_gemv_intensity_runs(tmp_path):
+    """ch03-gemv-intensity-model: dtype별 M=1 연산 강도(2/b). fp32 0.5, bf16 1.0."""
+    records = {r["id"]: r for r in _load()["record"]}
+    rec = records["ch03-gemv-intensity-model"]
+    doc = _run_table_command(rec, [], tmp_path)
+    assert [c["name"] for c in doc["columns"]] == rec["columns"]
+    values = {row[0]: row[1] for row in doc["rows"]}
+    assert values.get("fp32") == 0.5, values
+    assert values.get("bf16") == 1.0, values

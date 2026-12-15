@@ -103,17 +103,21 @@ def sweep_sides(llc_bytes: int, *, mode: str, elem_bytes: int = ELEM_BYTES,
 
 def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                      warmup: int = 3, repeat: int = 30,
-                     sides: list[int] | None = None) -> dict:
+                     sides: list[int] | None = None,
+                     m: int | None = None) -> dict:
     """GEMM 스윕 표. 열은 M, GFLOP/s, GB/s, workset/llc다.
 
+    m은 행 수 M이다. None이면 정사각(M = K = N = side), 1이면 GEMV다.
     quick이면 변을 QUICK_MAX_SIDE로 잘라 최대 두 개만 돌린다(CI용).
-    GFLOP/s = 2M³/median(ns), GB/s = workset/median(ns): ns 단위에서 1e9이 약분된다.
-    workset은 A·B·C 정사각 버퍼 합계(3·M²·b)다.
+    GFLOP/s = 2·M·K·N/median(ns), GB/s = workset/median(ns): ns 단위에서 1e9이 약분된다.
+    workset은 A·B·C 버퍼 합계((M·K + K·N + M·N)·b)다.
     """
+    if m is not None:
+        _check_int("m", m, 1)
     if sides is None:
         sides = sweep_sides(llc_bytes, mode=mode, elem_bytes=ELEM_BYTES)
-        if quick:
-            sides = sorted({min(side, QUICK_MAX_SIDE) for side in sides})[-2:]
+    if quick:
+        sides = sorted({min(side, QUICK_MAX_SIDE) for side in sides})[-2:]
     columns = [
         {"name": "M", "unit": "개"},
         {"name": "GFLOP/s", "unit": "GFLOP/s"},
@@ -122,18 +126,19 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
     ]
     rows = []
     for side in sides:
+        row_m = side if m is None else m
         n_sets = (
             rotate_sets_for_llc(llc_bytes, factor=ROTATE_FACTOR,
                                 elem_bytes=ELEM_BYTES, side=side)
             if mode == "rotate" else 1
         )
         stats = harness.measure(
-            gemm_callable(side, side, side, n_sets=n_sets), warmup=warmup, repeat=repeat
+            gemm_callable(row_m, side, side, n_sets=n_sets), warmup=warmup, repeat=repeat
         )
-        workset = 3 * side * side * ELEM_BYTES
+        workset = (row_m * side + side * side + row_m * side) * ELEM_BYTES
         rows.append([
-            side,
-            round(2 * side ** 3 / stats.median, 3),
+            row_m,
+            round(2 * row_m * side * side / stats.median, 3),
             round(workset / stats.median, 3),
             round(workset / llc_bytes, 3),
         ])

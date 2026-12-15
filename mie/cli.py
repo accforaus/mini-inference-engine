@@ -207,13 +207,15 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     if llc is None:
         args.parser.error(f"LLC를 읽지 못했다: {reason}")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
+    if args.m is not None and args.m < 1:
+        args.parser.error(f"--m은 1 이상이어야 하다(받은 것: {args.m})")
     sides = None
     if not args.sweep:
         # 스윕이 아니면 그 모드의 가장 큰 변 한 개만 돌린다.
         sides = [sweep_sides(llc["size_bytes"], mode=args.size_mode)[-1]]
     table = gemm_sweep_table(
         llc["size_bytes"], mode=args.size_mode, quick=args.quick,
-        warmup=args.warmup, repeat=repeat, sides=sides,
+        warmup=args.warmup, repeat=repeat, sides=sides, m=args.m,
     )
     _emit_table(args.parser, table, args.table_out)
     return 0
@@ -223,6 +225,70 @@ def _cmd_bench_warmup(args: argparse.Namespace) -> int:
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
     table = warmup_table(warmup=0, repeat=repeat)
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
+def _cmd_bench_roofline(args: argparse.Namespace) -> int:
+    """Roofline 모델: 능선점(π/β) 스칼라와 dtype별 M=1 연산 강도 표."""
+    from mie.cost.roofline import operational_intensity, ridge_point
+    from sim.kv_cache import DTYPE_BYTES
+
+    if args.intensity and (args.peak_gflops is not None or args.bandwidth_gbps is not None):
+        args.parser.error("--intensity 표와 --peak-gflops/--bandwidth-gbps는 함께 쓸 수 없다")
+    if args.intensity:
+        rows = []
+        for dtype in ("fp32", "bf16"):
+            # M=1 GEMV: flops = 2KN, bytes = (MK + KN + MN)·b.
+            # K, N이 커질 때 연산 강도가 수렴하는 값 2/b(메모 5.3절 test_gemv_intensity_is_about_2_over_b).
+            rows.append([dtype, operational_intensity(2, int(DTYPE_BYTES[dtype]))])
+        table = {
+            "columns": [{"name": "dtype"}, {"name": "intensity", "unit": "FLOP/byte"}],
+            "rows": rows,
+        }
+        _emit_table(args.parser, table, args.table_out)
+        return 0
+    if args.peak_gflops is None or args.bandwidth_gbps is None:
+        args.parser.error("능선점에는 --peak-gflops와 --bandwidth-gbps가 둘 다 필요하다(또는 --intensity)")
+    if args.table_out is not None:
+        args.parser.error("--table-out은 --intensity 표에만 쓸 수 있다")
+    # π(GFLOP/s)와 β(GB/s)를 FLOP/s와 byte/s로 바꿔 같은 단위로 나눈다. 1e9이 서로 약분된다.
+    value = ridge_point(args.peak_gflops * 1e9, args.bandwidth_gbps * 1e9)
+    print(json.dumps({"value": value, "unit": "FLOP/byte"}, ensure_ascii=False))
+    return 0
+
+
+def _cmd_sampling_example(args: argparse.Namespace) -> int:
+    """설명용 로짓 5개의 온도별 확률 표(ch01-sampling-example-illustrative)."""
+    import torch
+
+    from mie.sampling import (
+        SAMPLING_EXAMPLE_LOGITS,
+        SAMPLING_EXAMPLE_TEMPERATURES,
+        apply_temperature,
+    )
+
+    if args.temperature_list is not None:
+        try:
+            temperatures = [float(part) for part in args.temperature_list.split(",")]
+        except ValueError:
+            args.parser.error(
+                f"--temperature-list는 쉼표로 끊은 실수 목록이어야 하다: {args.temperature_list!r}")
+        for temperature in temperatures:
+            if not temperature > 0:
+                args.parser.error(f"온도는 0보다 커야 하다(받은 것: {temperature})")
+    else:
+        temperatures = list(SAMPLING_EXAMPLE_TEMPERATURES)
+    logits = torch.tensor(SAMPLING_EXAMPLE_LOGITS, dtype=torch.float64)
+    rows = []
+    for temperature in temperatures:
+        probs = apply_temperature(logits, temperature).softmax(dim=-1)
+        for logit, prob in zip(SAMPLING_EXAMPLE_LOGITS, probs):
+            rows.append([temperature, logit, round(float(prob), 6)])
+    table = {
+        "columns": [{"name": "temperature"}, {"name": "logit"}, {"name": "probability"}],
+        "rows": rows,
+    }
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -499,19 +565,35 @@ def _cmd_flops(args: argparse.Namespace) -> int:
     for n_ctx in n_ctx_list:
         if n_ctx < 1:
             args.parser.error(f"n_ctx는 1 이상이어야 하다: {n_ctx}")
-    rows = []
-    for n_ctx in n_ctx_list:
-        r = model_forward_flops(cfg_like, n_ctx=n_ctx)
-        rows.append([n_ctx, r["2N"], r["lm_head"], r["attention"], r["total"], r["lm_head"] / r["2N"]])
-    # 단위가 섞이므로(토큰·FLOPs·무차원) 열마다 unit을 적는다. 차트는 y를 명시한다.
-    columns = [
-        {"name": "n_ctx", "unit": "token"},
-        {"name": "2N", "unit": "FLOPs"},
-        {"name": "lm_head", "unit": "FLOPs"},
-        {"name": "attention", "unit": "FLOPs"},
-        {"name": "total", "unit": "FLOPs"},
-        {"name": "lm_head_over_2N"},
-    ]
+    if args.attn_per_layer:
+        # 레이어당 어텐션 FLOPs = attention 항 / 레이어 수 = 4·n_ctx·H_q·d.
+        # attention 항(4·L·n_ctx·H_q·d)은 전체 레이어 합이라 레이어 수로 나눠 떨어진다.
+        # ch02-attn-flops-per-layer-smollm2-135m-model 레코드 진입점(티켓 F78).
+        columns = [
+            {"name": "n_ctx", "unit": "token"},
+            {"name": "attention_per_layer", "unit": "FLOPs"},
+        ]
+        rows = []
+        for n_ctx in n_ctx_list:
+            attention = model_forward_flops(cfg_like, n_ctx=n_ctx)["attention"]
+            quotient, remainder = divmod(attention, cfg_like.n_layers)
+            if remainder:
+                args.parser.error(f"attention 항이 레이어 수로 나눠 떨어지지 않는다: {attention}")
+            rows.append([n_ctx, quotient])
+    else:
+        rows = []
+        for n_ctx in n_ctx_list:
+            r = model_forward_flops(cfg_like, n_ctx=n_ctx)
+            rows.append([n_ctx, r["2N"], r["lm_head"], r["attention"], r["total"], r["lm_head"] / r["2N"]])
+        # 단위가 섞이므로(토큰·FLOPs·무차원) 열마다 unit을 적는다. 차트는 y를 명시한다.
+        columns = [
+            {"name": "n_ctx", "unit": "token"},
+            {"name": "2N", "unit": "FLOPs"},
+            {"name": "lm_head", "unit": "FLOPs"},
+            {"name": "attention", "unit": "FLOPs"},
+            {"name": "total", "unit": "FLOPs"},
+            {"name": "lm_head_over_2N"},
+        ]
     if args.table_out:
         write_table(args.table_out, columns, rows)
     else:
@@ -562,6 +644,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="여러 크기로 훑는다(없으면 그 모드의 가장 큰 변 한 개)")
     p.add_argument("--size-mode", choices=["llc", "rotate", "resident"], default="llc",
                    help="크기 정하기 방식")
+    p.add_argument("--m", type=int, default=None,
+                   help="GEMM의 행 수 M. 기본값은 정사각(M=K=N). 1이면 GEMV"
+                        "(ch03-gemv-resident-cpu는 --m 1 --size-mode resident)")
     p.add_argument("--warmup", type=int, default=3, help="측정 전에 버리는 호출 수")
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 변과 적은 반복으로 돌린다(CI용)")
@@ -573,6 +658,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--quick", action="store_true", help="반복을 줄인다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_warmup, parser=p)
+
+    p = bench_sub.add_parser("roofline", help="Roofline 모델: 능선점(π/β)과 M=1 연산 강도")
+    p.add_argument("--peak-gflops", type=float, default=None,
+                   help="최대 성능 π(GFLOP/s). ch03-gemm-peak-cpu 레코드 값을 쓴다")
+    p.add_argument("--bandwidth-gbps", type=float, default=None,
+                   help="복사 대역폭 β(GB/s). ch03-copy-bw-cpu 레코드 값을 쓴다")
+    p.add_argument("--intensity", action="store_true",
+                   help="dtype별 M=1 연산 강도 표(2/b)를 낸다")
+    p.add_argument("--table-out", default=None,
+                   help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다")
     p.add_argument("--text", required=True)
@@ -621,8 +717,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("flops", help="토큰당 순전파 FLOPs 표를 낸다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--n-ctx-list", required=True, help="쉼표로 구분한 정수 목록(예: 1,64)")
+    p.add_argument("--attn-per-layer", action="store_true",
+                   help="항별 표 대신 레이어당 어텐션 FLOPs 표(attention 항/레이어 수)를 낸다")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.set_defaults(func=_cmd_flops, parser=p)
+
+    p = sub.add_parser("sampling-example",
+                       help="설명용 로짓 5개의 온도별 확률 표를 낸다(ch01-sampling-example-illustrative)")
+    p.add_argument("--temperature-list", default=None,
+                   help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_sampling_example, parser=p)
     return parser
 
 

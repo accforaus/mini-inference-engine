@@ -24,7 +24,14 @@ __all__ = [
     "top_p_filter",
     "sample_index",
     "sample",
+    "SAMPLING_EXAMPLE_LOGITS",
+    "SAMPLING_EXAMPLE_TEMPERATURES",
 ]
+
+# ch01-sampling-example-illustrative 레코드 진입점의 데이터(티켓 F78).
+# 설명용 로짓 5개와 기본 온도 목록. 확률은 apply_temperature 후 softmax로 낸다.
+SAMPLING_EXAMPLE_LOGITS: list[float] = [2.0, 1.0, 0.5, 0.0, -1.0]
+SAMPLING_EXAMPLE_TEMPERATURES: list[float] = [0.5, 1.0, 2.0]
 
 
 @dataclass(frozen=True)

@@ -106,6 +106,24 @@ def test_ci_step4_runs_ch03_exercises():
     assert all("--quick" in ln for ln in bench), bench
 
 
+def test_ci_step4_runs_ch04_exercises():
+    # 메모 6.7절: ch04 실습 4단계(kv-bytes --model, generate --cache --report-kv,
+    # generate --no-cache --timing, pytest)가 CI 4단계에서 exit 0으로 돈다(티켓 F78).
+    # 명령은 README 챕터 태그 표의 ch04 행과 같은 실행 서식을 쓴다.
+    lines = _ci_step4_section()
+    kvb = [ln for ln in lines if "mie kv-bytes" in ln and "--model" in ln]
+    assert len(kvb) == 1, kvb
+    assert "--seq 2048" in kvb[0] and "--dtype bf16" in kvb[0], kvb
+    gen_cache = [ln for ln in lines
+                 if "mie generate" in ln and "--report-kv" in ln and " --cache" in ln]
+    assert len(gen_cache) == 1, gen_cache
+    timing = [ln for ln in lines
+              if "mie generate" in ln and "--timing" in ln and "--table-out" in ln]
+    assert len(timing) == 1 and "EVIDENCE_TABLE_DIR" in timing[0], timing
+    ch04_pytest = [ln for ln in lines if "pytest" in ln and "-k ch04" in ln]
+    assert len(ch04_pytest) == 1, ch04_pytest
+
+
 def test_ci_checks_executed_recording_test_floor():
     # 수집 수가 아니라 실제로 돈 시험 수를 junitxml로 세어 하한과 비교한다(-k로 일부만 돌려 하한을 피하는 것을 막는다).
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
