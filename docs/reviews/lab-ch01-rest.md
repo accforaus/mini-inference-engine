@@ -84,3 +84,32 @@
 - 끝: 2026-12-15 03:09 UTC(보고서 커밋 직전)
 - 끊긴 턴 수: 2(PL 알림 2건: transformers 의존성 이동 승인, 공개 문서 규칙)
 - 임시 로그: `$HOME/tmp/` 아래 사본에 빌드·시험 로그만 두었다.
+
+## 독립 확인 r1
+
+- 확인자: 적대적 확인 창(모델 DeepSeek V4.1 Flash). 대상: `lab-ch01-rest` 끝 `9959dde`, 기준 `03732c1`. 새 사본은 `$HOME/tmp/` 아래에 만들었고 대상 작업 트리는 이 절 추가 전까지 읽기만 했다.
+- 시그니처·시험 이름·단언: 메모 3.1~3.3절과 실제 코드·시험을 대조했다. 공개 함수 이름·인자·반환 필드와 시험 이름이 표와 같고, 단언도 같은 조건이다. `mie flops` 표의 열과 `--timing` 표의 첫 position(11)·행 수(max_new_tokens-1)도 같다.
+- 빌드·시험(컨테이너):
+  - `docker build -t mie:lab-ch01-rest-r1 -f Dockerfile .` → exit 0
+  - `uv run pytest -m "not gpu" -q` run1: `286 passed in 45.90s`, exit 0. run2: `286 passed in 45.83s`, exit 0. 건너뜀 0.
+  - `uv run python sim/make_vectors.py --check` → exit 0.
+- 뮤턴트 7개(하나씩 넣고 해당 시험만 돌린 뒤 원상 복구). 지시서에 따로 지정된 뮤턴트가 없어 핵심 함수마다 스스로 골랐다.
+
+| 번호 | 넣은 변형 | 걸린 시험 | 결과 |
+|---|---|---|---|
+| 1 | `top_p_filter` 누적 제거 조건 `<=` → `<` | `test_top_p_boundary_matches_hf_rule`, `test_sampling_vectors_match` | 죽음(2 failed) |
+| 2 | `sample_index` `cumulative > u` → `>=` | `test_sampling_vectors_match` | 죽음(1 failed) |
+| 3 | `apply_temperature` `/` → `*` | `test_apply_temperature_divides_logits` 2건, `test_sampling_vectors_match` | 죽음(3 failed) |
+| 4 | `top_k_filter` `<` → `<=` | `test_top_k_1_equals_greedy`, `test_sampling_vectors_match` | 죽음(2 failed) |
+| 5 | `generate` eos에서 멈춤 분기 끔 | `test_step_ns_length`, `test_timing_ignores_eos` | 죽음(2 failed) |
+| 6 | `generate` `step_ns` 값 +1 | `test_timing_uses_perf_counter_ns` | 죽음(1 failed) |
+| 7 | `Tokenizer.encode` bos_id를 앞에 붙임 | `test_fixed_prompt_token_count`, `test_encode_adds_no_bos` | 죽음(2 failed) |
+
+  각 뮤턴트 실행은 1~3 failed, 건너뜀 0이었고 원상 복구 뒤 파일이 원래 바이트와 같음을 확인했다.
+
+- 추가 실측:
+  - 고정 seed 결정성: SmolLM2-135M fp32, `FIXED_PROMPT`, `temperature=1.0, top_k=5, top_p=0.9, seed=42`, 16토큰을 두 번 생성해 토큰열이 같았고, seed 43과는 달랐다.
+  - 벡터 일치: `vectors/sampling.json` 14개 case를 `mie.sampling`으로 직접 다시 계산해 14/14 같았다. `sim/make_vectors.py --check`도 exit 0이고 `vectors/prng.json`·`vectors/kv_cache.json`은 기준 대비 변경이 없다.
+  - F43 병합: `d0e0585`의 부모는 `03732c1`과 `528fcb7`이고 병합에 충돌 표시나 파일별 수정은 없었다(바뀐 파일은 F43 몫 5개뿐). 병합 뒤 `mie/models.py`·`mie/report.py`·`mie/stats.py`·`mie/cost/flops.py`·`tests/test_ch01_stats.py`·`tests/test_ch01_flops.py`의 변경은 0이다.
+  - `pyproject.toml`은 `transformers==5.25.0`을 dev 그룹에서 본 의존성으로 옮긴 변경뿐이고 `uv.lock`의 짝 변경 외 다른 변경은 없다. 허용 경로 밖 변경은 0이다.
+- 판정: 막는 지적 없음. 남긴 지적 없음.
