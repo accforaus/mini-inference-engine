@@ -106,3 +106,63 @@ RED 확인(커밋 `b46856c`, 구현 전):
   (임포트 한 줄, 상수 블록, `build()` 안, 반환 dict의 `"roofline.json"` 줄).
 - `vectors/roofline.json`: 신규 파일뿐이라 겹치지 않는다.
 - `tests/test_vectors.py`: 다른 창이 사본 목록을 고치면 충돌할 수 있다.
+
+## 독립 확인 r1
+
+다른 모델의 확인자가 새 사본에서 실측·뮤턴트로 짚었다. 대상 worktree 는 읽기만 했고, 확인은 `$HOME/tmp/` 아래 새 사본에서 했다. 끝 SHA `d304213`, 기준 `d010423`.
+
+### 1. 메모 시그니처·시험 대조 — 적합
+
+메모 5.2절의 네 함수 시그니처를 설치본과 대조했다.
+
+| 메모 5.2절 | 설치본 | 맞음? |
+|---|---|---|
+| `arithmetic_intensity(flops, bytes_)` | `operational_intensity(flops, bytes_)` | 이름 바꿈은 지시서 지정(2026-12-15 용어 결정, 분모는 주 메모리와 오가는 바이트). 맞다 |
+| `attainable_flops(intensity, peak_flops, bandwidth) = min(π, βI)` | 동일, `min(peak_flops, bandwidth * intensity)` | 맞다 |
+| `ridge_point(peak_flops, bandwidth) = π/β` | 동일, `peak_flops / bandwidth` | 맞다 |
+| `gemm_shape_for_llc(llc_bytes, *, factor, elem_bytes) -> (K, N)` | 동일 시그니처 | 맞다(모양 고르는 방식은 메모가 안 정함) |
+
+- 이름 바꿈은 지시서가 `operational_intensity` 로 하라고 밝힌 대로다. `mie/cost/roofline.py` 는 `sim/roofline.py` 를 재수출할 뿐이고, 시험과 `sim/make_vectors.py` 도 같은 이름을 쓴다. 옛 이름 `arithmetic_intensity` 의 남은 참조는 없다.
+- 메모 5.3절이 지정한 다섯 시험(`test_attainable_is_min`, `test_ridge_point`, `test_roofline_vectors_match`, `test_llc_mode_working_set_exceeds_llc`, `test_sim_roofline_matches_mie_cost`)이 모두 같은 이름으로 있다. `test_sim_roofline_matches_mie_cost` 는 지시서대로 roofline 부분만 담고, flops 대조는 그 모듈이 들어온 뒤 더 한다는 주석을 남겨 두었다.
+
+### 2. 뮤턴트 — 핵심 함수에 직접 투입
+
+새 사본 소스에 뮤턴트를 넣고, 컨테이너에서 `tests/test_roofline.py` 를 돌려 죽는지 봤다. 각 뮤턴트 뒤엔 원문으로 되돌렸다(`git show HEAD:<path> > <path>`).
+
+| 함수/파일 | 뮤턴트 | 기대(죽어야 함) | 실측 pytest 종료 | 결과 |
+|---|---|---|---|---|
+| `attainable_flops` | `min` -> `max` | `test_attainable_is_min`, `test_roofline_vectors_match` | exit 1 (2 failed, 22 passed) | 잡음 |
+| `ridge_point` | `π/β` -> `β/π` | `test_ridge_point`, `test_roofline_vectors_match` | exit 1 (2 failed, 22 passed) | 잡음 |
+| `operational_intensity` | `flops/bytes` -> `bytes/flops` | `test_operational_intensity_definition` 등 | exit 1 (3 failed, 21 passed) | 잡음 |
+| `vectors/roofline.json` | at-ridge-point `attainable_flops` 1024.0 -> 1023.0 | `test_roofline_vectors_match` | exit 1 (1 failed) | 잡음 |
+| `gemm_shape_for_llc` | factor 무시 (`target = llc_bytes`) | `test_llc_mode_working_set_exceeds_llc` (factor≥2) | exit 1 (3 failed, 1 passed) | 잡음 |
+| `gemm_shape_for_llc` | `ceil` -> `floor` | `test_llc_mode_working_set_exceeds_llc` | exit 0 (4 passed) | 생존 |
+
+지시서 필수 뮤턴트 다섯(`min`→`max`, 능선점 분자·분모 뒤집기, 벡터 값 하나 변경, factor 무시, 그리고 `operational_intensity` 뒤집기)은 전부 죽었다.
+
+### 3. 낮음 1 — `gemm_shape_for_llc` 반올림 시험 커버리지
+
+`ceil` -> `floor` 뮤턴트가 기존 시험 입력에서 살아남았다. 네 파라미터(8MiB·2·4, 32MiB·4·2, 1MiB·1·1, 13MiB+7·3·2)는 모두 `ceil` 와 `floor` 가 같은 `(K, N)` 을 내어 뮤턴트를 가리지 못한다. `gemm_shape_for_llc` 의 `ceil` 반올림은 `llc_bytes` 를 `elem_bytes` 로 나눈 값이 완전제곱수이고 나머지가 남을 때에만 필요하며, 그런 입력이 시험에 없다. 보강 예: `(llc_bytes=20001, factor=1, elem_bytes=2)` 에선 원문 `ceil=(101,101)` 로 가중치 바이트 `20402 ≥ 20001` 을 만족하나, `floor` 뮤턴트는 `(100,100)` 로 `20000 < 20001` 이 되어 «가중치 바이트 ≥ factor×LLC» 속성이 깨진다. 즉 공급한 함수는 올바르나, 그 `ceil` 반올림을 엄격히 검증하는 시험 입력이 빠져 있다. 고침이 필수는 아니고(공급 코드는 맞음), 시험 입력을 하나 더해 보강할 수 있다.
+
+### 4. 허용 경로 밖 변경 — 0
+
+기준 `d010423` 에서 끝 `d304213` 으로 바뀐 파일은 여덟 개: `bench/run_ch03_gemm.py`, `docs/reviews/lab-roofline.md`, `mie/cost/roofline.py`, `sim/make_vectors.py`, `sim/roofline.py`, `tests/test_roofline.py`, `tests/test_vectors.py`, `vectors/roofline.json`. 모두 지시서 허용 범위 안이다. `sim/make_vectors.py` 는 임포트 한 줄·상수 블록·`build()` 안·반환 dict 의 `"roofline.json"` 줄을 더한 추가만 있고, 기존 prng·kv_cache 줄은 옮기지 않았다(F44 와의 병합 충돌을 줄이기 위함). `tests/test_vectors.py` 의 tmp_path 사본 목록에 `roofline.json` 을 더한 두 줄은 새 벡터에 따른 정비로 범위 안이다.
+
+### 5. 컨테이너 공식 시험 — 통과
+
+이미지 `docker build -t mie:lab-roofline -f Dockerfile .` 을 만들고, README 방식대로 호스트 uid로 `--user` 를 주어 컨테이너 안에서 돌렸다.
+
+- `uv run pytest -m "not gpu"` (1회): exit 0, `255 passed in 7.83s`
+- `uv run pytest -m "not gpu"` (2회): exit 0, `255 passed in 7.76s`
+- `uv run python sim/make_vectors.py --check` (1회): exit 0
+- `uv run python sim/make_vectors.py --check` (2회): exit 0
+
+참고: root로 돌리면 `test_runtime_user.py` 2개가 다른 uid 실행에 관한 시험에서 실패하나, 그 시험은 이 작업 바깥이고 README 의 `--user` 실행에서는 255개가 모두 통과한다. 저자의 공식 2회 기록과 같다.
+
+### 6. 저자 질문 대조 — 메모 5.2와 맞음
+
+저자 질문: `gemm_shape_for_llc` 의 정사각 모양(`K == N`)이 의도한 모양인가? 메모 5.2절은 이 함수의 시그니처와 반환을 `(K, N)` 으로만 적고 모양 고르는 방식을 정하지 않았다. 5.3절 시험도 «가중치 바이트 ≥ factor×LLC»만 요구한다. 그래서 정사각은 메모가 허용하는 해석 중 하나이고 요구 속성을 만족한다(네 파라미터 모두 가중치 바이트가 factor×LLC 이상임を確認). 질문은 메모 5.2가 남긴 불명확함을 정확히 짚은 것이고, 정사각 선택은 보수적·적절하다. 저자가 «다른 모양이 의도라면 이 함수와 그 시험만 고치면 된다»고 한 판단도 맞다. 질문은 결정 사항으로 남기고, 공급 코드는 요구를 만족해 통과로 본다.
+
+### 결론
+
+높음 없음, 중간 없음(기준 안). 낮음 1(시험 커버리지)만 남았다. 판정: 통과(APPROVE). `gemm_shape_for_llc` 의 `ceil` 반올림을 엄격히 검증하는 시험 입력 하나를 더하면 낮음 1도 닫힌다.
