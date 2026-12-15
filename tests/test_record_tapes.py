@@ -78,7 +78,7 @@ def _validate_mie(tokens, errs, path, parser=None):
 
 
 def test_validate_mie_checks_leaf_subcommand_options():
-    """말단 하위 명령의 옵션 검사 회귀 시험(F72-fix1, 리뷰 r1 뮤턴트 S2 원인).
+    """말단 하위 명령의 옵션 검사 회귀 시험(F72-fix1, 독립 확인 r1 뮤턴트 S2 원인).
 
     `_validate_mie`는 하위 명령을 만나면 자식 파서로 재귀한다. 자식 파서에
     `_SubParsersAction`이 없어도 옵션 검사를 해야 한다(예전에 여기서 조기 return 했다).
