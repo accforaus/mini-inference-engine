@@ -110,3 +110,91 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
 - 끊긴 턴: 0.
 - 임시 파일: `$HOME/tmp/kb-F79-sweep/`(스윕 로그·해시·빌드 로그). 저장소 안에
   컨테이너가 만든 `.venv`가 섞인 적 있어 `mv`로 치웠다(지시서 금지 목록대로 `rm` 미사용).
+## 독립 확인 r1
+
+새 사본(시작 커밋 `7100a3e`)에서 실측한 결과다. 판정은 **CHANGES**다.
+
+### 높은 지적
+
+1. 지정 뮤턴트 1개가 시험에 걸리지 않고 살아남았다.
+   `tests/test_vectors.py::test_check_survives_blas_kernel_env`의
+   `OPENBLAS_CORETYPE` 목록에서 Prescott을 Haswell로 바꾼 뮤턴트는 고친 판에서
+   `23 passed`(exit 0)였다. 같은 뮤턴트 시험을 수정 전 코드에 붙여도
+   `14 passed`(exit 0)로 버그를 잡지 못한다. Prescott을 포함한 수정 전 판만
+   `1 failed`(exit 1, `vectors mismatch: /app/vectors/attention_matrix.json`)였다.
+   즉 이 시험은 `OPENBLAS_CORETYPE` 환경변수를 넣는지만 보고, Prescott이 실제로
+   버그를 드러내는 값인지는 시험이 스스로 지키지 못한다.
+2. 현재 HEAD `7100a3e`에서 전체 시험이 실패한다.
+   `tests/test_public_docs.py::test_no_private_document_references`가
+   `docs/reviews/lab-vec.md` 66행(공개 사이트 이름 표기)과 73행(공개 사이트
+   구현 경로 표기)을 잡아 `1 failed, 613 passed, 2 deselected in 108.93s`
+   (exit 1)였다. 같은 명령을 한 번 더 돌린 결과도 `1 failed, 613 passed,
+   2 deselected in 101.94s`(exit 1)였다. 보고서가 기록한 `614 passed` 두 회차는
+   보고서 커밋 전에 돌린 값이고, 보고서 커밋 뒤 재시험이 빠진 것으로 본다.
+
+### 원인 확정 재현
+
+수정 전 판(`bc21e32` + 고친 판의 시험)과 고친 판(`44a1cc6`)을 각각 이미지로
+빌드해 `OPENBLAS_CORETYPE` 5가지 × `OPENBLAS_NUM_THREADS` 2가지로
+`make_vectors --check`를 돌렸다.
+
+| 판 | CORETYPE × 스레드 | check exit | 불일치 | 재생성 `attention_matrix.json` sha256 |
+|---|---|---|---|---|
+| 수정 전 | native·Haswell·SkylakeX·Zen × 1·4 (8개) | 0 | 없음 | `0e827c4c43afc93f` |
+| 수정 전 | Prescott × 1·4 (2개) | 1 | `attention_matrix.json` | `f33278a2ff2a427d` |
+| 고친 판 | 10개 설정 전부 | 0 | 없음 | `7820fdfbdb80aa34` |
+
+저자 보고서의 원인 확정 표와 수치가 같다. 수정 전 Prescott만 실패하고,
+고친 판은 10개 설정 모두 같은 해시를 낸다.
+
+### 뮤턴트 표
+
+고친 판 사본에 뮤턴트를 넣고 `tests/test_vectors.py`,
+`tests/test_ch02_attention_matrix.py`, `tests/test_ch02_attention.py`를 돌렸다.
+
+| 번호 | 뮤턴트 | 결과 | 걸린 시험 수 |
+|---|---|---|---|
+| m1 | 지정: 두 `fsum`을 옛 `np.repeat` + `@`로 되돌리기 | exit 1 | 5 failed |
+| m2 | 지정: 인과 마스크 `-inf` 대입 제거 | exit 1 | 8 failed |
+| m3 | 지정: 스케일 나누기 제거 | exit 1 | 8 failed |
+| m4 | softmax 안정화 `x - x.max(...)` 제거 | exit 1 | 5 failed |
+| m5 | `attention_output` GQA 매핑 `%`로 바꿈 | exit 1 | 7 failed |
+| m6 | `group_kv_heads` 매핑 `%`로 바꿈 | exit 1 | 1 failed |
+| m7 | 지정: RED 시험 목록에서 Prescott을 Haswell로 바꿈 | exit 0 | **0 (생존)** |
+
+지정 뮤턴트 4개 중 m7이 살아남아 CHANGES 사유가 된다.
+
+### 수식·시그니처·범위 확인
+
+- 계획 메모 4.2의 함수 5개(`scaled_dot_scores`, `apply_causal_mask`,
+  `softmax_rows`, `attention_output`, `group_kv_heads`)의 시그니처와 의미는
+  메모와 같다. 계획 메모 4.3의 시험 이름 2개
+  (`test_attention_matrix_vectors_match`, `test_sim_attention_matrix_matches_numpy_ref`)도
+  `tests/test_ch02_attention_matrix.py`에 있고 단언이 메모와 맞는다.
+- fsum 계산은 같은 수식을 유지한다. 스케일은 `math.sqrt(float(dim))`로 나누고,
+  마스크는 `np.triu(..., k=1)`을 `-inf`로 채우며, softmax는 행 최댓값을 빼고
+  지수·정규화하고, GQA는 `h // group`으로 `np.repeat`과 같은 KV 헤드를 고른다.
+  손계산(dim=2, seq=2, q=[[1,0],[0,1]], k=[[1,0],[0,1]], v=[[10,20],[30,40]])에서
+  점수는 `[[0.70710678, 0], [0, 0.70710678]]`, 마스크 뒤는
+  `[[s, -inf], [0, s]]`, 확률은 `[[1, 0], [0.33023845, 0.66976155]]`,
+  출력은 `[[10, 20], [23.39523099, 33.39523099]]`로 코드 출력과 같다.
+- 옛 벡터와 새 벡터는 1088개 float 중 171개가 다르고 최대 절대차는
+  `2.220446049250313e-16`(1 ulp)으로 1e-12 안이다.
+- 행렬곱 벡터 생성 경로를 grep했다. 고친 판 `sim/`에는 `@` 행렬곱이 없다.
+  `mie/ref/numpy_attention.py`의 행렬곱은 시험의 독립 기준 구현이라 벡터를 만들지
+  않는다. `mie/model/attention.py`는 torch 엔진이다. 벡터 생성기
+  `sim/make_vectors.py`는 `sim/attention_matrix`만 쓴다. 공개 사이트의 벡터
+  동기화 스크립트는 `vectors/`를 통째로 복사하고, 어텐션 계산기는 벡터 파일을
+  읽지 않는다.
+- `bc21e32..7100a3e`에서 바뀐 파일은 `sim/attention_matrix.py`,
+  `tests/test_vectors.py`, `vectors/attention_matrix.json`,
+  `docs/reviews/lab-vec.md` 넷뿐이고 허용 경로 밖 변경은 0이다.
+- 고친 판에서 `uv run python sim/make_vectors.py --check`는 exit 0이다.
+
+### 고쳐야 할 것
+
+- RED 시험 `test_check_survives_blas_kernel_env`가 Prescott을 빼도 즉시
+  깨지도록 시험을 보강해야 한다(예: 목록에 Prescott이 있는지 확인하는 단언,
+  또는 커널별 비교 표에 Prescott을 포함).
+- `docs/reviews/lab-vec.md` 66행과 73행의 비공개 표기를 고쳐 공개 문서 시험이
+  통과하게 해야 한다. 고친 뒤 전체 시험을 다시 돌려 수치를 보고서에 갱신한다.
