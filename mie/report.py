@@ -1,0 +1,28 @@
+"""표 레코드용 JSON 쓰기.
+
+진입점의 `--table-out <이름>`은 이 이름을 $EVIDENCE_TABLE_DIR/<이름>에 쓴다.
+이 경로는 증거 수집 도구가 실행마다 만들어 넘기는 임시 디렉터리다.
+파일 안에는 "columns"와 "rows"만 쓴다.
+"""
+
+import json
+import os
+from pathlib import Path
+
+
+def table_path(name: str) -> Path:
+    """$EVIDENCE_TABLE_DIR/<name>. 변수가 없거나 이름에 경로 구분자가 있으면 오류다."""
+    root = os.environ.get("EVIDENCE_TABLE_DIR")
+    if not root:
+        raise ValueError("EVIDENCE_TABLE_DIR 환경 변수가 없다")
+    if not name or "/" in name or "\\" in name or Path(name).name != name:
+        raise ValueError(f"표 이름은 경로 구분자 없는 파일 이름이어야 한다: {name!r}")
+    return Path(root) / name
+
+
+def write_table(name: str, columns: list[dict], rows: list[list]) -> Path:
+    """{"columns": ..., "rows": ...} JSON을 쓰고 경로를 돌려준다."""
+    path = table_path(name)
+    text = json.dumps({"columns": columns, "rows": rows}, ensure_ascii=False)
+    path.write_text(text + "\n", encoding="utf-8")
+    return path
