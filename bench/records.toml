@@ -53,10 +53,10 @@ note = "메모 3.1절의 명령. n-ctx 목록은 메모가 자리표시자(<목�
 [[record]]
 id = "ch01-sampling-example-illustrative"
 kind = "illustrative"
-command = "없음"
+command = "mie sampling-example"
 unit = "probability"
-columns = ["logit", "probability"]
-note = "명령 없음. 로짓→확률 코드는 mie/sampling.py에 있고 설명용 예는 아직 만드는 명령이 없다."
+columns = ["temperature", "logit", "probability"]
+note = "설명용 로짓 5개(SAMPLING_EXAMPLE_LOGITS)와 온도별 확률(기본 온도 0.5, 1, 2). 로짓→확률 코드는 mie/sampling.py의 apply_temperature 후 softmax다."
 
 [[record]]
 id = "ch01-sampling-dist-test-cpu"
@@ -95,10 +95,10 @@ note = "스칼라 값은 greedy.rate. bench/run_ch02_maxabs.py 한 명령이 log
 [[record]]
 id = "ch02-attn-flops-per-layer-smollm2-135m-model"
 kind = "computed"
-command = "없음"
+command = "mie flops --model HuggingFaceTB/SmolLM2-135M --n-ctx-list 1,64,512 --attn-per-layer --table-out attn_flops.json"
 unit = "FLOPs"
-columns = []
-note = "명령 없음. 레이어당 어텐션 FLOPs를 내는 명령과 이름이 아직 없다."
+columns = ["n_ctx", "attention_per_layer"]
+note = "레이어당 어텐션 FLOPs = attention 항(4·L·n_ctx·H_q·d, 전체 레이어 합)/레이어 수 = 4·n_ctx·H_q·d. n-ctx 목록은 시퀀스 길이 예시(1, 64, 512)."
 
 [[record]]
 id = "ch02-attn-matrix-example-illustrative"
@@ -143,18 +143,18 @@ columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 [[record]]
 id = "ch03-gemv-resident-cpu"
 kind = "measured"
-command = "없음"
+command = "mie bench gemm --m 1 --size-mode resident"
 unit = "GB/s"
-columns = []
-note = "명령 없음. mie bench gemm은 정사각(M=K=N) 모양만 재고 M=1(GEMV) 진입점이 없다."
+columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
+note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC보다 작은 변). 실효 대역폭은 GB/s 열 값이다."
 
 [[record]]
 id = "ch03-gemm-peak-cpu"
 kind = "measured"
-command = "없음"
+command = "mie bench gemm --size-mode llc"
 unit = "GFLOP/s"
-columns = []
-note = "명령 없음. '큰 정방 GEMM'의 모양을 메모가 정하지 않았다. mie bench gemm의 단일 실행이 가장 가깝지만 확정이 아니다."
+columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
+note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모드 작업 집합 ≥ 2×LLC인 가장 큰 정사각 변, 변 상한 4096)을 골랐다. 값은 GFLOP/s 열이다."
 
 [[record]]
 id = "ch03-warmup-effect-cpu"
@@ -166,18 +166,18 @@ columns = ["iteration", "ns"]
 [[record]]
 id = "ch03-ridge-point-cpu"
 kind = "computed"
-command = "없음"
+command = "mie bench roofline --peak-gflops <GFLOP/s> --bandwidth-gbps <GB/s>"
 unit = "FLOP/byte"
 columns = []
-note = "명령 없음. inputs(ch03-copy-bw-cpu, ch03-gemm-peak-cpu)에서 증거 수집 도구가 파생한다. 공식은 mie/cost/roofline.py의 ridge_point."
+note = "스칼라. inputs(ch03-gemm-peak-cpu, ch03-copy-bw-cpu)의 값(GB/s 단위 그대로)을 <GFLOP/s>, <GB/s> 자리에 넣어 수집 때 돌린다. 공식은 ridge_point(π, β) = π/β."
 
 [[record]]
 id = "ch03-gemv-intensity-model"
 kind = "computed"
-command = "없음"
+command = "mie bench roofline --intensity --table-out gemv_intensity.json"
 unit = "FLOP/byte"
-columns = []
-note = "명령 없음. dtype별 M=1 연산 강도 공식은 sim/roofline.py의 operational_intensity에 있다."
+columns = ["dtype", "intensity"]
+note = "M=1 GEMV의 연산 강도가 K, N이 커질 때 수렴하는 값 2/b. fp32(0.5)와 bf16(1.0) 행."
 
 [[record]]
 id = "ch03-copy-bw-gpu"

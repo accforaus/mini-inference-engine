@@ -316,7 +316,7 @@ def test_f78_sampling_example_runs():
     """ch01-sampling-example-illustrative: 설명용 로짓과 온도별 확률 표가 돈다."""
     records = {r["id"]: r for r in _load()["record"]}
     rec = records["ch01-sampling-example-illustrative"]
-    result = _run_mie(shlex.split(rec["command"]))
+    result = _run_mie(shlex.split(rec["command"])[1:])
     assert result.returncode == 0, result.stderr
     lines = [ln for ln in result.stdout.splitlines() if ln.strip()]
     assert lines[0].split() == rec["columns"], lines[0]
@@ -327,7 +327,8 @@ def test_f78_sampling_example_runs():
         by_temp.setdefault(float(temp), []).append(float(prob))
     for temps_probs in by_temp.values():
         assert len(temps_probs) == 5, "온도별 로짓은 5개다"
-        assert abs(sum(temps_probs) - 1.0) < 1e-6, "온도별 확률의 합은 1이다"
+        # 표 값은 소수 6자리로 반올림하므로 합은 1에서 5×0.5e-6를 넘지 않는다.
+        assert abs(sum(temps_probs) - 1.0) < 5e-6, "온도별 확률의 합은 1이다"
 
 
 def test_f78_attn_flops_per_layer_runs(tmp_path):
@@ -381,7 +382,7 @@ def test_f78_ridge_point_runs():
     command = records["ch03-ridge-point-cpu"]["command"]
     assert "<GFLOP/s>" in command and "<GB/s>" in command, command
     command = command.replace("<GFLOP/s>", "8").replace("<GB/s>", "4")
-    result = _run_mie(shlex.split(command))
+    result = _run_mie(shlex.split(command)[1:])
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout.strip().splitlines()[-1])
     assert doc["value"] == 2.0, doc
