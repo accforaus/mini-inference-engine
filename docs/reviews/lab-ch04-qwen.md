@@ -185,3 +185,74 @@ deselected 2개는 gpu 표시 시험이다(`test_ch03_gpu.py::test_gemm_measure_
 - `mie/model/transformer.py`·`mie/model/attention.py`: F53이 `cache`·`start_pos`를 같은 파일에
   더한다. 이번 변경은 `_Block`의 두 줄과 `__init__`의 qk_norm 블록뿐이라 겹치는 줄이 적다.
 - `pyproject.toml`·`uv.lock`: transformers 5.25.0이 본 의존성으로 옮겨져 있다(6fd228f).
+
+## 독립 확인 r1
+
+대상: HEAD `64ffdfa`. 새 사본(`$HOME/tmp/ 아래 사본`)에서 실측했고 저자 트리는 고치지 않았다.
+
+판정: **CHANGES**. 중간 지적 3, 낮음 지적 2.
+
+### 시험 실측
+
+- 컨테이너 `uv run pytest -m "not gpu"` 2회(이미지 `mie:lab-ch04-qwen-review`, 대상 트리 `Dockerfile` 빌드):
+  - 1회차: `1 failed, 393 passed, 2 deselected in 67.99s`, exit 1
+  - 2회차: `1 failed, 393 passed, 2 deselected in 62.81s`, exit 1
+  - 실패는 `tests/test_public_docs.py::test_no_private_document_references` 하나다. 이 보고서 8행과 156행에 공개 문서 금지 낱말이 남아 있다(2건). 저자 절의 `394 passed`는 이 보고서를 더하기 전 `9bb90bf` 트리 기준이다.
+  - deselected 2개는 `@pytest.mark.gpu` 시험 2개이고 skip은 없다.
+- `uv run python sim/make_vectors.py --check`: exit 0(출력 없음).
+- 컨테이너 이름: `mie-lab-ch04-qwen-rev1-p2c`(전체 시험), `mie-lab-ch04-qwen-rev1-mut*`(뮤턴트), 모두 `--rm`으로 끝났다.
+
+### 뮤턴트
+
+새 사본에서 하나씩 넣고 `uv run`에 해당하는 `/app/.venv/bin/python -m pytest tests/test_ch04_qwen3_min.py -m "not gpu"`로 확인한 뒤 원복했다. 9개 중 7개가 죽고 2개가 살았다.
+
+| 번호 | 위치 | 뮤턴트 | 결과 |
+|---|---|---|---|
+| M1 | `mie/model/transformer.py` | qk_norm을 RoPE 뒤로 옮김(지정) | 2 failed (죽음) |
+| M2 | `mie/model/transformer.py` | `q = self.q_norm(q)` 제거(지정) | 2 failed (죽음) |
+| M3 | `mie/model/transformer.py` | qk_norm 순전파 분기 비활성화 | 2 failed (죽음) |
+| M4 | `mie/model/transformer.py` | view에 명시 `head_dim` 대신 `hidden_size // heads` | 2 failed (죽음) |
+| M5 | `mie/model/transformer.py` | RMSNorm eps를 `1e-5`로 변경 | 2 failed (죽음) |
+| M6 | `bench/run_ch04_alloc_delta.py` | `alloc_delta_record`의 value를 중앙값 대신 평균으로 | 5 passed (생존) |
+| M7 | `bench/run_ch04_alloc_delta.py` | CUDA 사용 불가 가드 제거 | 1 failed (죽음) |
+| M8 | `mie/model/transformer.py` | q_norm·k_norm 가중치 맞바꿈 | 2 failed (죽음) |
+| M9 | `mie/model/transformer.py` | `.bias` 키 가드 제거 | 5 passed (생존) |
+
+- 지정 뮤턴트(qk_norm의 투영 뒤·RoPE 앞 위치, q_norm 제거)는 모두 죽었다.
+- M6가 사는 이유: `test_alloc_delta_record_shape`의 표본 `[1000 + 7*i for i in range(30)]`이 등차수열이라 평균과 중앙값이 둘 다 1101.5다. `value`가 중앙값이라는 계약을 시험이 구분하지 못한다.
+- M9가 사는 이유: `.bias` 가드는 목표 목록 밖 추가 코드인데 이를 확인하는 시험이 없다. 가드가 사라져도 CPU 시험은 통과한다.
+
+### 메모 6절과 대조
+
+- 공개 API·시그니처: `Transformer.forward`는 티켓대로 시그니처를 바꾸지 않았다. `alloc_delta_record`와 진입점 옵션(`--model`, `--device cuda` 필수, `--dtype`, `--seq`, `--warmup 3`, `--repeat 30`, `--json`)은 메모 6.1·6.2와 같다.
+- 시험 이름: 메모 6.3이 `tests/test_ch04_qwen3_min.py`에 든 시험 7개 중 5개가 있다. `test_cli_generate_device_default_cpu`와 `test_cli_generate_device_cuda_unavailable_errors`는 없다. 저자 보고서 91~93행대로 `mie/cli.py`의 `--device` 시험이라 이번 티켓이 금지한 파일에 속한다.
+- 단언: `test_qwen3_tiny_random_matches_hf`는 메모 6.3과 티켓이 이르는 「레이어별 대조」를 하지 않고 최종 로짓만 비교한다. 시험 파일 첫머리 설명에도 「레이어별 대조」라 적혀 있다. `Transformer.forward(return_hidden=True)`의 hidden 목록을 쓰지 않는다.
+- `test_qwen3_qk_norm_before_rope`의 두 단언(항등 아닌 q_norm에서 출력 변화, HF 일치 0.0)과 `test_alloc_delta_cuda_unavailable_errors`의 단언(0 아닌 종료 코드, stderr 이유 한 줄, stdout 없음, 모델 읽기 전 종료)은 메모 6.3과 같다.
+- `test_alloc_delta_record_shape`는 메모 6.3의 키·`p95`·JSON 한 줄을 확인하지만 M6처럼 평균과 중앙값을 구분하지 못한다.
+
+### HF 대조 독립성
+
+- `tests/test_ch04_qwen3_min.py`는 시험 안에서 `transformers.models.qwen3.Qwen3ForCausalLM`(eager)과 우리 `Transformer`를 각각 만들어 같은 가중치로 따로 순전파한다.
+- `mie/`에서 `transformers`를 import하는 곳은 `mie/cli.py:192`, `mie/cli.py:284`뿐이고 둘 다 ch01/ch02 경로다. `mie/config.py`, `mie/model/*`, `mie/weights.py`, `mie/stats.py`, `bench/run_ch04_alloc_delta.py`에는 import가 없다. 새 Qwen3 대조는 `transformers`를 시험 쪽에서만 쓴다.
+
+### alloc_delta CUDA 시험의 조기 종료
+
+- `test_alloc_delta_cuda_unavailable_errors`는 `mie.models.snapshot`을 `AssertionError`로 바꿔 두고 `torch.cuda.is_available`을 거짓으로 한다. `bench/run_ch04_alloc_delta.py`는 43~46행 가드에서 return 1하므로 51~56행의 import와 `snapshot` 호출에 닿지 않는다. M7(가드 제거)에서 이 시험이 죽는 것으로 확인했다.
+
+### 허용 경로 밖 변경
+
+- F55 커밋(`0aae2b7`, `9bb90bf`, `b4ef7c6`, `64ffdfa`)의 변경 파일은 목표 경로와 `tests/test_ch04_qwen3_min.py`, `docs/reviews/lab-ch04-qwen.md`다.
+- 그 밖에 `mie/model/__init__.py` docstring 3줄이 `9bb90bf`에서 바뀌었다. 동작 변경은 아니다.
+
+### 지적
+
+중간 지적 3:
+
+1. 보고서 커밋 `64ffdfa`에서 전체 시험이 실패한다(`test_no_private_document_references`, 8행·156행). 2회 모두 exit 1이다. 보고서 문구를 고쳐야 한다.
+2. `test_qwen3_tiny_random_matches_hf`가 메모 6.3과 티켓이 요구한 레이어별 대조를 하지 않는다. hidden 목록을 HF와 위치별로 비교하는 단언을 더해야 한다.
+3. `test_alloc_delta_record_shape`가 `alloc_delta_record`의 중앙값 계약을 구분하지 못한다(M6 생존). 평균과 중앙값이 다른 표본으로 시험을 보강해야 한다.
+
+낮음 지적 2:
+
+1. `.bias` 가드가 목표 밖 추가 코드인데 시험이 없다(M9 생존).
+2. `mie/model/__init__.py` docstring 변경이 목표 경로 밖이다.
