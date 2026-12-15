@@ -53,8 +53,6 @@ def _validate_mie(tokens, errs, path, parser=None):
     sub_action = next(
         (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None
     )
-    if sub_action is None:
-        return
     opts = {o for a in parser._actions for o in a.option_strings}
     i = 0
     while i < len(tokens):
@@ -71,7 +69,7 @@ def _validate_mie(tokens, errs, path, parser=None):
                     and not tokens[i + 1].startswith("-")):
                 i += 1
             i += 1
-        elif tok in sub_action.choices:
+        elif sub_action is not None and tok in sub_action.choices:
             _validate_mie(tokens[i + 1:], errs, path + [tok], sub_action.choices[tok])
             return
         else:
@@ -98,7 +96,7 @@ def test_validate_mie_checks_leaf_subcommand_options():
     assert errs, "없는 하위 명령이 오류로 잡히지 않았다"
 
     errs = []
-    _validate_mie(["env", "--config", "models.toml"], errs, ["t.tape", "mie"])
+    _validate_mie(["kv-bytes", "--config", "models.toml"], errs, ["t.tape", "mie"])
     assert not errs, f"올바른 명령이 오류로 잡혔다: {errs}"
 
     errs = []
