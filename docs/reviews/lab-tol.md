@@ -1,0 +1,184 @@
+# lab-tol 보고서 (F73)
+
+- 브랜치: lab-tol (기준 bfafff3에서 시작)
+- 티켓: F73 (kb 저장소 docs/tickets/F73.md, 이 저장소 밖)
+- 목표: CI 실패 시험 `tests/test_ch04_kv_equivalence.py::test_cached_logits_match_nocache_fp32`의
+  허용 오차 상수(CACHE_LOGIT_TOL)가 「한 번 잰 값 그대로」라 러너마다 갈린다. 원인을 확정하고,
+  같은 방식으로 정한 상수를 전수 조사하고, 규칙을 정해 적용하고, 뮤턴트로 상한이 진짜 결함을
+  잡는지 확인한다.
+- 범위 준수: `mie/` 동작은 바꾸지 않았다. 시험 상수·주석·보고서만 바꿨다.
+
+## 1. 원인 확정: 스레드·백엔드별 최대 오차 분포
+
+측정 방법: 컨테이너 mie:lab-tol(docker build -t mie:lab-tol -f Dockerfile ., 로그
+$HOME/tmp/kb-F73-scan/build.log), torch 2.15.0+cpu, SmolLM2-135M fp32, FIXED_PROMPT(10토큰),
+N_TOKENS=64. 시험과 같은 흐름: prealloc greedy 생성 → 토큰열 고정 → teacher_forced_logits
+none vs prealloc → 위치별 로짓 최대 절대 오차. 설정당 3회 반복. 스크립트:
+$HOME/tmp/kb-F73-scan/scan.py, scan64.py(threads=64 보충), 로그 scan.log, scan64.log.
+
+| threads | 백엔드 | max_abs (반복 3회 모두 동일) |
+|---|---|---|
+| 1 | default | 5.245208740234375e-05 |
+| 1 | mkldnn-off | 5.245208740234375e-05 |
+| 2 | default | 5.4836273193359375e-05 |
+| 2 | mkldnn-off | 5.4836273193359375e-05 |
+| 4 | default | 5.4836273193359375e-05 |
+| 4 | mkldnn-off | 5.4836273193359375e-05 |
+| 64(장비 전체) | default | 4.8160552978515625e-05 |
+| 64(장비 전체) | mkldnn-off | 4.8160552978515625e-05 |
+
+- 로짓 크기 max |logit| = 37.33180618286133 (전 설정에서 동일).
+- 같은 설정 안에서 실행마다 값이 달랐는지: 아니오. 8개 설정 × 3회 모두 설정별로 고정된
+  한 값이었다(결정론적). 「같은 설정에서 실행마다 크게 다름」인 멈춤 조건에 해당하지 않는다.
+- GitHub Actions run 49499874653의 실패 값 5.626678466796875e-05는 로컬 분포
+  [4.816e-5, 5.484e-5] 밖에 있으나 같은 자릿수(로컬 최댓값의 1.026배)다. PL 가설대로
+  CPU·BLAS 경로(행렬곱 축소 순서)가 다른 러너에서 한 번의 실측보다 약간 큰 오차가 난 것으로
+  본다. CI를 다시 돌려 확인하지 않았다(티켓 금지). 로컬에서 재현되지는 않았다.
+- threads=64는 32개 물리 코어에 64스레드를 올려붙이는 과부하이므로 OpenMP spin 대기로
+  반당 100초를 넘는 느린 속도가 나왔다. 처음 띄운 컨테이너는 20분 넘게 한 반도 못 끝내
+  컨테이너 이름(kb-F73-scan-1)으로 stop하고, OMP_WAIT_POLICY=passive로 다시 띄웠다
+  (scan64.py). 대기 정책은 스레드 분할을 바꾸지 않으므로 부동소수 결과에 영향이 없다.
+  threads=1·2·4는 첫 컨테이너(scan.log)에서, threads=64는 scan64.log에서 뒀다.
+
+## 2. 「첫 실측 값」 방식으로 정한 허용 오차 전수 조사 (결정 Q6 방식)
+
+grep 명령: `grep -rn "Q6\|첫 실측" tests/ bench/ --include="*.py"` (2026-12-15, 505142b).
+
+| 파일:줄 | 상수 | 값 | 대조 대상 |
+|---|---|---|---|
+| tests/test_ch04_kv_equivalence.py:28 | CACHE_LOGIT_TOL | 5.4836273193359375e-05 → F73에서 변경 | none vs prealloc (fp32) |
+| tests/test_ch02_model_vs_hf.py:27-28 | HF_HIDDEN_TOL, HF_LOGITS_TOL | 0.0, 0.0 (비트 단위 일치) | 우리 엔진 vs HF eager (fp32) |
+| tests/test_ch02_cli.py:68 | HF_ATTN_TOL | 1.175437e-07 | attn-dump vs HF 어텐션 확률 (fp32) |
+| tests/test_ch04_qwen3_min.py:28,30 | QWEN3_TINY_LOGITS_TOL, QWEN3_TINY_HIDDEN_TOL | 0.0, 0.0 (비트 단위 일치) | 우리 엔진 vs HF (fp32, Qwen3 최소) |
+
+- bf16: 시험 상수로 고정하지 않았다(메모 결정: bf16은 레코드로만 남긴다).
+  bench/run_ch02_maxabs.py가 레코드용 명령이고, 첫 실측 레코드 값(hidden 최악 4.0,
+  로짓 0.53125, greedy 1/16)은 docs/reviews/lab-ch02.md:45에 있다.
+- 결정 Q4 계열(이 티켓의 「첫 실측」 방식과 다름, 목록에만 남김): 벡터 시험의
+  {"abs":0,"rel":0}(tests/test_vectors.py:42-49, fp64 기준 구현 대조), vectors/
+  attention_matrix.json의 1e-12(fp64 체인, tests/test_ch02_attention_matrix.py:31).
+- 위험 평가: 같은 방식의 상수 중 0.0 세 쌍(HF_HIDDEN_TOL·HF_LOGITS_TOL·QWEN3_TINY_*)과
+  1.175437e-07은 이번 CI 실패와 같은 구조의 위험(비트 단위 일치·한 번의 실측에 의존)을
+  안고 있다. 이 티켓의 범위는 CACHE_LOGIT_TOL이므로 손대지 않았고 「질문」 1에 적었다.
+- 참고(결정 Q6 방식은 아니지만 같은 부동소수 대조): tests/test_ch04_cache_impl.py:118의
+  rtol=0, atol=0(cat과 prealloc 비트 단위 일치)도 러너에 따라 갈릴 수 있는 자리다.
+
+## 3. 규칙과 새 상수
+
+규칙(F73): fp32 허용 오차 = max((a) eps_fp32 × 로짓 크기 × 레이어 수,
+(b) 2 × 스레드 설정별 실측 최댓값) 중 큰 쪽.
+
+- (a) = 2^-23 × 37.33180618286133 × 30 = 1.3350894278119085e-04.
+  근거: none/prealloc 차이는 같은 수의 행렬곱을 다른 축소 순서로 돌려 생기는 오차이고,
+  레이어마다섭동은 eps × 출력 크기에 비한다. 실측 최악(5.4836e-5)은 12.3×eps×scale이고,
+  30레이어 상한은 그 값의 약 2.4배다. CI 실패 값의 2.37배다.
+- (b) = 2 × 5.4836273193359375e-05 = 1.0967254638671875e-04. 기계 간 변이를
+  실측 분포의 2배 여유로 덮는 하한.
+- 규칙 값 = max(a, b) = 1.3350894278119085e-04. 1번 표의 모든 값(최대 5.4836e-5)과
+  CI 실패 값(5.6267e-5)이 모두 안에 든다.
+- 적용: tests/test_ch04_kv_equivalence.py에서 CACHE_LOGIT_TOL을 규칙 계산식으로
+  바꾸고, 계산값이 1.3350894278119085e-04로 고정되는지 모듈 수준 단언을 넣었다.
+  근거 상수(LOCAL_SCAN_WORST, CI_RUN_WORST, LOGIT_SCALE, N_LAYERS)는 리터럴로 박아
+  두었다. 머리 주석과 이 보고서에 규칙·근거를 적었다.
+- TDD: RED 커밋 e38454d(규칙 시험 추가, 옛 상수로 실패 확인:
+  「허용 오차 5.4836273193359375e-05가 규칙 상한 0.00013350894278119085 미만」),
+  GREEN 커밋 505142b(상수 변경, 파일 전체 8 passed).
+
+## 4. 뮤턴트 확인: 새 상한이 진짜 결함을 잡는가
+
+방법: 저장소 사본에 뮤턴트를 넣고 같은 측정 흐름(scan_mut.py, 스레드 4, 2회)으로
+최대 오차를 잤다. 뮤턴트 파일은 $HOME/tmp/kb-F73-mut/(이미지 파일을 파일 단위 마운트로
+교체, mie/ 저장 트리 자체는 건드리지 않음).
+
+| 뮤턴트 | 변경 | max_abs | 새 상한(1.335e-4) 대비 |
+|---|---|---|---|
+| M1 마지막 위치 K를 0으로 | contiguous.py view()가 마지막 위치 K 하나를 0으로 클론해attention에 전달 | 4.170722484588623 (2회 동일) | 약 31,000배 |
+| M2 RoPE 위치를 하나 밀기 | transformer.py 캐시 판에서 K의 RoPE 위치만 +1 | 26.17276954650879 (2회 동일) | 약 196,000배 |
+| M3 캐시를 한 칸 late 쓰기 | contiguous.py prealloc 쓰기를 start+1로, 위치 0은 0으로 남김( generate.py의 teacher_forced 캐시 max_seq도 +1) | 49.00674819946289 (rep0), NaN (rep1) | 약 367,000배 |
+
+세 뮤턴트 모두 새 상한보다 여러 자릿수(4~5자릿수) 크다. 상한을 2.4배 키워도 진짜
+결함은 여전히 잡힌다.
+
+설계 과정에서 고친 것: 처음에는 캐시 판 전체의 RoPE 위치를 +1 밀는 뮤턴트를 만들었는데,
+RoPE가 상대 위치에만 의존하므로 Q·K를 같이 미는 것은 수학적 no-op이라 오차가 그대로
+5.44e-5로 나왔다. K의 위치만 미는 방식으로 고쳐 26.2이 됐다. M3 첫 구현은 _len에 패딩
+한 칸을 매 스텝 더해 위치가 계속 어긋나 캐시 초과 오류가 났고, 논리 토큰 수를 따로
+세는 방식으로 고쳤다.
+
+## 5. 컨테이너 시험
+
+방법: 이미지를 현재 커밋(505142b)에서 다시 빌드(`docker build -t mie:lab-tol -f Dockerfile .`,
+로그 $HOME/tmp/kb-F73-run/rebuild.log)하고, README 방식으로 컨테이너 안에서 돌렸다.
+전체 시험을 스레드 1과 장비 전체(64)로 각각 돌리기 위해 pytest 플러그인
+($HOME/tmp/kb-F73-run/kbthread.py, 저장소에 포함하지 않음)로 torch.set_num_threads 호출의
+대상을 맞췄다. 시험 파일의 engine 픽스처는 스레드 4를 강제하지만, 플러그인이 그 호출까지
+1 또는 64로 맞춘다.
+
+첫 시도(저장소 워크트리를 /lab으로 마운트하고 -w /lab)에서는 환경에 묶인 시험 3건이
+실패했다: test_safe_directory_lists_exact_paths_only(워크트리 gitdir이 컨테이너 안에서
+잡히지 않음), test_uv_run_works_for_other_uid·test_pytest_cache_is_writable_for_other_uid
+(마운트된 /lab에서 uv가 새 .venv를 만들어 mie를 못 찾음, .venv는 mv로 치움).
+이 3건은 스레드·F73과 무관한 실행 방식 부산물이라, README 방식(이미지 안 /app, 마운트 없음)으로
+다시 돌렸다. 로그 $HOME/tmp/kb-F73-run/pytest-final.log.
+
+| 실행 | 스레드 | 결과 | exit |
+|---|---|---|---|
+| RUN A | 1 (플러그인) | 1 failed, 596 passed, 2 deselected (140.16s) | 1 |
+| RUN B | 64 = 장비 전체 (플러그인, spin 대기) | 14분 넘게 한 지점도 진행되지 않아 컨테이너 이름(kb-F73-pytest-t64)으로 stop | 137(강제 종료) |
+| RUN B2 | 64 = 장비 전체 (플러그인, OMP_WAIT_POLICY=passive) | 597 passed, 2 deselected (630.93s) | 0 |
+| CHECK | - | sim/make_vectors.py --check | 0 (출력 없음) |
+
+- 64스레드는 32개 논리 코어에서 OpenMP spin 대기로 과부하가 생겨 전체 시험이 사실상
+  멈춘 수준이었다. 스캔 때와 같은 이유로 passive로 다시 돌렸다(B2). 대기 정책은 스레드
+  분할을 바꾸지 않으므로 부동소수 결과에 영향이 없다. 로그 pytest-final.log(RUN A, B),
+  pytest-t64b.log(B2).
+
+- RUN A의 실패 1건: tests/test_ch02_cli.py::test_cli_attn_dump_matches_hf_attentions.
+  layer 0 head 0 max_abs=1.665770787973031e-07 > HF_ATTN_TOL=1.175437e-07.
+  이 상수 역시 결정 Q6 「첫 실측 값 그대로」(스레드 4에서 첫 실측)라 스레드 1에서 갈린다.
+  F73 범위(CACHE_LOGIT_TOL) 밖이라 고치지 않고 「질문」 1에 적었다. F73이 건드린
+  CACHE_LOGIT_TOL을 쓰는 시험은 스레드 1에서 모두 통과했다.
+- make_vectors --check: 이미지의 /app 소스로 exit 0(출력 없음), 워크트리 마운트 실행으로도
+  exit 0을 각각 확인했다.
+
+## 저자 절
+
+- 작업: 메인 에이전트(이 저장소의 lab-tol worktree). RED→GREEN 커밋만 올렸다.
+- 커밋: e38454d(RED), 505142b(GREEN), 보고서 커밋(이 파일).
+- 시험 출력 줄:
+  - RED 확인: 「AssertionError: 허용 오차 5.4836273193359375e-05가 규칙 상한 0.00013350894278119085 미만」, 1 failed
+  - GREEN(파일 전체): 「8 passed in 17.84s」
+  - RUN A(스레드 1): 「1 failed, 596 passed, 2 deselected in 140.16s (0:02:20)」, exit 1
+  - RUN B2(스레드 64): 「597 passed, 2 deselected in 630.93s (0:10:30)」, exit 0
+  - CHECK: exit 0, 출력 없음
+- 넘길 것:
+  1. RUN A에서 실패한 test_cli_attn_dump_matches_hf_attentions는 F73 범위 밖이다.
+     질문 1로 넘긴다.
+  2. 첫 시도(워크트리 /lab 마운트)에서 실패한 환경 의존 시험 3건(test_safe_directory...,
+     test_uv_run_works_for_other_uid, test_pytest_cache_is_writable_for_other_uid)은
+     실행 방식 부산물이고 README 방식(/app)에서는 통과한다. 저장소 결함이 아니다.
+  3. .venv 부산물은 $HOME/tmp/kb-removed/lab-tol-venv-*로 mv했다.
+- 질문:
+  1. 결정 Q6 「첫 실측 그대로」 방식으로 정한 다른 상수들도 같은 구조의 위험을 안고 있다.
+     실측: HF_ATTN_TOL=1.175437e-07은 스레드 1에서 1.665770787973031e-07로 실패했다
+     (RUN A). HF_HIDDEN_TOL·HF_LOGITS_TOL·QWEN3_TINY_LOGITS_TOL·QWEN3_TINY_HIDDEN_TOL은
+     0.0(비트 단위 일치), tests/test_ch04_cache_impl.py:118의 rtol=0·atol=0도 그렇다.
+     F73 규칙을 이 상수들에도 적용할지(각각 새 실측·재승인 필요) 결정이 필요하다.
+     이 티켓은 CACHE_LOGIT_TOL만 범위 삼았다.
+  2. 「장비 전체」의 정의: 이 장비는 논리 코어 64, torch 기본 스레드 32(물리 코어 수)다.
+     전체 시험을 64스레드로 돌리면 과부하로 매우 느리므로 passive 대기로 돌렸다.
+     「장비 전체」를 torch 기본(32)으로 볼지 확인이 필요하다.
+
+## 속도 기록
+
+- 시작: 2026-12-15 08:40 UTC 전후(티켓·병행 규칙 읽기)
+- 끝: 2026-12-15 09:55 UTC(보고서 커밋 직전)
+- 끊긴 턴 수: 0(백그라운드 작업은 1~2분 간격 로그 확인으로 이어 감)
+- 오래 걸린 곳: threads=64 측정·전체 시험은 32개 논리 코어에 64스레드를 올려붙이는
+  과부하이므로 spin 대기에서는 진행이 거의 없다. 두 차례 컨테이너를 이름으로 멈추고
+  OMP_WAIT_POLICY=passive로 다시 돌렸다(부동소수 결과에 영향 없음).
+
+## merge 때 겹칠 파일
+
+- tests/test_ch04_kv_equivalence.py (상수·주석·새 시험)
+- docs/reviews/lab-tol.md (신규)
