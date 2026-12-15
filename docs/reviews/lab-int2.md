@@ -418,3 +418,69 @@ ci.yml 4단계 명령(같은 실행 서식):
 - 시작: 2026-12-15 약 06:00 UTC(지시서 읽기), 끝: 이 보고서 커밋 시각(`git log`의 끝 커밋 시각을 따른다).
 - 끊긴 턴: 0회.
 - 컨테이너 실측 19회(이미지 빌드 1회 포함) 전부 exit 0.
+
+## 독립 확인 r1 (F68)
+
+확인 대상은 작업 폴더의 `fd90d28`(기준 `bbf1e7e`, F64 APPROVE 끝)이다. 새 사본을 `$HOME/tmp/` 아래에 따로 두고 시험·뮤턴트·명령을 돌렸으며, 저자 작업 폴더는 이 절을 더하는 커밋 밖에 건드리지 않았다. 컨테이너는 사본의 바뀐 코드 파일을 읽기 전용으로 덮어 쓰는 `mie:lab-F68-check-1` 이미지를 썼고, 네 파일(`sim/attention_matrix.py`, `mie/model/attention.py`, `mie/model/layers.py`, `mie/cli.py`)의 md5가 사본과 이미지에서 같음을 먼저 확인했다.
+
+판정: **APPROVE** (높음 0·중간 0·낮음 1)
+
+### 병합과 범위 확인
+
+- 병합 `fd90d28`은 부모 `bbf1e7e`(lab main)·`c546c68`(lab-ch02-cli)이고, `git show --cc`에 결합 diff가 없다. 충돌 없이 자동 병합됐다.
+- 기준 대비 병합이 더한 경로는 3개(`docs/reviews/lab-ch02-cli.md` 신규, `mie/cli.py` 변경, `tests/test_ch02_cli.py` 신규)이고 허용 경로 밖은 0개다.
+- `mie/cli.py`는 기준 대비 +75/−6로, F63의 `--engine` 가드(323~326행), mie/HF 분기(387행), 신규 `_cmd_attn_dump`(428행), generate·attn-dump 서브파서(585·614행)가 들어왔다.
+- 시험 정의 수는 `git grep '^def test_'` 기준 279(`bbf1e7e`)→284(`fd90d28`)로, 늘어난 5개는 새 파일 `tests/test_ch02_cli.py`의 정의다. 줄어든 시험은 없다.
+- `tests/test_ch02_cli.py`는 blob `e49b944`로 F63 부모와 현재가 동일하다. 병합이 이 파일을 손상하지 않았다.
+
+### 시험과 명령 실측
+
+컨테이너 `uv run pytest -m "not gpu"` 2회:
+
+```
+1회차(컨테이너 mie-lab-F68-check-test1): 588 passed, 2 deselected in 77.07s exit=0
+2회차(컨테이너 mie-lab-F68-check-test2): 588 passed, 2 deselected in 74.33s exit=0
+```
+
+`uv run python sim/make_vectors.py --check` 2회: 각각 exit=0(표준 출력 없음, 벡터 일치).
+
+ch02 실습·ci.yml 4단계·메모 6.6절 computed 5개를 컨테이너에서 그대로 실행해 종료 코드를 확인했다.
+
+| 구분 | 명령 | 결과 |
+|---|---|---|
+| ch02 실습 | `mie generate --engine mie`, `mie attn-dump --layer 0 --head 0` | 둘 다 exit 0 |
+| ci.yml 4단계 | generate temp0 greedy, 생성 반복 동일성 diff, ch01 시험 2파일, mie env, bench bandwidth --quick, bench gemm --sweep --size-mode llc --quick, kv-bytes 직접 세기 | 7개 전부 exit 0 |
+| computed 5개 | c1~c5 kv-bytes | 5개 전부 exit 0 |
+
+생성 반복 동일성은 같은 명령을 두 번 돌려 stdout을 diff한 결과다. exit 0으로 두 출력이 완전 일치했다. computed 5개의 확인 값: c1 표 4행(16→368640, 32→737280, 48→1105920, 64→1474560 B), c2 표 7행(1024→150994944 … 40960→6039797760 B), c3 explicit 128/114688 B·derived 64/57344 B, c4 `{"value": 3, "unit": "배"}`, c5 `{"value": 63668, "unit": "token"}`. `--table-out` 파일 `kv_bytes.json`·`head_dim.json`은 열쇠·칸 구조의 유효한 JSON으로 생성됐다.
+
+### 뮤턴트 실측
+
+핵심 계산 함수 7개와 충돌 파일 `mie/cli.py` 5곳에 뮤턴트 12개를 하나씩 넣어 사본에서 컨테이너를 돌려 시험이 죽는지 확인하고 매번 복원했다. rc=1(실제 단언 실패)을 죽음으로 보고, arg 파싱 오류(exit 4)는 죽음에서 제외했다.
+
+| 번호 | 위치 | 변이 | 죽음 시험 |
+|---|---|---|---|
+| M1 | sim/attention_matrix.py | scaled_dot_scores의 나눗셈을 곱셈으로 | test_ch02_attention_matrix |
+| M2 | mie/model/attention.py | causal 마스크의 -inf를 0으로 | test_ch02_attention_matrix |
+| M3 | mie/model/attention.py | softmax_rows의 온도를 2배 | test_ch02_attention_matrix |
+| M4 | mie/model/layers.py | repeat_kv의 reshape 개수 | test_ch02_attention |
+| M5 | mie/model/layers.py | rotate_half의 부호 제거 | test_ch02_rope |
+| M6 | mie/model/attention.py | attention_naive의 스케일 | test_ch02_attention |
+| M7 | mie/model/layers.py | group_kv_heads의 //를 *로 | test_ch02_attention_matrix |
+| C1 | mie/cli.py | HF 가드를 if False로 | test_engine_hf_with_cache_is_error |
+| C2 | mie/cli.py | attn-dump의 kv_head //를 %로 | test_cli_attn_dump_matches_hf_attentions |
+| C3 | mie/cli.py | attn-dump 구분자를 tab→space | test_cli_attn_dump_rows_sum_to_one |
+| C4 | mie/cli.py | mie forward 인자 2개 빠뜨림 | test_generate_engine_mie_matches_ch01 |
+| C5 | mie/cli.py | --engine choices에 other 추가 | test_generate_engine_rejects_unknown_choice |
+
+생존 뮤턴트는 0개다. 복원 뒤 사본의 `git status`는 비었고, 네 바뀐 파일의 md5는 baked 값과 동일했다(`sim/attention_matrix.py` 20470f5, `mie/model/attention.py` 4de3b17, `mie/model/layers.py` febdb19, `mie/cli.py` 7708659).
+
+### 지적
+
+낮음 1. 지시서의 지연 명령 `mie generate --cache-impl none,cat,prealloc --interleave --warmup 0 --repeat 2 --timing`은 설치본이 거둔다(`mie/cli.py` 635행 `--timing은 --table-out과 함께 써야 하다`). `--table-out` 없이 지시서 그대로 돌리면 exit 2(인자 오류)이고, 붙이면 exit 0이다. 저자 보고서 「넘릴 것」 1에 이미 적힌 항목으로, 이 창에서도 실측해 옳음을 확인했다. 다음 티켓부터는 명령에 `--table-out <이름>`을 적는 편이 맞다.
+
+### 확인 범위
+
+- 하지 않은 것: GPU 표시 시험 2건(deselected)은 돌리지 않았다. push·병합·배포는 하지 않았다.
+- 뮤턴트는 각 대상 시험 묶음만 돌려 죽음을 확인했고 변이마다 전체 시험을 돌리지는 않았다.
+- 이 절을 커밋한 뒤 같은 이미지에서 `uv run pytest -m "not gpu"`를 1회 더 실행해 녹색을 확인한다(결과는 판정 보고에 적는다).
