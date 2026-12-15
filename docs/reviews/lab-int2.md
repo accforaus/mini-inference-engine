@@ -75,6 +75,13 @@ c6 mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens
 
 두 갈래의 커밋 메시지가 적힌 F55(lab-ch04-qwen)은 아직 리뷰 중이라 병합하지 않았다(지시서대로 뒤 티켓).
 
+공개 문서 검사(`uv run pytest tests/test_public_docs.py -q`, 보고서 파일을 이미지에 마운트해 실행) 2회:
+
+```
+1회차(컨테이너 mie-lab-int2-docs): 1 failed, 196 passed exit=1 - 보고서가 비공개 도구 이름을 3줄 인용해 적발됨(22·23·32행)
+2회차(컨테이너 mie-lab-int2-docs2): 197 passed in 9.41s exit=0 - 낱말 없는 설명으로 고친 뒤 재실행
+```
+
 ## 넘길 것
 
 1. 커밋 `e9e67ef`의 메시지에 비공개 도구 이름 낱말이 들어 있다(병합 1을 커밋하는 시점에 이 낱말이 해시 목록에 있다는 것을 몰랐다). 커밋 메시지는 파일 검사가 스캔하지 않아 시험은 통과하지만, 티켓의 공개 규칙(커밋 메시지에 비공개 이름 쓰지 않기)에 어긋난다. 히스토리 갱신(amend·force)은 금지 규칙이라 그대로 두고 이 절에 남긴다. 리뷰 창에서 이력 정리가 필요하면 PL이 판단한다.
@@ -87,5 +94,5 @@ c6 mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens
 ## 속도 기록
 
 - 시작: 2026-12-15 04:12 UTC(첫 저장소 확인 명령)
-- 끝: 2026-12-15 05:3x UTC(보고서 커밋과 공개 문서 검사)
+- 끝: 2026-12-15 05:22 UTC(공개 문서 검사 재실행 통과와 보고서 최종 커밋)
 - 끊긴 턴 수: 0(한 턴에서 계속 이어 감)
