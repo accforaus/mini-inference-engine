@@ -66,3 +66,59 @@
 - 시작: 2026-12-15 02:36 UTC 무렵(티켓·메모 읽고 fixture 내려받기).
 - 끝: 2026-12-15 02:45 UTC 무렵(보고서 커밋·하트비트).
 - 끊긴 턴 수: 0. 백그라운드 셸을 돌린 뒤에는 1분 간격 로그 확인으로 이어 갔다.
+
+## 리뷰 r1 (적대적 리뷰, 모델 Ornith 1.5 122B)
+
+- 대상: 브랜치 `lab-kv-calc`, 끝 SHA `2a9ef47`, 기준 `d010423`. 새 clone `$HOME/tmp/kb-F44-review-1`에서 실측. 대상 트리는 읽기만 하고 코드는 고치지 않음. 이미지 `docker build -t mie:lab-kv-calc -f Dockerfile .`(clone에서 빌드). 모든 시험은 컨테이너 안에서 돌림.
+- 판정 근거는 아래 실측 명령·출력·뮤턴트 표·시험 수로 남겼다. 건너뜀은 없음.
+
+### (1) 메모 시그니처·시험 이름·단언 대조
+
+- 메모 6.2절 시그니처 6종(`kv_bytes_for`, `kv_bytes_per_token`, `weight_bytes`, `max_context_for_budget`, `KV_REPORT_SEQS=(16,32,48,64)`, `SEQ_QWEN3_8B`)·4.2절 `ModelConfig` 필드 13개와 `from_hf`·6.2절 sim 함수 2종(`kv_bytes_per_token`, `max_context_for_budget`): 설치본과 동일. 위치 — `mie/cost/memory.py` 23·26·29·40·49·61행, `mie/config.py` 20·34·35·38행, `sim/kv_cache.py` 70·76행.
+- 메모 6.3절 `test_ch04_kv_bytes.py` 시험 19개 중 함수·CLI로 돌 수 있는 17개 모두 존재하고 단언이 메모와 일치. `test_gqa_vs_mha_ratio`는 H=9/H_kv=3→3, `test_max_context_inverts_kv_bytes`는 24·2^30을 포함한 세 예산, `test_weight_bytes_matches_index_total`은 16_381_470_720으로 설치본이 실제 HF 체크포인트 크기와 정수 일치.
+- 메모 4.3절 `ModelConfig` 시험도 존재(`test_config.py`). rope_theta 네 규칙(두 형식 일치/누락 오류/non-default/층별 dict)을 네 시험으로 세분화.
+- 명목 차이(모두 지시서「만들지 않는 것」때문, 저자「넘길 것」에 기록됨, 범위 밖 항목):
+  - `test_cli_kv_bytes_model_matches_ints` → `test_cli_kv_bytes_config_matches_ints`(`--model` 미구현이라 `--config` vs 정수 인자로 줄임)
+  - `test_cli_kv_bytes_seq_list_table` / `test_cli_head_dim_table_two_rows` → stdout 버전(`--table-out` 미구현)
+  - `test_config_reads_hf_saved_config`(transformers), `test_cache_nbytes_equals_formula` / `test_prealloc_allocated_vs_used`(torch `ContiguousKVCache`), `test_kv_report_seqs_reachable`(ch01 `FIXED_PROMPT_TOKENS`, `mie/prompts.py` 미존재 확인) → 전부 해당 단계로 넘김. 실행 가능한 시험을 빠뜨린 것이 아님.
+
+### (2) 뮤턴트 (핵심 함수 6개, 각 1개 — 최소 5개 초과)
+
+clone 소스 한 줄을 바꿔 컨테이너에서 관련 시험을 돌려 죽는지 확인.
+
+| # | 파일:줄 | 함수 | 뮤턴트 | 죽은 시험(예) | 결과 |
+|---|---|---|---|---|---|
+| M1 | sim/kv_cache.py:51 | kv_bytes | `2*L`→`3*L` | test_kv_bytes_smollm2_by_hand, qwen3_8b_by_hand, … (8 실패) | 잡음 |
+| M2 | sim/kv_cache.py:73 | kv_bytes_per_token | `2*L`→`4*L` | test_per_token_excludes_batch, test_kv_cache_vectors_match (4 실패) | 잡음 |
+| M3 | sim/kv_cache.py:90 | max_context_for_budget | floor→`+1` | test_max_context_inverts_kv_bytes, 벡터 재계산 (2 실패) | 잡음 |
+| M4 | mie/cost/memory.py:84 | weight_bytes | tied 조건 반전 | test_weight_bytes_counts_tied_embedding_once, test_weight_bytes_matches_index_total (2 실패) | 잡음 |
+| M5 | mie/config.py:105 | _rope_theta | 누락 시 10000 채움 | test_config_rope_theta_missing_is_error (1 실패) | 잡음 |
+| M6 | mie/config.py:81 | _head_dim | 명시값 무시(`return value`→`pass`) | test_config_head_dim_explicit_wins (1 실패) | 잡음 |
+
+모든 뮤턴트가 시험에 잡힘(6/6). M5는 메모가 "기본값 10000으로 채우지 않는다"고 강제한 규칙을 고정함을 확인.
+
+### (3) 허용 경로 밖 변경
+
+- `d010423..2a9ef47` 변경 16개 파일 전부가 지시서 허용 경로 안(`pyproject.toml`·torch 파일·`models.py`·`report.py`·`--table-out` 없음). 4개 저자 커밋(`593da02` RED, `eda5ef3` GREEN, `7b46003`, `82ec77f`)의 경로 목록도 동일 집합. 작업 트리 깨끗(`git status` 청정), HEAD `2a9ef47`.
+
+### (4) 컨테이너 실측
+
+- `uv run pytest -m "not gpu"` 2회: 모두 `263 passed, 1 warning`, exit 0 (10.45s / 10.77s). 저자 기록(263 passed)과 일치.
+- `uv run python sim/make_vectors.py --check`: exit 0 (바이트 일치, 낡은 파일 없음).
+
+### (5) fixture sha256 (토큰 없이 받음)
+
+- 4개 fixture 모두 커밋 파일의 sha256이 저자 표와 일치하고, 메모 고정 revision에서 HF 토큰 없이 받은 원본과 바이트 단위로 동일:
+  - `qwen3-8b/config.json` (b968826) `f7c4eadf…447c30`
+  - `qwen3-8b/model.safetensors.index.json` (b968826) `f9fdbcb9…db1bc`
+  - `smollm2-135m/config.json` (93efa2f) `1d556eab…3843`
+  - `qwen3-0.6b/config.json` (c1899de) `660db3b7…27dd`
+
+### 넘길 것 (merge 시)
+
+- merge 때 겹칠 파일: `mie/config.py`(ch02에서 RMSNorm/RoPE 등 추가 시 충돌 가능), `mie/cli.py`, `mie/cost/memory.py`, `sim/make_vectors.py`, `vectors/kv_cache.json`, `tests/test_vectors.py`, `tests/fixtures/configs/*`. ch01~ch03은 현재 이 파일들을 안 건드려 충돌 가능성은 낮으나 ch02의 config.py 추가는 주의.
+- 안 한 것: torch/transformers 시험(`test_ch04_kv_equivalence.py`·`cache_impl.py`·`qwen3_min.py`), GPU 레코드, `--model` 내려받기, `--table-out` 표 파일은 F44 범위가 아니거나 미구현이라 검증하지 못함(저자도「넘길 것」에 기록).
+
+### 질문
+
+- 없음. HIGH·MEDIUM 없이 APPROVE.
