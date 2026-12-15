@@ -473,8 +473,8 @@ def test_build_rec_image_comment_names_the_flag():
 
 
 # --- 비공개 이름은 해시로만 둔다 ---
-EXPECTED_NAME_HASH_COUNT = 772
-EXPECTED_NAME_HASH_DIGEST = "122e1888c6384767ba926bb44c291d381a42abde17e6968a7824e3d62a258a34"  # 파일 전체의 sha256. 해시를 지우거나 바꾸면 실패한다
+EXPECTED_NAME_HASH_COUNT = 784
+EXPECTED_NAME_HASH_DIGEST = "fafdd8c87384029a594e740166bdb0004cd7415e08a6c7b74617ca13c6806e3f"  # 파일 전체의 sha256. 해시를 지우거나 바꾸면 실패한다
 
 
 def test_name_hash_file_is_hex_sorted_unique_and_pinned():
