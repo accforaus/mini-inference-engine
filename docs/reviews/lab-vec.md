@@ -260,3 +260,8 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
 - 임시 파일: `$HOME/tmp/kb-F79-fix1-scratch/`(로그·진단 스크립트),
   `$HOME/tmp/kb-F79-fix1-m7/`(m7 사본), `$HOME/tmp/kb-F79-fix1-prefix/`
   (수정 전 사본). 컨테이너는 `mie-labvec-fix1-*` 이름으로 돌리고 모두 지웠다.
+
+### 최종 재시험(보고서 절 포함 커밋 `631e418` 이후)
+
+- 이미지 재빌드 후 전체 pytest 1회: `614 passed, 2 deselected in 121.44s`(exit 0).
+- `uv run python sim/make_vectors.py --check`: exit 0.
