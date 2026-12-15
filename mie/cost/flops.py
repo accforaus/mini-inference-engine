@@ -1,4 +1,6 @@
-"""decode 한 단계의 순전파 FLOPs. 행렬곱만 센다.
+"""decode 한 단계의 순전파 FLOPs와 일반 행렬곱 비용. 행렬곱만 센다.
+
+`matmul_flops`·`matmul_bytes`는 모양 (m, n, k)와 원소 바이트만 받는 ch03 벤치용 순수 함수다.
 
 `model_forward_flops`의 입력 `cfg_like`는 다음 정수 필드를 가진 객체다(이름이 같으면 어떤 객체든 된다):
 `n_layers`, `hidden_size`, `num_attention_heads`, `num_key_value_heads`, `head_dim`,
@@ -6,7 +8,7 @@
 묶인 임베딩이어도 매 토큰 실행되므로 항상 센다.
 """
 
-__all__ = ["model_forward_flops"]
+__all__ = ["model_forward_flops", "matmul_flops", "matmul_bytes"]
 
 
 def model_forward_flops(cfg_like, *, n_ctx: int) -> dict[str, int]:
@@ -47,3 +49,29 @@ def model_forward_flops(cfg_like, *, n_ctx: int) -> dict[str, int]:
         "attention": attention,
         "total": two_n + lm_head + attention,
     }
+
+
+def _check_dim(name: str, value: object) -> int:
+    # bool은 int의 하위형이라 따로 막는다.
+    if type(value) is not int:
+        raise TypeError(f"{name}는 int여야 한다: {value!r}")
+    if value < 1:
+        raise ValueError(f"{name}는 1 이상이어야 한다: {value}")
+    return value
+
+
+def matmul_flops(m: int, n: int, k: int) -> int:
+    """C(m×n) = A(m×k)·B(k×n)의 FLOPs: 2MNK. 곱셈-덧셈 하나를 2 FLOPs로 센다."""
+    for name, value in (("m", m), ("n", n), ("k", k)):
+        _check_dim(name, value)
+    return 2 * m * n * k
+
+
+def matmul_bytes(m: int, n: int, k: int, elem_bytes: int) -> int:
+    """C(m×n) = A(m×k)·B(k×n)이 주 메모리와 계산 단위 사이에서 움직이는 바이트 수: (MK + KN + MN)·b.
+
+    A·B·C를 한 번씩만 왕복한다고 세는다(재사용·타일링으로 줄어든 양은 세지 않는다).
+    """
+    for name, value in (("m", m), ("n", n), ("k", k), ("elem_bytes", elem_bytes)):
+        _check_dim(name, value)
+    return (m * k + k * n + m * n) * elem_bytes

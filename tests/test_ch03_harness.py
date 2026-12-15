@@ -35,8 +35,8 @@ def test_measure_calls_sync_around_each_sample():
     def sync():
         events.append("sync")
 
-    harness.measure(fn, warmup=2, repeat=4, sync=sync)
-    assert events == ["call"] * 2 + ["sync", "call", "sync"] * 4
+    harness.measure(fn, warmup=2, repeat=10, sync=sync)
+    assert events == ["call"] * 2 + ["sync", "call", "sync"] * 10
 
 
 def test_collect_env_keys():
