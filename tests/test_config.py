@@ -19,6 +19,19 @@ QWEN3_8B = FIXTURES / "qwen3-8b" / "config.json"
 QWEN3_06B = FIXTURES / "qwen3-0.6b" / "config.json"
 
 
+# from_hf가 요구하는 최소 구성. rope_theta 형식 시험은 이 구성에 rope 형태만 더해 바꾼다.
+BASE_CONFIG = {
+    "vocab_size": 1000,
+    "hidden_size": 64,
+    "intermediate_size": 128,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-06,
+    "max_position_embeddings": 2048,
+}
+
+
 def write_config(tmp_path, doc):
     p = tmp_path / "config.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -47,10 +60,10 @@ def test_config_reads_directory_or_file(tmp_path):
 
 
 def test_config_rope_theta_two_forms(tmp_path):
-    top = write_config(tmp_path / "top", {"rope_theta": 500000})
+    top = write_config(tmp_path / "top", {**BASE_CONFIG, "rope_theta": 500000})
     nested = write_config(
         tmp_path / "nested",
-        {"rope_parameters": {"rope_type": "default", "rope_theta": 500000}},
+        {**BASE_CONFIG, "rope_parameters": {"rope_type": "default", "rope_theta": 500000}},
     )
     assert ModelConfig.from_hf(top).rope_theta == 500000
     assert ModelConfig.from_hf(nested).rope_theta == 500000
@@ -59,7 +72,9 @@ def test_config_rope_theta_two_forms(tmp_path):
 def test_config_rope_theta_two_forms_must_agree(tmp_path):
     p = write_config(
         tmp_path,
-        {"rope_theta": 500000, "rope_parameters": {"rope_type": "default", "rope_theta": 10000}},
+        {**BASE_CONFIG,
+         "rope_theta": 500000,
+         "rope_parameters": {"rope_type": "default", "rope_theta": 10000}},
     )
     with pytest.raises(ValueError):
         ModelConfig.from_hf(p)
@@ -67,13 +82,14 @@ def test_config_rope_theta_two_forms_must_agree(tmp_path):
 
 def test_config_rope_theta_missing_is_error(tmp_path):
     # 기본값 10000으로 채우지 않는다. 손으로 쓴 config 파일의 빈 칸은 오류다.
-    p = write_config(tmp_path, {})
+    p = write_config(tmp_path, BASE_CONFIG)
     with pytest.raises(ValueError):
         ModelConfig.from_hf(p)
 
 
 def test_config_rope_theta_non_default_rope_type_is_error(tmp_path):
-    p = write_config(tmp_path, {"rope_parameters": {"rope_type": "dynamic", "rope_theta": 500000}})
+    p = write_config(tmp_path, {**BASE_CONFIG,
+                                "rope_parameters": {"rope_type": "dynamic", "rope_theta": 500000}})
     with pytest.raises(ValueError):
         ModelConfig.from_hf(p)
 
@@ -82,7 +98,8 @@ def test_config_rope_theta_per_layer_dict_is_error(tmp_path):
     # 층별로 나뉜 rope_parameters는 범위 밖이다.
     p = write_config(
         tmp_path,
-        {"rope_parameters": {"0": {"rope_theta": 500000}, "1": {"rope_theta": 500000}}},
+        {**BASE_CONFIG,
+         "rope_parameters": {"0": {"rope_theta": 500000}, "1": {"rope_theta": 500000}}},
     )
     with pytest.raises(ValueError):
         ModelConfig.from_hf(p)
