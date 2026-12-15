@@ -35,7 +35,8 @@ def test_rope_matches_hf():
     hf_cos, hf_sin = _hf_cos_sin(positions, dim, THETA)
     assert torch.equal(cos, hf_cos)
     assert torch.equal(sin, hf_sin)
-    hf_q, hf_k = apply_rotary_pos_emb(q, k, hf_cos, hf_sin, unsqueeze_dim=1)
+    # HF apply_rotary_pos_emb는 cos·sin을 [B, S, d]로 받고 unsqueeze_dim=1로 확장한다.
+    hf_q, hf_k = apply_rotary_pos_emb(q, k, hf_cos[None], hf_sin[None], unsqueeze_dim=1)
     our_q = apply_rope(q, cos, sin)
     our_k = apply_rope(k, cos, sin)
     assert torch.allclose(our_q, hf_q, atol=1e-6, rtol=1e-6)
@@ -44,9 +45,9 @@ def test_rope_matches_hf():
 
 def test_rope_pairs_halves_not_adjacent():
     # head_dim=4, 위치 1에서 성분 0이 성분 2와 섞이고 성분 1과는 섞이지 않는다(규약 고정).
-    # out[0] = x0*cos(f0) - x2*sin(f0), out[1] = x1*cos(f1) - x3*sin(f1) (f0는 inv_freq[0]=1).
+    # out[0] = x0*cos(1·f0) - x2*sin(1·f0), out[1] = x1*cos(1·f1) - x3*sin(1·f1) (f0는 inv_freq[0]=1).
     dim = 4
-    positions = torch.arange(1)
+    positions = torch.tensor([1])
     cos, sin = rope_cos_sin(positions, dim, THETA, dtype=torch.float32)
     x = torch.tensor([[[[1.0, 2.0, 3.0, 4.0]]]])
     out = apply_rope(x, cos, sin)[0, 0, 0]
