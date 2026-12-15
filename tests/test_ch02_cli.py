@@ -67,6 +67,25 @@ def test_cli_attn_dump_rows_sum_to_one(capsys):
 # 세 쌍의 최대 절대 오차 중 최댓값 1.175437e-07. 상세가 바뀌면 보고서에 새 실측을 적고 다시 승인받는다.
 HF_ATTN_TOL = 1.175437e-07
 
+# F73 규칙 적용(test_ch04_kv_equivalence.py의 CACHE_LOGIT_TOL과 같은 모양).
+# 스캔(2026-12-15, 컨테이너 mie:lab-tol, torch 2.15.0+cpu, 시험과 같은 흐름, 설정당 2회):
+# attn-dump 확률 행렬과 HF eager 어텐션의 최대 절대 오차, 쌍 (0,0)·(0,1)·(17,5) 중 최댓값.
+#   threads=1:  1.665770787973031e-07    threads=2:  1.1754367534866361e-07
+#   threads=4:  1.1754367534866361e-07   threads=32: 1.1754367534866361e-07
+# 같은 설정의 2회 값은 모두 동일하다. threads=1이 위 첫 실측(스레드 4에서 잰 값)보다
+# 크다. 한 환경 한 스레드에서 잰 값에 여유 없이 상한을 걸면 다른 설정에서 실패하기 때문이다.
+ATT_EPS_F32 = 2.0 ** -23  # torch.finfo(torch.float32).eps
+ATT_PROB_SCALE = 1.0  # softmax 출력은 [0, 1]에 묶인다
+ATT_N_LAYERS = 30  # SmolLM2-135M num_hidden_layers
+ATT_LOCAL_SCAN_WORST = 1.665770787973031e-07  # 스레드 1·2·4·32 스캔 최댓값(threads=1)
+
+
+def test_hf_attn_tol_follows_f73_rule():
+    # F73 규칙: 허용 오차 = (a) eps_fp32 × 확률 크기 × 레이어 수, (b) 2 × 스캔 실측
+    # 최댓값 중 큰 쪽. 스캔 표의 모든 값이 허용 오차 안에 들어야 한다.
+    bound = max(ATT_EPS_F32 * ATT_PROB_SCALE * ATT_N_LAYERS, 2 * ATT_LOCAL_SCAN_WORST)
+    assert HF_ATTN_TOL >= bound, f"HF_ATTN_TOL {HF_ATTN_TOL}가 규칙 상한 {bound} 미만"
+
 # 대조할 (layer, head) 쌍. SmolLM2-135M은 q 헤드 9개, kv 헤드 3개(그룹 크기 3)라
 # 헤드 0·1은 kv 헤드 0을 공유하고, 헤드 5는 kv 헤드 1을 본다.
 ATTN_DUMP_PROMPT = "KV caching speeds up decoding"
