@@ -198,7 +198,7 @@ def test_cli_kv_bytes_model_requests_only_config_and_index(
         expected_downloaded, expected_bytes):
     # --model은 config.json과 model.safetensors.index.json(있을 때)만 요청하고
     # 가중치 파일 패턴은 요청하지 않는다. snapshot_download를 가짜로 바꿔 네트워크 없이 확인한다.
-    # 리뷰 r1의 뮤턴트 M8(cli의 with_index=False), M10(allow_patterns에서 index 제거)을 죽이는 고정이다.
+    # 독립 확인 r1의 뮤턴트 M8(cli의 with_index=False), M10(allow_patterns에서 index 제거)을 죽이는 고정이다.
     import fnmatch
 
     import mie.cli as cli
