@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from mie.sampling import (
@@ -15,6 +16,7 @@ from mie.sampling import (
     top_k_filter,
     top_p_filter,
 )
+from sim.attention_matrix import apply_causal_mask, attention_output, group_kv_heads, scaled_dot_scores, softmax_rows
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.prng import Mulberry32
 from sim.roofline import attainable_flops, operational_intensity, ridge_point
@@ -34,6 +36,18 @@ EXACT = {"abs": 0, "rel": 0}
 # 실수 벡터(sampling.json)의 기본 허용 오차. float64 두 구현 대조에 쓴다.
 # 토큰 id처럼 정수인 case는 case별 tolerance 0을 쓴다.
 FLOAT_TOLERANCE = {"abs": 1e-12, "rel": 1e-12}
+
+# 어텐션 벡터는 float64 실수 계산이라 허용 오차를 둔다. 사이트는 이 값으로 대조한다.
+ATTN_TOL = {"abs": 1e-12, "rel": 1e-12}
+
+# 어텐션 입력의 무작위 seed. 입력은 (u32/2^32 - 0.5) * 2로 [-1,1) float64를 만든다(정확한 재현 가능).
+ATTN_SEED = 20261215
+# (이름, H, H_kv, S, d). MHA, GQA, MQA와 짧은 문맥을 담는다.
+ATTN_CASES = [
+    ("mha-h2-seq5-dim4", 2, 2, 5, 4),
+    ("gqa-h4-hkv2-seq6-dim8", 4, 2, 6, 8),
+    ("mqa-h4-hkv1-seq3-dim4", 4, 1, 3, 4),
+]
 
 # (이름, 입력). 경계값(0, 1, 큰 값)과 MHA/GQA/MQA, dtype 차이를 담는다.
 KV_CASES = [
@@ -97,9 +111,34 @@ def _dump(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
-def _doc(cases: list[dict]) -> dict:
+def _doc(cases: list[dict], tolerance: dict = EXACT) -> dict:
     # 생성 커밋은 넣지 않는다. 넣으면 --check가 커밋마다 실패한다.
-    return {"version": 1, "generator": GENERATOR, "tolerance": EXACT, "cases": cases}
+    return {"version": 1, "generator": GENERATOR, "tolerance": tolerance, "cases": cases}
+
+
+def _attn_case(name: str, n_heads: int, n_kv: int, seq: int, dim: int) -> dict:
+    rng = Mulberry32(ATTN_SEED)
+
+    def block(heads, seq, dim):
+        return [
+            [[(rng.next_u32() / 2**32 - 0.5) * 2 for _ in range(dim)] for _ in range(seq)]
+            for _ in range(heads)
+        ]
+
+    q = block(n_heads, seq, dim)
+    k = block(n_kv, seq, dim)
+    v = block(n_kv, seq, dim)
+    q_np = np.asarray(q, dtype=np.float64)
+    k_np = np.asarray(k, dtype=np.float64)
+    v_np = np.asarray(v, dtype=np.float64)
+    probs = softmax_rows(apply_causal_mask(scaled_dot_scores(q_np, k_np)))
+    output = attention_output(probs, v_np)
+    return {
+        "name": name,
+        "input": {"shape": {"q": [n_heads, seq, dim], "k": [n_kv, seq, dim], "v": [n_kv, seq, dim]},
+                  "q": q, "k": k, "v": v},
+        "expected": {"probs": probs.tolist(), "output": output.tolist()},
+    }
 
 
 def _roofline_doc(cases: list[dict]) -> dict:
@@ -233,6 +272,10 @@ def build() -> dict[str, str]:
         "kv_cache.json": _dump(_doc(kv_cases)),
         "sampling.json": _dump(sampling_doc),
         "roofline.json": _dump(_roofline_doc(roofline_cases)),
+        "attention_matrix.json": _dump(_doc(
+            [_attn_case(name, h, h_kv, seq, dim) for name, h, h_kv, seq, dim in ATTN_CASES],
+            ATTN_TOL,
+        )),
     }
 
 
