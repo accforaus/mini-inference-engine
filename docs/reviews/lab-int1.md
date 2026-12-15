@@ -121,3 +121,82 @@ lab main(6165d9c)에 lab-roofline(6999e78)을 `git merge --no-ff`로 합쳤다. 
 - 시작: 2026-12-15 03:14 UTC(지시서 읽기, 첫 저장소 확인 명령)
 - 끝: 2026-12-15 03:18 UTC(보고서가 포함된 이미지로 확인 시험 재실행: 343 passed, `--check` exit 0)
 - 끊긴 턴 수: 1(시스템 알림 주입 1회)
+## 병합 3 (F52: lab-ch01-rest·lab-ch02·lab-publish 병합)
+
+브랜치: lab-int1(시작 edf51d5, 병합 2 끝) · 날짜: 2026-12-15
+
+### 저자 절
+
+세 갈래를 차례로 `git merge --no-ff`로 합쳤다. 각 병합은 커밋 하나다.
+
+- `4f8e11f` merge: lab-ch01-rest 병합(F46 APPROVE, 0c297e6)
+- `9517fdc` merge: lab-ch02 병합(F47 APPROVE, 9107d71)
+- `5bbfa2f` merge: lab-publish 병합(F49, f6e1cdb) — 충돌 없이 자동 병합됐다
+- (이 보고서 커밋)
+
+저자: 메인 에이전트(구현과 저자 확인까지만 하고, 판정은 다른 창에 맡긴다).
+
+### 충돌 해결 (파일·줄 단위, 병합 중 기준 줄 번호)
+
+병합 1(lab-ch01-rest)에서 충돌이 난 곳은 세 파일이다.
+
+1. `mie/cli.py` import 블록(병합 중 9~27행): HEAD 측 ch03/import·상수(`bench.run_ch03_bandwidth`·`bench.run_ch03_gemm` 네 import, `mie.report`, `ModelConfig`, `mie.cost.memory`의 `max_context_for_budget` 포함 세 이름, `MEDIAN_MIN_N`, `kv_bytes_per_token`, `QUICK_REPEAT`)과 ch01-rest 측 `from mie.cost.memory import DTYPE_BYTES, kv_bytes`·`from mie.prompts import FIXED_PROMPT`이 같은 자리에 들어왔다. 해결은 양쪽을 다 살린 것이다: `mie.cost.memory` import는 공통분모에 `max_context_for_budget`을 더해 하나로 합치고, `mie.prompts` import를 가나다순 자리에 추가했다(해결 후 8~24행).
+2. `mie/cli.py` 함수 블록(병합 중 121~329행): HEAD 측 `_kv`·`_parse_seq_list`·`_emit_table`·`_repeat_or_error`·`_cmd_bench_bandwidth`·`_cmd_bench_gemm`·`_cmd_bench_warmup`과 ch01-rest 측 `_load_model_and_tokenizer`·`_cmd_tokenize`·`_cmd_generate`·`_cmd_flops`이 충돌했다. 두 그룹을 순서대로 다 살렸고, `_cmd_bench_warmup` 끝에 충돌 밖에 있던 공유 `return 0` 대신 이쪽 `return 0`을 더했다(`_cmd_flops`는 공유 `return 0`을 그대로 쓴다).
+3. `mie/cli.py` `build_parser`(병합 중 355~415행): HEAD 측 `bench` 하위 명령 세 개와 ch01-rest 측 `tokenize`·`generate`·`flops` 하위 명령이 충돌했다. 양쪽 등록을 순서대로 다 살렸다.
+4. `sim/make_vectors.py` import 블록(병합 중 8~22행): HEAD 측 `sim.kv_cache`의 세 이름 import와 ch01-rest 측 `import torch`·`mie.sampling` 여섯 이름·`kv_breakdown`이 충돌했다. 해결은 `torch`·`mie.sampling` 블록을 살리고 `sim.kv_cache` import는 세 이름 하나로 합친 것이다.
+5. `sim/make_vectors.py` 함수 블록(병합 중 109~190행): HEAD 측 `_roofline_doc`과 ch01-rest 측 `_t64`·`_json_logits`·`_sampling_cases`이 충돌했다. 두쪽을 순서대로 다 살렸다.
+6. `sim/make_vectors.py` `build()` return 블록(병합 중 208~246행): HEAD 측 `kv_cases +=` 두 블록·roofline 조립 루프·`return` 사전(prng·kv_cache·roofline)과 ch01-rest 측 `sampling_doc` 조립·`return` 사전(prng·kv_cache·sampling)이 충돌했다. 조립 코드를 순서대로 다 살리고 `return` 사전을 네 파일(prng·kv_cache·sampling·roofline)로 합쳤다.
+7. `tests/test_vectors.py` 두 곳(병합 중 17~21행, 109~113행): 사본 목록 튜플이 HEAD 측 `("prng.json", "kv_cache.json", "roofline.json")`과 ch01-rest 측 `("prng.json", "kv_cache.json", "sampling.json")`으로 갈렸다. 네 파일이 다 든 튜플 하나로 합쳤다.
+
+병합 2(lab-ch02)에서 충돌이 난 곳은 두 파일이다.
+
+1. `sim/make_vectors.py` import 블록(병합 중 8~23행): HEAD 측 `torch`·`mie.sampling` 블록과 ch02 측 `import numpy`·`sim.attention_matrix` 다섯 함수 import가 충돌했다. 네 블록을 순서대로 다 살렸다(`sim.kv_cache` 줄은 충돌 밖에 이미 합쳐진 상태였다).
+2. `sim/make_vectors.py` 상수 블록(병합 중 40~56행): HEAD 측 `FLOAT_TOLERANCE`와 ch02 측 `ATTN_TOL`·`ATTN_SEED`·`ATTN_CASES`가 충돌했다. 두쪽을 다 살렸다.
+3. `sim/make_vectors.py` `build()` return 블록(병합 중 279~287행): HEAD 측 `sampling.json`·`roofline.json` 항목과 ch02 측 `attention_matrix.json` 항목이 충돌했다. 세 항목을 다 살려 다섯 파일(prng·kv_cache·roofline·sampling·attention_matrix) 사전을 만들었다.
+4. `tests/test_vectors.py` 두 곳(병합 중 17~21행, 109~113행): 사본 목록 튜플을 다섯 파일이 다 든 튜플 하나로 합쳤다.
+
+병합 3(lab-publish)은 충돌이 없었다. `tests/test_public_docs.py`·`tests/private_name_hashes.txt`(신규)·`docs/reviews/lab-publish.md` 등이 자동 병합됐다.
+
+두 쪽에 없던 새 기능·case는 더하지 않았다. 한쪽 시험을 지우거나 느슨하게 하지 않았다.
+
+### 이름 해시 다시 쓰기
+
+세 병합 뒤 kb의 `scripts/lab-private-names.py write <이 worktree> <kb>`를 kb-dev:series-02 컨테이너(tools 가상환경 파이썬)에서 돌렸다. 출력: `count=784`, sha256 `fafdd8c87384029a594e740166bdb0004cd7415e08a6c7b74617ca13c6806e3f`. 다시 쓴 `tests/private_name_hashes.txt`는 lab-publish가 이미 커밋한 파일과 바이트 단위로 같았다(`git status` 비어 있음). 따라서 `tests/test_public_docs.py:476-477`의 `EXPECTED_NAME_HASH_COUNT = 784`·`EXPECTED_NAME_HASH_DIGEST`(위 sha256) 두 줄은 이미 맞는 값이라 고칠 것이 없었다. 평문 이름은 확인하지 않았다(필요 없었음).
+
+### 이름 검사 (docs/reviews/*.md)
+
+이름 해시 검사기(`tests/test_public_docs.py`)는 저장소 전체 텍스트 파일을 훑는다. 컨테이너에서 `uv run pytest tests/test_public_docs.py -q`를 따로 돌려 197 passed, exit 0을 실측했고, 그 안에 `docs/reviews/*.md`(병합으로 들어온 lab-ch01-rest·lab-ch02·lab-publish 보고서 포함)를 검사하는 `test_no_private_document_references`가 들어 있다. 잡힌 줄이 없어 고친 낱말은 없다.
+
+### 시험 출력 (병합 3)
+
+이미지: `docker build -t mie:lab-int1 -f Dockerfile .`(빌드 로그는 로컬 임시 폴더에 받음, exit 0). 컨테이너 실행은 lab README의 명령(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`, HF 캐시 마운트)을 따랐고 컨테이너 이름에 브랜치 이름을 넣었다.
+
+`uv run pytest -m "not gpu"` 2회:
+
+```
+1회차(컨테이너 lab-int1-f52-pytest1): ================= 548 passed, 1 deselected in 61.19s =================  exit=0
+2회차(컨테이너 lab-int1-f52-pytest2): ================= 548 passed, 1 deselected in 62.37s =================  exit=0
+```
+
+`uv run python sim/make_vectors.py --check` 2회(컨테이너 lab-int1-f52-vec1, lab-int1-f52-vec2):
+
+```
+1회차: exit=0
+2회차: exit=0
+```
+
+시험 수: 548 collected(549에서 gpu 1건 deselected). 병합 2 끝의 344(343 passed + 1 deselected)에서 ch01-rest·ch02·publish 추가분이 합쳐진 수다. 갈래별 끝 값은 lab-ch01-rest 286 passed, lab-ch02 287 passed, lab-publish 448 passed(각 갈래 보고서)이고, 시험 정의 개수는 `git grep`로 세어 HEAD 244, 각 갈래 끝 148·158·178이라 HEAD가 합보다 적지 않다. 줄어든 것은 없다. 다만 갈래별 끝 이름 비교에서 하나만 확인했다: `test_readme_records_history_cleanup`(tests/test_public_docs.py)은 lab-ch01-rest·lab-ch02 끝에 있던 시험인데 HEAD에 없다. 없앤 것은 병합이 아니라 lab-publish 갈래다. lab-publish는 이 시험(README에 이력 정리 사실을 적게 하는 방향)을 정반대 방향의 `test_readme_has_no_history_justification`(이력 정리 해명을 README에 쓰지 않는 것을 검사하는 시험)로 의도적으로 대체했고, 그 갈래의 승인된 설계 일부다. 대체 관계이므로 유실로 보지 않는다.
+
+### 넘길 것 (병합 3)
+
+없음. 지시서 범위(병합 커밋 세 개, 이름 해시 다시 쓰기, 시험 2회, `--check` 2회, 이름 검사)를 전부 채웠다. 해시 파일과 기대값은 이미 같아 추가 커밋이 필요 없었다.
+
+### 질문 (병합 3)
+
+없음. 멈출 조건(한쪽 시험을 지우거나 느슨하게 해야만 녹색이 되는 경우)에 걸리지 않았다. 위 `test_readme_records_history_cleanup` 대체는 병합 결과가 아니라 lab-publish 갈래의 이미 승인된 변경이다.
+
+### 속도 기록 (병합 3)
+
+- 시작: 2026-12-15 03:39 UTC(지시서 읽기, 첫 저장소 확인 명령)
+- 끝: 2026-12-15 03:52 UTC(보고서 커밋 직전)
+- 끊긴 턴 수: 0
