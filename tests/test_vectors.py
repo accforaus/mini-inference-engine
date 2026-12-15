@@ -202,6 +202,71 @@ def test_attention_generation_source_has_no_numpy_float_ufuncs():
                 assert node.func.attr not in float_ufuncs, f"{name}에서 np.{node.func.attr} 호출"
 
 
+def test_attention_sums_call_math_fsum_in_source():
+    # 세 합(내적·softmax 분모·가중합)이 math.fsum임을 소스로 고정한다(F81 M2).
+    # 내장 sum으로 바꾸면 Python 3.12의 보정 합산(Neumaier)이 대부분 fsum과 같은 값을
+    # 내서 벡터 데이터로는 차이가 안 보인다(3.12.16 실측). 그래서 행위가 아니라 소스를
+    # 직접 읽는다: math.fsum 호출이 없고 내장 sum 호출이 있으면 실패한다.
+    import ast
+    import inspect
+
+    import sim.attention_matrix as mod
+
+    for name in ("scaled_dot_scores", "softmax_rows", "attention_output"):
+        tree = ast.parse(inspect.getsource(getattr(mod, name)))
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        fsum_calls = [
+            c for c in calls
+            if isinstance(c.func, ast.Attribute)
+            and c.func.attr == "fsum"
+            and isinstance(c.func.value, ast.Name)
+            and c.func.value.id == "math"
+        ]
+        builtin_sum_calls = [
+            c for c in calls
+            if isinstance(c.func, ast.Name) and c.func.id == "sum"
+        ]
+        assert fsum_calls, f"{name}에 math.fsum 호출이 없다"
+        assert not builtin_sum_calls, f"{name}에 내장 sum 호출이 있다(M2 뮤턴트)"
+
+
+def test_scaled_dot_scores_total_is_fsum_not_builtin_sum():
+    # scaled_dot_scores의 내적 합은 math.fsum이다. 이 입력에서 내장 sum과 fsum은 다르
+    # (Python 3.12.16 실측): 곱 [2^53, 0.1×10]의 내장 합(보정 합산)은 2^53, fsum은 2^53+2.
+    # 내장 sum으로 바꾸면 기대값과 비트가 다르므로 이 시험이 실패한다(F81 M2).
+    import math
+
+    import numpy as np
+
+    from sim.attention_matrix import scaled_dot_scores
+
+    q = np.array([[[2.0**53, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]]])
+    k = np.array([[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]])
+    products = [2.0**53] + [0.1] * 10
+    assert sum(products) != math.fsum(products), "이 입력은 내장 sum과 fsum을 가르지 않는다"
+    expected = math.fsum(products) / math.sqrt(11)
+    assert scaled_dot_scores(q, k)[0, 0, 0] == expected
+
+
+def test_simd_dispatch_list_covers_installed_numpy():
+    # 끄기 목록(NPY_SIMD_DISPATCH)이 설치본 NumPy의 __cpu_dispatch__ 전체를 덮는지
+    # 단언한다(F81 M5). 목록을 손으로 적지 말고 설치본에서 읽어 비교한다: 목록에서
+    # X86_V4 하나를 빼도 설치본 분기가 덮이지 않으므로 이 시험이 실패한다.
+    script = (
+        "from numpy._core._multiarray_umath import __cpu_dispatch__\n"
+        "print(','.join(sorted(__cpu_dispatch__)))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    installed = {name for name in result.stdout.strip().split(",") if name}
+    disabled = set(NPY_SIMD_DISPATCH.split(","))
+    assert installed <= disabled, (
+        f"NPY_SIMD_DISPATCH가 설치본 분기를 덮지 않는다: "
+        f"설치 {sorted(installed)} > 목록 {sorted(disabled)}"
+    )
+
+
 def check_tolerance(tol):
     assert set(tol) == {"abs", "rel"}
     for v in tol.values():

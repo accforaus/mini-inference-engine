@@ -98,3 +98,168 @@ def test_exercise_commands_match_the_cli():
                         assert target.is_file(), (ch, p)
                     else:
                         assert target.is_dir(), (ch, p)
+
+
+# ── 티켓 F81 R7: 행별 명령 목록(개수와 순서) 고정 ────────────────────────────────
+# README 표 행에서 명령 한 줄을 지우거나 더하거나, ci.yml 4단계에서 한 줄만 지우면
+# 아래 세 시험이 실패해야 한다. 기준은 CI 4단계의 장별 명령과 README 표가 서로
+# 같다는 단언(test_readme_and_ci_share_the_same_exercise_sequence)이고, 둘이 정당한
+# 이유로 다른 곳(README_ONLY·CI_ONLY)을 명시한다. 표나 CI를 바꾸려면 이 두 목록과
+# 기준 목록을 함께 고친다.
+
+README_ROW_COMMANDS = {
+    "ch00": [],
+    "ch01": [
+        "mie generate --temperature 0 --seed 0 --show-ids",
+        'mie tokenize --text "<예문>"',
+        "pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py",
+    ],
+    "ch02": [
+        "pytest tests/test_ch02_model_vs_hf.py -v",
+        "mie generate --engine mie --temperature 0",
+        "mie attn-dump --layer 0 --head 0",
+    ],
+    "ch03": [
+        "mie env",
+        "mie bench bandwidth --quick",
+        "mie bench gemm --sweep --size-mode llc --quick",
+        "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+    ],
+    "ch04": [
+        "mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16",
+        "mie generate --cache --report-kv",
+        "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
+        "pytest tests/ -k ch04",
+    ],
+}
+
+CI_STEP4_COMMANDS = [
+    # ch01: 1단계 생성, 2단계 온도 0 두 실행의 stdout 비교, 3단계 pytest 두 파일.
+    "mie generate --temperature 0 --seed 0 --show-ids",
+    "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt",
+    "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt",
+    "diff /tmp/gen-a.txt /tmp/gen-b.txt",
+    "pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py",
+    # ch02: 2단계 mie 생성, 3단계 어텐션 표.
+    "mie generate --engine mie --temperature 0",
+    "mie attn-dump --layer 0 --head 0",
+    # ch03: env, 복사 대역폭, GEMM 스윕(CI는 --quick).
+    "mie env",
+    "mie bench bandwidth --quick",
+    "mie bench gemm --sweep --size-mode llc --quick",
+    # ch04: 정수 인자 kv-bytes, 모델 키 kv-bytes, 캐시 생성, 위치별 지연 표, pytest.
+    "mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16",
+    "mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16",
+    "mie generate --cache --report-kv",
+    "mie generate --no-cache --timing --table-out step_latency.json",
+    "pytest tests/ -k ch04",
+]
+
+# 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.
+README_ONLY = [
+    # CI 4단계에 없다: tokenize는 메모 3.6절 해석 차이(lab-readme 보고서 LOW 6),
+    # 두 pytest 행은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
+    'mie tokenize --text "<예문>"',
+    "pytest tests/test_ch02_model_vs_hf.py -v",
+    "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+]
+CI_ONLY = [
+    # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
+    # CI 쪽 변형이다(ci.yml 주석).
+    "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt",
+    "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt",
+    "diff /tmp/gen-a.txt /tmp/gen-b.txt",
+    "mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16",
+]
+
+
+def _strip_env_prefix(cmd):
+    """명령 앞의 환경 변수 할당(EVIDENCE_TABLE_DIR=/tmp 등)을 빼낸다."""
+    m = re.match(r"^\w+=\S+\s+", cmd)
+    return cmd[m.end():] if m else cmd
+
+
+def _normalize_ci_command(cmd):
+    """ci.yml run 줄의 명령을 기준 목록 서식으로 맞춘다: env·uv run 접두와 환경 변수 할당을 뺀다."""
+    changed = True
+    while changed:
+        changed = False
+        for prefix in ("env ", "uv run "):
+            if cmd.startswith(prefix):
+                cmd = cmd[len(prefix):]
+                changed = True
+        m = re.match(r"^\w+=\S+\s+", cmd)
+        if m:
+            cmd = cmd[m.end():]
+            changed = True
+    return cmd.strip()
+
+
+def _ci_step4_commands():
+    """ci.yml '4. 실습 명령' 단계의 run 줄이 실행하는 명령 목록(정규화, 순서대로).
+
+    - 줄 끝 역슬래시 연속선은 먼저 이어 붙인다.
+    - `run() {` 함수 정의와 run이 아닌 줄(mkdir·주석 등)은 명령이 아니다.
+    - bash -c 복합 줄은 안쪽 명령(&&로 끊은 것)으로 편다.
+    """
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    lines = ci.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        if "- name:" in ln and "4. 실습 명령" in ln:
+            start = i
+            break
+    assert start is not None, "ci.yml에 '4. 실습 명령' 단계가 없다"
+    step_lines = []
+    for ln in lines[start + 1:]:
+        if ln.lstrip().startswith("- name:"):
+            break
+        step_lines.append(ln)
+    joined = []
+    buf = ""
+    for ln in step_lines:
+        s = ln.strip()
+        if s.endswith("\\"):
+            buf += s[:-1] + " "
+            continue
+        joined.append(buf + s)
+        buf = ""
+    out = []
+    for raw in joined:
+        if not raw.startswith("run "):
+            continue
+        cmd = raw[len("run "):]
+        if cmd.startswith("bash -c"):
+            inner = cmd.split("'", 2)[1]
+            for part in inner.split("&&"):
+                out.append(_normalize_ci_command(part.strip()))
+            continue
+        out.append(_normalize_ci_command(cmd))
+    return out
+
+
+def test_readme_row_commands_are_pinned():
+    """README 표 행별 실습 명령 목록(개수와 순서)이 기준과 같다. 한 줄의 삭제·추가도 잡는다(F81 R7)."""
+    got = {ch: _commands(cells[2]) for ch, cells in _chapter_rows().items()}
+    assert got == README_ROW_COMMANDS
+
+
+def test_ci_step4_commands_are_pinned():
+    """ci.yml 4단계가 실행하는 명령 목록(개수와 순서)이 기준과 같다(F81 R7)."""
+    assert _ci_step4_commands() == CI_STEP4_COMMANDS
+
+
+def test_readme_and_ci_share_the_same_exercise_sequence():
+    """README_ONLY·CI_ONLY를 빼면 README 표와 CI 4단계가 같은 순서로 같은 명령을 실행한다(F81 R7).
+
+    한쪽만 바꾸면 이 단언이 깨진다. 정당한 차이는 README_ONLY·CI_ONLY에 적힌 것뿐이며,
+    새 차이를 넣을 때는 ci.yml 주석이나 보고서에 이유를 남긴다.
+    """
+    readme = [
+        _strip_env_prefix(c)
+        for ch in CHAPTERS
+        for c in _commands(_chapter_rows()[ch][2])
+        if c not in README_ONLY
+    ]
+    ci = [c for c in _ci_step4_commands() if c not in CI_ONLY]
+    assert readme == ci, (readme, ci)
