@@ -198,3 +198,65 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
   또는 커널별 비교 표에 Prescott을 포함).
 - `docs/reviews/lab-vec.md` 66행과 73행의 비공개 표기를 고쳐 공개 문서 시험이
   통과하게 해야 한다. 고친 뒤 전체 시험을 다시 돌려 수치를 보고서에 갱신한다.
+
+## 수정 1(F79-fix1)
+
+독립 확인 r1의 「고쳐야 할 것」 2건과 뮤턴트 m7 생존을 고쳤다. 브랜치 `lab-vec`,
+`9f5e1e7`에서 이었다. 커밋: RED `72dd1a0` → GREEN `1b44776` → 문서 표기 `4a145af`.
+
+### 저자 절(수정 1)
+
+1. `tests/test_vectors.py::test_check_survives_blas_kernel_env`에 판별 단언을
+   더했다. `BLAS_KERNEL_ENVS` 상수로 커널 목록을 뽑고, 목록의 각 커널 환경에서
+   수정 전(`bc21e32`) BLAS 행렬곱 공식 사본으로 어텐션 기대값을 다시 계산해
+   기본 커널의 결과와 다른 결과가 하나라도 나오는지를 단언한다. 커밋값과 비교하지
+   않는 이유는 fsum 수정 뒤 커밋값이 바뀌어, 결과를 바꾸지 않는 커널(Haswell)도
+   커밋값과는 달라져 판별이 불가능해지기 때문이다.
+   - RED(`72dd1a0`): 다시 계산에 지금 트리 구현(`math.fsum`)을 써서 어떤 커널도
+     기본과 다른 결과가 나지 않는다. 컨테이너에서 판별 단언이 실패했다
+     (`assert False`, exit 1).
+   - GREEN(`1b44776`): 다시 계산을 수정 전 공식 사본(`np.repeat` + `@`)으로
+     바꿨다. Prescott은 기본 커널과 다른 결과를 내고, 같은 시험은 통과한다.
+2. 이 문서 66행과 73행의 비공개 표기를 고쳤다(공개 문서 시험이 잡아 던지던 곳).
+   - 66행 제목: 비공개 이름 표기를 빼고 「사이트가 이 벡터를 쓰는 곳
+     (grep 결과, 사이트 저장소는 고치지 않음)」으로 썼다.
+   - 73행: 비공개 구현 경로를 빼고 「사이트의 어텐션 계산기
+     (`attentionMatrix` 함수)」로 썼다.
+
+### 검증(수정 후, 이미지 재빌드 `mie:lab-vec`)
+
+- 뮤턴트 m7(`BLAS_KERNEL_ENVS`의 Prescott을 Haswell로 바꾼 사본, 이미지
+  `mie:lab-vec-m7`): `1 failed`(exit 1), 판별 단언이 실패했다. m7은 죽었다.
+- 수정 전 판 사본(`bc21e32`의 `sim/attention_matrix.py`와
+  `vectors/attention_matrix.json`을 되돌린 복사본, 이미지 `mie:lab-vec-prefix`):
+  `1 failed`(exit 1), `vectors mismatch: /app/vectors/attention_matrix.json`.
+  보강된 시험도 원래 버그를 잡는다.
+- 컨테이너 pytest 2회(`docker run --rm mie:lab-vec`, 기본 CMD):
+  - 1회: `614 passed, 2 deselected in 148.12s`(exit 0)
+  - 2회: `614 passed, 2 deselected in 137.13s`(exit 0)
+- `uv run python sim/make_vectors.py --check`: exit 0.
+- 시험 수 614는 수정 전과 같다. 시험 함수를 늘리지 않고 기존 시험의 단언만
+  보강했기 때문이다.
+
+### 넘길 것
+
+- 판별 단언은 「커널 환경의 공식 사본 계산 vs 기본 커널의 공식 사본 계산」을
+  비교한다. 기본 커널과 Prescott이 같은 결과를 내는 환경(러너 CPU에 따라
+  가능)에서는 시험이 실패한다. 그 환경에서는 목록으로 버그를 잡을 수 없다는
+  뜻이므로 실패가 의도된 동작이다. CI 러너에서 Prescott이 실제로 선택되는지는
+  확인하지 않았다(지시서대로 CI를 재실행하지 않았다).
+- 하트비트 파일 이름을 지시서는 `F79-ready-fix1.md`로, 티켓 전달 메시지는
+  `F79-fix1-ready.md`로 적었다. 더 최근인 전달 메시지대로
+  `/home/super/tmp/kb-hb/F79-fix1-ready.md`에 썼다.
+
+### 질문(수정 1)
+
+- 없음.
+
+### 속도 기록(수정 1)
+
+- 시작: 2026-12-15 16:57 UTC, 끝: 약 17:10 UTC.
+- 끊긴 턴: 0.
+- 임시 파일: `$HOME/tmp/kb-F79-fix1-scratch/`(로그·진단 스크립트),
+  `$HOME/tmp/kb-F79-fix1-m7/`(m7 사본), `$HOME/tmp/kb-F79-fix1-prefix/`
+  (수정 전 사본). 컨테이너는 `mie-labvec-fix1-*` 이름으로 돌리고 모두 지웠다.
