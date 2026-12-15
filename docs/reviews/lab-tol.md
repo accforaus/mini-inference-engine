@@ -275,3 +275,94 @@ scan2.log). 전부 0.0(비트 단위 일치)이었다. 결정대로 상수는 �
 - tests/test_ch04_kv_equivalence.py (상수·주석·새 시험)
 - tests/test_ch02_cli.py (HF_ATTN_TOL 규칙 상수·주석·새 시험, 2차)
 - docs/reviews/lab-tol.md (신규)
+
+## 독립 확인 r1
+
+기준 커밋 2b069e7830ec87c68c5a3d3ab14b61e44288fd5b(작성자 트리, clean)를
+$HOME/tmp/ 아래 새 사본에 옮기고 컨테이너 mie:lab-F73-check-1(이미지 안 /app,
+저장소 마운트 없음, torch 2.15.0+cpu, 논리 코어 64)에서 확인했다. 작성자 트리는
+이 절 추가 전까지 고치지 않았다.
+
+### 범위와 메모 대조
+
+- base bfafff3 대비 바뀐 파일은 tests/test_ch02_cli.py,
+  tests/test_ch04_kv_equivalence.py, docs/reviews/lab-tol.md 3개뿐이다.
+  mie/ 변경과 추적 밖 새 파일은 없다.
+- 메모 6.3절의 시험 이름 7개(test_cached_logits_match_nocache_fp32,
+  test_teacher_forced_positions, test_teacher_forcing_survives_divergence,
+  test_cached_greedy_tokens_identical, test_cached_matches_hf_use_cache,
+  test_attention_cached_mask_offset, test_cache_append_shapes)가 모두 있고
+  단언 흐름도 메모와 일치한다. 시그니처·이름 차이는 없다.
+
+### 컨테이너 전체 시험
+
+| 실행 | 결과 |
+|---|---|
+| uv run pytest -m "not gpu", threads=1 | 598 passed, 2 deselected in 149.78s (exit 0) |
+| uv run pytest -m "not gpu", threads=32 | 598 passed, 2 deselected in 110.25s (exit 0) |
+
+`uv run python sim/make_vectors.py --check`는 exit 0이고 출력이 없었다.
+이 절을 추가한 커밋에서 같은 조건으로 다시 돌린 전체 시험도 두 스레드 모두
+598 passed, 2 deselected, 실패 0(exit 0)이었다.
+
+### 독립 스캔: 캐시 로짓, HF 어텐션, 0.0 상수
+
+캐시 스캔은 시험과 같은 흐름(FIXED_PROMPT, N_TOKENS=64)으로 스레드 1·2·4·32 ×
+mkldnn 켜짐·꺼짐 × 반복 3회를 직접 돌렸다. 반복과 백엔드에 따라 값이 달라지지
+않았다.
+
+| threads | max_abs | max \|logit\| |
+|---|---|---|
+| 1 | 5.245208740234375e-05 | 37.33180236816406 |
+| 2 | 5.4836273193359375e-05 | 37.331783294677734 |
+| 4 | 5.4836273193359375e-05 | 37.33180618286133 |
+| 32(torch 기본 = 장비 전체) | 6.389617919921875e-05 | 37.33180618286133 |
+
+HF_ATTN_TOL 스캔(쌍 (0,0)·(0,1)·(17,5), 스레드 1·2·4·32 × 2회)은
+스레드 1이 1.665770787973031e-07, 2·4·32가 1.1754367534866361e-07로 보고서와
+같았고 각 쌍 값도 같았다. 0.0 상수 세 쌍(섹션 B·C·D)도 네 스레드 설정 × 2회에서
+모두 0.0이었다. 보고서의 HF 표·0.0 표와 어긋나지 않는다.
+
+### 뮤턴트
+
+새 사본 옆에서 시험 파일과 함께 뮤턴트 파일을 바꿔 컨테이너에서 직접 돌렸다.
+지정된 네 결함과 추가 결함이 모두 새 상한에서 잡혔다.
+
+| 뮤턴트 | 바꾼 곳·결함 | 결과 |
+|---|---|---|
+| m1 | mie/kv/contiguous.py, append 뒤 마지막 위치 K 하나를 0 | test_cached_logits_match_nocache_fp32 FAIL, max_abs 46.23894500732422 > 1.3350894278119085e-04 |
+| m2 | mie/model/transformer.py, 캐시 판 RoPE 위치 +1 | 같은 시험 FAIL, max_abs 26.17276954650879 |
+| m3 | mie/kv/contiguous.py, 캐시 쓰기를 한 칸 늦게 | 같은 시험 FAIL, max_abs 11.755071640014648 |
+| m4 | sim/attention_matrix.py apply_causal_mask, 인과 마스크 한 칸 밀기 | test_causal_mask_zeroes_future FAIL; test_cli_attn_dump_matches_hf_attentions FAIL, max_abs 0.40359915879997194 > 3.5762786865234375e-06 |
+| m5 | mie/model/attention.py, 캐시 마스크 경계 >를 >=로 | test_attention_cached_mask_offset FAIL(불일치·nan) |
+| m6 | sim/attention_matrix.py scaled_dot_scores, 제곱근 제거 | test_scale_uses_head_dim FAIL, 1.5718540794861433 > 1e-12; HF 어텐션 시험 FAIL, max_abs 0.16963504926291068 |
+| m7 | mie/model/layers.py apply_rope, 부호 뒤집기 | test_rope_matches_hf FAIL |
+| m9a | tests/test_ch04_kv_equivalence.py, CACHE_LOGIT_TOL 계수만 ×1000 | 모듈 수집 단계 단언 FAIL: 0.054836273193359375 == 0.00013350894278119085, exit 4 |
+| m10a | tests/test_ch02_cli.py, HF_ATTN_TOL 계수만 ×1000 | 모듈 수집 단계 단언 FAIL: 0.0001665770787973031 == 3.5762786865234375e-06, exit 4 |
+| m9b | 위 m9a에 더해 모듈 수준 고정 단언까지 5.4836273193359375e-02로 고침 | test_cache_logit_tol_follows_f73_rule 1 passed(아래 지적 3) |
+
+### 지적
+
+1. (중간) 캐시 분포에서 결정 2가 「장비 전체」로 정한 스레드 32가 빠져 있고,
+   근거 상수 LOCAL_SCAN_WORST가 실제 최악값이 아니다. 보고서 1절 표(27~28줄)는
+   여전히 64를 장비 전체로 표시하며 1·2·4·64만 재고, 시험 파일 머리 주석과
+   LOCAL_SCAN_WORST=5.4836273193359375e-05도 같은 분포를 전제로 한다.
+   독립 스캔의 스레드 32 최댓값은 6.389617919921875e-05로 LOCAL_SCAN_WORST보다
+   크다. 규칙 (b)는 2 × 6.389617919921875e-05 = 1.277923583984375e-04가 되어야
+   하고, (a)=1.3350894278119085e-04가 더 커서 CACHE_LOGIT_TOL 값 자체와 모듈
+   단언은 그대로 통과한다. 그러나 결정 2의 정의와 어긋난 표·상수·주석을 그대로
+   두면 「분포 전체를 덮는 상수」라는 시험의 근거가 실제 최악값을 덮지 못한다.
+   캐시 스캔을 1·2·4·32로 다시 재고 표·LOCAL_SCAN_WORST·규칙 시험의 분포 서술을
+   고쳐야 한다.
+2. (낮음) 보고서 1절의 두 서술이 스레드 32 스캔과 맞지 않는다. 「CI 실패 값
+   5.626678466796875e-05는 로컬 분포 밖」은 t=32 최댓값 6.389617919921875e-05와
+   t=1 최솟값 5.245208740234375e-05 사이에 들어오므로 거짓이다. 「로짓 크기는 전
+   설정에서 동일」도 위 표처럼 설정별로 다르다(1·2·4·32의 max |logit|가
+   37.33180236816406, 37.331783294677734, 37.33180618286133, 37.33180618286133).
+   (a)는 가장 큰 값으로 계산해 현재 상수와 같다.
+3. (낮음) 지시서의 상한 부풀리기 뮤턴트는 계수만 바꾸면 모듈 수집 단언이 잡지만
+   (m9a·m10a), 모듈 고정 단언까지 함께 바꾼 m9b에서는 규칙 시험
+   test_cache_logit_tol_follows_f73_rule이 「1 passed」로 살아남았다. 이 시험은
+   CACHE_LOGIT_TOL >= max(a,b)와 근거 상수 <= 상한만 보므로 상한을 키우는 쪽은
+   통과한다. HF 쪽 test_hf_attn_tol_follows_f73_rule도 같은 모양이다. 규칙 시험이
+   양쪽 방향을 막으려면 CACHE_LOGIT_TOL == max(a,b)(HF도 같음) 단언이 필요하다.
