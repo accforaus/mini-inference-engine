@@ -67,3 +67,30 @@ CI의 `run()`과 같은 서식(`--user`, `HOME=/tmp`, `HF_HOME=/hf`, HF 캐시 �
 - `.github/workflows/ci.yml`(4단계 영역): 4단계에 명령을 더하는 다른 lab 브랜치와 겹칠 수 있다.
 - `tests/test_ci_and_docs.py`(ch01 시험 끝과 ch03 시험 사이 영역).
 - `docs/reviews/lab-ci-ch02.md`(신규): 다른 브랜치가 이 경로를 건드리지 않는 한 겹치지 않는다.
+
+## 독립 확인 r1
+
+- 대상: 브랜치 `lab-ci-ch02`, 끝 커밋 `6580e01`, 기준 `d2c9d53`. 새 사본을 「$HOME/tmp/ 아래 사본」에 만들어 검사했고 저자 작업 트리는 읽기만 했다.
+- 메모 대조: 글의 ch02 실습 표 2단계(`mie generate --engine mie --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0`)와 3단계(`mie attn-dump --model HuggingFaceTB/SmolLM2-135M --prompt "<짧은 예문>" --layer 0 --head 0`)가 ci.yml 4단계 두 줄과 같다. `--model`·`--prompt`는 F61 보고서와 같은 해석으로 CLI 기본값을 쓰고, 나머지 옵션은 표와 같다. 새 시험 이름 `test_ci_step4_runs_ch02_exercises`와 단언(`--engine` 줄 1개, 그 값 `mie`, `--temperature 0`, `attn-dump` 줄 1개, `--layer 0`·`--head 0`)이 실제 ci.yml과 일치한다. 1단계 ch02 HF 대조 pytest는 2단계에 포함된다: 컨테이너에서 `uv run pytest -m "not gpu" tests/test_ch02_model_vs_hf.py --collect-only -q` → exit 0, 2 tests collected, gpu 선택 없음.
+- 허용 경로: `d2c9d53..6580e01` 변경 파일은 `.github/workflows/ci.yml`, `tests/test_ci_and_docs.py`, `docs/reviews/lab-ci-ch02.md` 3개뿐이다. RED `b649a4e`는 시험 파일만, GREEN `c96ebb2`는 ci.yml만 바꾼다. `mie/`·`sim/`·README 변경은 0이다.
+- 컨테이너 전체 시험(이미지 `mie:lab-ci-ch02-review`, README와 CI 서식 `--user`, `HOME=/tmp`, `HF_HOME=/hf`, 캐시 마운트):
+  - 1회차 `uv run pytest -m "not gpu"` exit 0, `589 passed, 2 deselected in 88.92s (0:01:28)`
+  - 2회차 같은 명령 exit 0, `589 passed, 2 deselected in 87.47s (0:01:27)`
+  - `uv run python sim/make_vectors.py --check` exit 0, 출력 없음
+  - ci.yml YAML 파싱: `yaml ok, steps: 10`, exit 0
+- CI 4단계 ch02 명령 실측(컨테이너 실행 전체 시간): `mie generate --engine mie --temperature 0` exit 0, 9초. `mie attn-dump --layer 0 --head 0` exit 0, 5초. 두 명령 모두 2분 아래다.
+- 뮤턴트: 새 사본의 ci.yml 사본을 만든 파일을 이미지 안 `/app/.github/workflows/ci.yml`에 읽기 전용으로 마운트하고 `uv run pytest tests/test_ci_and_docs.py -q`를 돌렸다. 8개 모두 시험을 죽였다.
+
+| 뮤턴트 | 결과 | exit |
+|---|---|---|
+| m01 ch02 generate 줄 제거 | 죽음 | 1 |
+| m02 ch02 attn-dump 줄 제거 | 죽음 | 1 |
+| m03 generate `--temperature 0`을 `1`로 | 죽음 | 1 |
+| m04 generate `--engine mie`를 `--engine hf`로 | 죽음 | 1 |
+| m05 attn-dump `--layer 0`을 `--layer 1`로 | 죽음 | 1 |
+| m06 attn-dump `--head 0`을 `--head 1`로 | 죽음 | 1 |
+| m07 attn-dump 줄 복제 | 죽음 | 1 |
+| m08 generate `--temperature 0` 제거 | 죽음 | 1 |
+
+  명령 하나 빼기(m01, m02)와 인자 바꾸기(m03~m06) 모두 시험이 죽였다. 스스로 고른 m07, m08도 죽었다. 생존 0.
+- 판정: 통과. 높음·중간 지적 0건.
