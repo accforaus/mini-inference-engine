@@ -96,3 +96,74 @@ c6 mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens
 - 시작: 2026-12-15 04:12 UTC(첫 저장소 확인 명령)
 - 끝: 2026-12-15 05:22 UTC(공개 문서 검사 재실행 통과와 보고서 최종 커밋)
 - 끊긴 턴 수: 0(한 턴에서 계속 이어 감)
+
+## 독립 확인 r1
+
+- 날짜: 2026-12-15
+- 대상: lab-int2 `b49222457a19cb9db6b40d9cc3d07f6c45550031`, 기준 `07cfc5a89d4b9e399eb93204c7afb472ec91f247`
+- 방법: 저자 트리는 고치지 않고 `$HOME/tmp/ 아래 사본`에서 확인했다. 컨테이너는 `mie:lab-int2` 이미지를 썼고, 바뀐 코드 파일과 `tests/private_name_hashes.txt`의 sha256이 사본과 이미지에서 같음을 먼저 확인했다.
+- 판정: **APPROVE** (높음 0·중간 0·낮음 3)
+
+### 시험과 명령 실측
+
+컨테이너 `uv run pytest -m "not gpu"` 2회:
+
+```
+1회차(컨테이너 mie-lab-int2-review-test1): ============= 575 passed, 1 deselected in 76.50s (0:01:16) =============  exit=0
+2회차(컨테이너 mie-lab-int2-review-test2): ============= 575 passed, 1 deselected in 75.90s (0:01:15) =============  exit=0
+```
+
+`uv run python sim/make_vectors.py --check` 2회: 각각 exit=0(컨테이너 `mie-lab-int2-review-vec1`·`mie-lab-int2-review-vec2`).
+
+메모 6.6절 computed 명령 5개와 generate 명령(컨테이너 `mie-lab-int2-review-cmds`, 쓰기 가능한 `EVIDENCE_TABLE_DIR` 마운트):
+
+| 번호 | 명령 | exit | 확인 값 |
+|---|---|---|---|
+| c1 | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq-list "16,32,48,64" --batch 1 --dtype bf16 --table-out kv_bytes.json` | 0 | 표 4행: 16→368640, 32→737280, 48→1105920, 64→1474560 B, 열 `seq`·`bytes` |
+| c2 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --seq-list "1024,2048,4096,8192,16384,32768,40960" --batch 1 --dtype bf16 --table-out kv_bytes.json` | 0 | 표 7행: 1024→150994944 … 40960→6039797760 B |
+| c3 | `mie kv-bytes --config tests/fixtures/configs/qwen3-0.6b/config.json --head-dim-check --dtype bf16 --table-out head_dim.json` | 0 | explicit 128/114688 B, derived 64/57344 B, 열 `head_dim_source`·`head_dim`·`bytes_per_token` |
+| c4 | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --mha-ratio --json` | 0 | `{"value": 3, "unit": "배"}` |
+| c5 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --budget-gib 24 --json` | 0 | `{"value": 63668, "unit": "token"}` |
+| c6 | `mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,cat,prealloc --interleave --warmup 0 --repeat 2 --table-out cache_impl.json` | 0 | 표 5열 `position`·`mode`·`n`·`median`·`max`, 189행, 판 `none`·`cat`·`prealloc`, `n=2` |
+
+### 충돌 해결과 범위 확인
+
+두 병합 커밋의 `git show --cc`는 양쪽 부모와 한쪽씩만 다른 줄이라 결합 hunk를 출력하지 않았다. 그래서 부모별 직접 diff로 확인했다.
+
+- 병합 1 `e9e67ef`(부모 `07cfc5a`, `0d1488f`): `07cfc5a..e9e67ef`는 10파일(+1280/−47)로 F53 추가분 그대로다. `0d1488f..e9e67ef`의 차이는 메인 공개 정리분(17파일)이고, F53이 건드린 파일에서는 `mie/cli.py` 4줄과 `bench/run_ch04_equivalence.py` 2줄의 공개 문구 변경 3곳(`mie/cli.py` 108·438행, `bench/run_ch04_equivalence.py` 83행)뿐이다. F53 기능과 시험은 온전히 남았다.
+- 병합 2 `ca64c75`(부모 `e9e67ef`, `f91c0e4`): `e9e67ef..ca64c75`는 4파일(+632/−20)로 F54 추가분(`docs/reviews/lab-ch04-calc.md`, `mie/cli.py`, `mie/models.py`, `tests/test_ch04_kv_bytes.py`) 그대로다. `f91c0e4..ca64c75`는 25파일(+2794/−135)이고 F53의 `mie/kv/`·`mie/generate.py`·`tests/test_ch04_*`와 메인 공개 정리분을 함께 품는다. 즉 두 갈래의 기능과 시험이 모두 살아 있다.
+- 병합 뒤 커밋 추가분 `ca64c75..b492224`는 `docs/reviews/lab-int2.md` 하나뿐이다.
+- 기준 대비 변경 경로 `07cfc5a..b492224`는 14개로, 허용 경로 밖은 0개다. 추가 8개(`bench/run_ch04_equivalence.py`, `docs/reviews/lab-ch04-calc.md`, `docs/reviews/lab-ch04.md`, `docs/reviews/lab-int2.md`, `mie/kv/__init__.py`, `mie/kv/contiguous.py`, `tests/test_ch04_cache_impl.py`, `tests/test_ch04_kv_equivalence.py`), 수정 6개(`mie/cli.py`, `mie/generate.py`, `mie/models.py`, `mie/model/attention.py`, `mie/model/transformer.py`, `tests/test_ch04_kv_bytes.py`)다.
+- 시험 정의 수는 `git grep '^def test_'` 기준 244(기준)→265(병합 1, +21)→270(병합 2, +5)→270(현재)이다. 수집은 575 passed + 1 deselected = 576이며, 기준 548에 갈래 추가 27건(정의 26개 + parametrize 1건)을 더한 값과 같다. 두 갈래 부모와 비교해 병합으로 사라진 시험은 없고, 갈래 부모에는 있고 메인 공개 정리에서 이미 빠진 `test_readme_records_history_cleanup` 하나만 차이난다.
+
+### 메모 대조
+
+- 6.2절 시그니처: `ContiguousKVCache`의 `__init__`·`append`·`view`·`seq_len`·`nbytes`·`allocated_bytes`, `attention_cached(q, k_all, v_all, *, q_start)`, `generate`, `run_interleaved`, `teacher_forced_logits`, `mie.cost.memory`의 상수와 함수(`KV_REPORT_SEQS`, `SEQ_QWEN3_8B`, `kv_bytes_for`, `kv_bytes_per_token`, `weight_bytes`, `max_context_for_budget`), `models.toml`의 qwen3 두 항목(revision·gating·`config_only`)이 메모와 같다. 갈래 보고서에 적힌 차이(`generate` 기본 mode `none`, `timing` 인자 없음, `--timing`에서 `none` 판도 Transformer 사용, `test_kv_formula_and_actual_tables_agree`가 표 파일 대신 stdout TSV 비교)는 실제 코드와 일치한다.
+- 6.3절 시험: 범위 안 시험 이름과 단언은 메모와 맞고, 메모 6.3절 이름 50개 가운데 미병합 F55 몫 8개를 빼면 두 개(`test_cache_nbytes_equals_formula`, `test_prealloc_allocated_vs_used`)만 없다. 이 둘은 모든 갈래 이력에 없고(`git log --all -S`로 확인), F54 보고서 「넘길 것」에 이미 적혀 있다.
+
+### 뮤턴트
+
+충돌 파일 `mie/cli.py`에 6개 뮤턴트를 하나씩 넣어(사본에서 컨테이너 `mie-lab-int2-review-mut1`~`mut6`, 시험 파일 `tests/test_ch04_kv_bytes.py`와 `tests/test_ch04_cache_impl.py` 수집 38개) 돌리고 매번 복원했다.
+
+| 번호 | 위치 | 변이 | 결과 |
+|---|---|---|---|
+| M1 | `mie/cli.py` 54행 | `with_index=True`→`False` | 2 failed, 36 passed, exit 1 — `test_cli_kv_bytes_model_requests_only_config_and_index` 두 경우 |
+| M2 | 102행 | Q/KV 헤드 비를 반대로 | 2 failed, 36 passed, exit 1 — `test_cli_mha_ratio_json`, `test_cli_mha_ratio_json_without_dtype` |
+| M3 | 112행 | `2**30`→`10**9` | 1 failed, 37 passed, exit 1 — `test_cli_budget_gib_json` |
+| M4 | 142행 | 표 행 정렬 제거 | 1 failed, 37 passed, exit 1 — `test_cli_kv_bytes_seq_list_table` |
+| M5 | 340행 | position 시작값 `+1` 제거 | 1 failed, 37 passed, exit 1 — `test_timing_positions_absolute` |
+| M6 | 370행 | 도달 못 한 seq 오류 반환 1→0 | 1 failed, 37 passed, exit 1 — `test_report_kv_errors_if_seq_not_reached` |
+
+생존 뮤턴트는 0개다. 복원 뒤 사본의 `git status`는 비었고 `mie/cli.py` sha256은 `e4c8ac797f777617a6ec364e9f9b62935056dea3d09344b21a9aa1e5f82d278c`로 돌아왔다.
+
+### 지적
+
+높음 0·중간 0·낮음 3.
+
+1. (낮음) 메모 6.3절의 `test_cache_nbytes_equals_formula`와 `test_prealloc_allocated_vs_used`가 없다. F54 보고서가 범위 밖으로 넘긴 항목이고 F62는 기능 추가를 받지 않는 병합 티켓이므로 병합 회귀는 아니지만, 이제 구현체가 있으니 후속 티켓에서 추가하는 것이 좋다.
+2. (낮음) 저자 보고서 22행은 `tests/private_name_hashes.txt`가 639행이라고 적었으나 실제 파일은 785행(해시 784개)이다. 해시 파일 개수·다이제스트 고정 시험은 통과하므로 기능 영향은 없고 문서 수치만 바로잡을 사항이다.
+3. (낮음) 병합 1 커밋 `e9e67ef`의 메시지에 비공개 도구 이름 낱말이 들어 있다. 저자 보고서 「넘길 것」 1에 이미 기재된 사항이고 이력을 바꾸는 것은 금지 규칙이므로 그대로 두었다. 파일 검사 시험은 통과한다.
+
+### 확인 범위
+
+- 하지 않은 것: GPU 표시 시험 1건(deselected, 기준과 같음)은 돌리지 않았다. F55 갈래는 티켓대로 병합하지 않았다. push·PR·배포는 하지 않았다.
