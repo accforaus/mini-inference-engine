@@ -50,7 +50,7 @@ def test_cli_attn_dump_rows_sum_to_one(capsys):
     assert rows  # 행이 하나도 없으면 시험할 것이 없다
     for pos, row in enumerate(rows):
         assert int(row[0]) == pos
-        values = [float(v) for v in row[1:]]
+        values = [float(v) for v in row[1].split()]
         assert len(values) == pos + 1
         assert abs(sum(values) - 1.0) <= 1e-9
 
