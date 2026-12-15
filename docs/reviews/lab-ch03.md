@@ -99,6 +99,19 @@ RED 확인(커밋 `f9c14fb`, 구현 전):
 새 시험은 30개다(`--collect-only` 실측: ch03 파일 31개 수집, gpu 1개 deselected).
 새 시험 전 기준은 281개였다(311 - 30).
 
+보고서 커밋(`17b9745`) 뒤 확인:
+
+- exit=1, `1 failed, 310 passed, 1 deselected`. 실패한 하나는
+  `test_public_docs.py::test_no_private_document_references`였다. 원인은 보고서 자신이
+  공개 저장소 금지 표기 목록(`tests/test_public_docs.py`의 PRIVATE_REFS)에 들어간 낱말을
+  쓴 것이었다(기존 lab-a·lab-roofline 보고서에도 그 낱말은 한 번도 없다). `74c230b`에서
+  두 줄을 바꿔 고쳤다.
+
+고침 뒤(`74c230b`) 최종 확인:
+
+- `uv run pytest -m "not gpu"` → exit=0, `311 passed, 1 deselected in 15.81s`
+- `uv run python sim/make_vectors.py --check` → exit=0(출력 없음)
+
 ## 넘길 것
 
 - `test_sim_roofline_matches_mie_cost`의 flops 대조는 이 창에서 더했다(F45 보고서의 넘길 항목).
