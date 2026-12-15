@@ -46,14 +46,18 @@ def resolve(name: str) -> ModelSpec:
     raise ValueError(f"models.toml에 없는 모델이다: {name!r}")
 
 
-def snapshot(name: str, *, config_only: bool = False) -> Path:
+def snapshot(name: str, *, config_only: bool = False, with_index: bool = False) -> Path:
     """고정 revision만 받아 캐시 경로를 돌려준다.
 
     config_only(인자 또는 models.toml 항목)이면 config.json만 받는다.
+    with_index이면 config.json과 model.safetensors.index.json을 받는다(가중치는 받지 않는다).
     토큰을 쓰지 않는다(목록의 모델은 모두 공개).
     """
     spec = resolve(name)
     kwargs = {"repo_id": spec.repo, "revision": spec.revision}
     if config_only or spec.config_only:
-        kwargs["allow_patterns"] = ["config.json"]
+        patterns = ["config.json"]
+        if with_index:
+            patterns.append("model.safetensors.index.json")
+        kwargs["allow_patterns"] = patterns
     return Path(snapshot_download(**kwargs))
