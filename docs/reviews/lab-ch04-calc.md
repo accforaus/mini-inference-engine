@@ -330,3 +330,62 @@ $HOME/tmp/ 아래 사본에서 컨테이너로 실측해 확인했다. 저자 �
   가중치 바이트 계산이 달라지므로, `snapshot_download`를 가짜로 바꿔 `allow_patterns`와 `with_index` 전달
   (또는 `cli` 호출에서 index 포함)을 단언하는 시험을 더해야 한다. 대상은 `tests/test_ch04_kv_bytes.py`
   또는 `tests/test_models.py`다. 코드 동작 자체는 위 대조대로 확인했다.
+
+## 수정 1 (F54-fix1: 독립 확인 r1의 중간 지적 1건)
+
+날짜: 2026-12-15 · 기준 커밋 `46d7359`에서 이어 간다. 코드(`mie/cli.py`, `mie/models.py`)는 고치지 않았다.
+
+### 만든 것
+
+- `tests/test_ch04_kv_bytes.py`에 시험 `test_cli_kv_bytes_model_requests_only_config_and_index`를 더했다
+  (parametrize 2 case):
+  - 쪼개진 모델 `Qwen/Qwen3-8B`: 가짜 저장소 목록에 config.json, index, 청크 가중치 2개가 있다.
+  - 단일 파일 모델 `HuggingFaceTB/SmolLM2-135M`: 가짜 저장소 목록에 config.json과 `model.safetensors` 하나만 있고
+    index가 없다(실제 저장소와 같은 형태).
+- `mie.models.snapshot_download`를 가짜로 바꾼다(네트워크 없이 돈다). 가짜는 저장소 파일 목록에서
+  `allow_patterns`와 매칭되는 파일만 "내려받아" 임시 디렉터리에 넣고 경로를 돌려준다(config는 fixture 사본,
+  가중치는 읽지 않는다는 전제로 내용 없는 더미).
+- 단언:
+  - `snapshot_download` 호출이 1회이고 `repo_id`·`revision`(models.toml에서 읽어 비교)이 맞다.
+  - 요청한 `allow_patterns`의 집합이 `{config.json, model.safetensors.index.json}`과 같다.
+  - 가중치 파일과 매칭될 수 있는 패턴이 하나도 없다(`*.safetensors` 형태의 파일명을 패턴에 fnmatch).
+  - 실제로 받은 파일이 case별 기대와 같다(쪼개진 모델: config+index, 단일 파일 모델: config만).
+  - 계산 출력은 손계산 정수와 같다(seq 2048, bf16: Qwen3-8B `301989888` = 2·36·8·128·2·2048,
+    SmolLM2-135M `47185920` = 2·30·3·64·2048).
+
+### RED와 GREEN
+
+- RED 커밋은 없다. 현재 구현이 이미 기준(`--model`은 config와 index만 요청)을 satisfy하므로 새 시험이
+  추가 즉시 통과했다(24 passed). 대신 독립 확인 r1에서 생존했던 뮤턴트를 사본에 직접 다시 넣어
+  새 시험이 죽이는 것을 확인했다:
+  - M8(`mie/cli.py`의 `with_index=True`를 `False`로): 새 시험 2 case 모두 실패, `2 failed, 22 passed`.
+  - M10(`mie/models.py`의 `allow_patterns`에서 index 제거): 새 시험 2 case 모두 실패, `2 failed, 22 passed`.
+  - 실행은 사본을 컨테이너에 읽기 전용으로 마운트해 `/app`에 복사한 뒤 `uv run pytest tests/test_ch04_kv_bytes.py -q`
+    (대상 파일만, root, 네트워크 불필요). 사본은 `$HOME/tmp` 아래 작업 폴더에 두었고 저자 트리는 읽기만 했다.
+- 커밋(새 커밋만, 경로 지정 add만):
+  - `8f92af0` test: --model이 config·index만 요청하는 시험(가짜 snapshot_download, 쪼개진·단일 모델)
+  - `c7619ea` test: 공개 문서 검사에 걸리지 않게 주석의 비공개 표기를 제거
+  - `8f92af0`의 주석 한 줄에 비공개 문서 참조로 잡히는 단어가 들어 있어 `tests/test_public_docs.py::test_no_private_document_references`가
+    실패했다(1 failed, 394 passed). `c7619ea`에서 표현을 바꿔(원래 단어를 빼고 「독립 확인」으로 씀) 해결했다.
+
+### 확인 (컨테이너, 이미지 `c7619ea` 트리에서 재빌드 exit 0)
+
+- 1회차: `uv run pytest -m "not gpu" -q` → exit 0, `395 passed, 1 deselected in 64.49s`
+  (기존 393 + 새 시험 2 case. deselected 1개는 gpu 선택 제외)
+- 2회차: 같은 명령 → exit 0, `395 passed, 1 deselected in 63.03s`
+- `uv run python sim/make_vectors.py --check` → exit 0, 출력 없음
+- 컨테이너 이름에 브랜치 이름을 넣었다(`mie-lab-ch04-calc-f54fix1*`). 주석 수정 전 트리(8f92af0)로 돌린
+  첫 측정 2회차(`1 failed, 394 passed`)는 위의 주석 표기 문제였고, `c7619ea` 재빌드 후의 측정이 위 숫자다.
+- 보고서 커밋 뒤에도 pytest를 1회 더 돌렸다(결과는 하트비트 보고에 포함).
+
+### 안 한 것
+
+- 코드 변경 없음. 지적의 나머지(M8·M10 외)는 이미 r1에서 KILLED로 확인했다.
+- `tests/test_models.py`에는 손대지 않았다(시험은 지시서대로 `tests/test_ch04_kv_bytes.py`에만 추가).
+
+### 속도 기록 (수정 1)
+
+- 시작: 2026-12-15 04:05 UTC경 · 끝: 2026-12-15 04:30 UTC경(보고서 커밋 직전)
+- 끊긴 턴 수: 0
+- 임시 파일: `$HOME/tmp` 아래 F54-fix1 이름 접두사 디렉터리에만 두었다(빌드 로그, 시험 로그, 뮤턴트 사본).
+  지운 것은 없다.
