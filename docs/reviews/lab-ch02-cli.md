@@ -90,10 +90,53 @@ GREEN 이후 컨테이너 시험 4회차(run1, run2, final1, final2)에서 모�
 
 1. 기본 엔진을 언제 `mie`으로 바꿀지: 지금은 설치본 호환을 위해 기본 `hf`다. ch02 태그·문서 발행 시점에 기본을 `mie`으로 뒤집는 결정이 따로 있으면 알려달라.
 2. 메모 4.1절 표의 `mie/generate.py` 위치를 CLI(`mie/cli.py`)로 둘지, 아니면 `generate.py`에 엔진 선택 인자를 만드는 리팩터링을 별도 티켓으로 둘지 정해달라.
+3. (수정 1) 티켓의 "허용 오차(ch02 fp32 상수)"를 Q6 방식(첫 실측을 상수로 고정)으로 해석하고
+   `HF_ATTN_TOL = 1.175437e-07`을 박았다. 다른 특정 상수를 가리킨 것이면 알려달라. 상수를
+   다시 승인받는 방식은 기존 Q6 상수와 같다.
 
 ## 속도 기록
 
-- 시작: 2026-12-15 05:13 UTC, 끝: 05:35 UTC경(이 보고서 커밋 직전)
+- 시작: 2026-12-15 05:13 UTC, 끝: 2026-12-15 05:35 UTC경(이 보고서 커밋 직전)
 - 끊긴 턴 수: 0
 - 서브에이전트: 쓰지 않았다(모든 컨테이너 실행은 백그라운드 셸 + pidfile로 직접 굴렸다).
 - 스스로 고친 실수: 시험 쪽 버그 두 개(`84f26dc` 파싱, `0f78a5f` 단언)와 미사용 import 하나(`edfc060`). 구현 로직 자체는 RED→GREEN 이후 한 줄도 고지지 않았다.
+
+## 수정 1 (티켓 F63-fix1: attn-dump이 요청한 층·헤드의 값을 내는지 시험)
+
+독립 확인 r1의 약점(중간 1)을 메우는 시험만 추가했다. `mie/` 동작은 한 줄도 바뀌지 않았다.
+
+- 새 시험: `tests/test_ch02_cli.py`의 `test_cli_attn_dump_matches_hf_attentions`(커밋 `ab5eb1e`).
+  `mie attn-dump --layer L --head H`의 표준 출력 행렬과, 같은 입력(같은 토크나이저로 인코딩한
+  프롬프트 "KV caching speeds up decoding")을 넣은 HF 모델(`attn_implementation="eager"`,
+  fp32)의 `output_attentions=True` 결과 `attentions[L][0, H]`를 최대 절대 오차로 대조한다.
+- 쌍: 서로 다른 (layer, head) 세 쌍. SmolLM2-135M은 q 헤드 9개, kv 헤드 3개(그룹 크기 3)라서
+  (0, 0)과 (0, 1)은 같은 kv 그룹(둘 다 kv 헤드 0) 안의 다른 q 헤드이고, (17, 5)는 다른 kv
+  그룹(헤드 5 → kv 헤드 1)이다. kv 헤드가 틀리거나 q 헤드가 밀리면 값이 어긋나므로 이 쌍들이
+  M2·M3 계열 구현을 잡는다. 같은 kv 그룹 안의 헤드 0·1도 q 투영이 달라 행렬이 실제로 다르다는
+  것(실측 최대 차이 1.603654e-01)을 `> 1e-3` 단언으로 함께 고정했다. 행렬이 우연히 같으면
+  헤드 밀기 구현을 이 시험이 잡지 못하기 때문이다.
+- 허용 오차: 티켓의 "ch02 fp32 상수"를 기존 ch02 대조 시험들과 같은 Q6 방식(첫 실측 값을
+  상수로 고정하고 손으로 상한을 먼저 두지 않는다)으로 해석했다. 저장소에 어텐션 확률 대조의
+  fp32 상수는 이미 존재하지 않는다(기존 `HF_HIDDEN_TOL`·`HF_LOGITS_TOL`은 hidden·logits 전용,
+  `vectors/attention_matrix.json`의 1e-12는 fp64 체인 대조 전용). 첫 실측(2026-12-15, 컨테이너,
+  fp32, transformers 5.25.0 eager, 스레드 4): 세 쌍의 최대 절대 오차가 1.175437e-07,
+  9.338295e-08, 7.430487e-08이었고, 최댓값을 그대로 시험 상수 `HF_ATTN_TOL = 1.175437e-07`로
+  박았다. 다른 CPU·BLAS에서는 값이 달라질 수 있다는 점은 기존 Q6 상수와 같은 한계다(질문 3).
+- 뮤턴트 재주입(수정 전 판 실패·수정 후 통과): 사본 `$HOME/tmp/mie-lab-ch02-cli-fix1/mutant`
+  (작업 트리 c6a4ddb+새 시험)에 하나씩 적용하고 새 시험만 컨테이너에서 돌렸다.
+  - M2(층을 +1로 읽기, `if i == args.layer:` → `if i == args.layer + 1:`): 실패.
+    `layer 0 head 0: max_abs=0.4985613410487798 > 1.175437e-07`.
+  - M3(q 헤드만 +1로 읽기, `q[0, args.head]` → `q[0, args.head + 1]`, q·kv 헤드 불일치): 실패.
+    `layer 0 head 0: max_abs=0.1603655136027995 > 1.175437e-07`.
+  - 뮤턴트 없이(작업 트리): 통과. 아래 공식 검증에서 두 번째로 확인했다.
+- 공식 검증(이미지 `mie:lab-ch02-cli-fix1`, 커밋 `ab5eb1e`에서 빌드):
+  - `uv run pytest -m "not gpu"` 1회차: 415 passed, 1 deselected in 61.69s, exit 0.
+  - `uv run pytest -m "not gpu"` 2회차: 415 passed, 1 deselected in 60.16s, exit 0.
+  - `uv run python sim/make_vectors.py --check`: exit 0.
+  - 시험 수는 414(+1 new)에서 415다. 로그는 `$HOME/tmp/mie-lab-ch02-cli-fix1/` 아래에 있다.
+- merge 때 겹칠 파일: `tests/test_ch02_cli.py`, `docs/reviews/lab-ch02-cli.md`.
+- 하지 않은 것: `mie/`·`sim/` 동작 변경 없음(시험과 보고서만). `ci.yml` 편입은 하지 않았다(뒤
+  티켓). 뮤턴트 사본은 `$HOME/tmp` 아래에 두었고 작업 트리는 건드리지 않았다.
+- 속도 기록(수정 1): 시작 2026-12-15 06:04 UTC경, 끝은 이 커밋 직전. 끊긴 턴 수 0.
+  서브에이전트는 쓰지 않았다. 스스로 고친 실수: 새 시험 주석에 문장이 중간에 끊인 주석을
+  커밋 전에 한 번 고쳤다(동작에는 영향 없음).
