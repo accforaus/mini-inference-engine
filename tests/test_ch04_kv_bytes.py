@@ -6,6 +6,7 @@
 
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,9 +32,9 @@ QWEN3_8B_INDEX = FIXTURES / "qwen3-8b" / "model.safetensors.index.json"
 QWEN3_06B = FIXTURES / "qwen3-0.6b" / "config.json"
 
 
-def run_cli(*args):
+def run_cli(*args, env=None):
     return subprocess.run(
-        [sys.executable, "-m", "mie.cli", *args], capture_output=True, text=True, cwd=ROOT
+        [sys.executable, "-m", "mie.cli", *args], capture_output=True, text=True, cwd=ROOT, env=env
     )
 
 
@@ -163,6 +164,50 @@ def test_cli_kv_bytes_config_matches_ints():
     assert by_config.stdout == by_ints.stdout
 
 
+def test_cli_kv_bytes_model_matches_ints():
+    # --model, --config, 정수 인자 방식의 출력 바이트가 같아야 한다.
+    # --model은 models.toml의 고정 revision에서 config만 받는다(가중치를 받지 않는다).
+    by_model = run_cli("kv-bytes", "--model", "HuggingFaceTB/SmolLM2-135M", "--seq", "2048",
+                       "--batch", "1", "--dtype", "bf16")
+    assert by_model.returncode == 0, by_model.stderr
+    by_config = run_cli("kv-bytes", "--config", str(SMOLLM2), "--seq", "2048",
+                        "--batch", "1", "--dtype", "bf16")
+    assert by_config.returncode == 0, by_config.stderr
+    by_ints = run_cli("kv-bytes", "--layers", "30", "--kv-heads", "3", "--head-dim", "64",
+                      "--seq", "2048", "--batch", "1", "--dtype", "bf16")
+    assert by_ints.returncode == 0, by_ints.stderr
+    assert by_model.stdout == by_config.stdout == by_ints.stdout == "47185920\n"
+
+
+def test_cli_kv_bytes_seq_list_table(tmp_path):
+    # --table-out이 있으면 열 seq·bytes의 표를 seq 오름차순으로 $EVIDENCE_TABLE_DIR에 쓴다.
+    env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
+    r = run_cli("kv-bytes", "--config", str(SMOLLM2), "--seq-list", "64,16,32",
+                "--batch", "1", "--dtype", "bf16", "--table-out", "kv_bytes.json", env=env)
+    assert r.returncode == 0, r.stderr
+    doc = json.loads((tmp_path / "kv_bytes.json").read_text())
+    assert [column["name"] for column in doc["columns"]] == ["seq", "bytes"]
+    assert [row[0] for row in doc["rows"]] == [16, 32, 64]  # 입력 순서가 달라도 표는 오름차순
+    per_token = 2 * 30 * 3 * 64 * 2
+    assert [row[1] for row in doc["rows"]] == [s * per_token for s in (16, 32, 64)]
+
+
+def test_cli_head_dim_table_two_rows(tmp_path):
+    # Qwen3-0.6B config으로 explicit·derived 두 행을 쓴다. 두 bytes_per_token이 달라야 한다.
+    env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
+    r = run_cli("kv-bytes", "--config", str(QWEN3_06B), "--head-dim-check",
+                "--dtype", "bf16", "--table-out", "head_dim.json", env=env)
+    assert r.returncode == 0, r.stderr
+    doc = json.loads((tmp_path / "head_dim.json").read_text())
+    assert [column["name"] for column in doc["columns"]] == [
+        "head_dim_source", "head_dim", "bytes_per_token"]
+    rows = doc["rows"]
+    assert [row[0] for row in rows] == ["explicit", "derived"]
+    assert int(rows[0][2]) == 2 * 28 * 8 * 128 * 2
+    assert int(rows[1][2]) == 2 * 28 * 8 * 64 * 2
+    assert rows[0][2] != rows[1][2]
+
+
 def test_cli_kv_bytes_seq_list_stdout():
     r = run_cli("kv-bytes", "--config", str(SMOLLM2), "--seq-list", "16,32,64",
                 "--batch", "1", "--dtype", "bf16")
@@ -192,6 +237,14 @@ def test_cli_mha_ratio_json():
     doc = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
     assert doc["value"] == 3
     assert type(doc["value"]) is int
+
+
+def test_cli_mha_ratio_json_without_dtype():
+    # 메모 6.6절의 --mha-ratio 명령은 --dtype을 붙이지 않는다(비는 dtype에 의존하지 않는다).
+    r = run_cli("kv-bytes", "--config", str(SMOLLM2), "--mha-ratio", "--json")
+    assert r.returncode == 0, r.stderr
+    doc = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
+    assert doc["value"] == 3
 
 
 def test_cli_budget_gib_json():
