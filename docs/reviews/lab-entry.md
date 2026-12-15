@@ -126,3 +126,61 @@ RED → GREEN 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
 1. `bench/records.toml`의 표 레코드 3개가 지금 명령 그대로는 증거 수집 도구로 수집할 수 없다. `ch01-sampling-example-illustrative`, `ch03-gemv-resident-cpu`, `ch03-gemm-peak-cpu`의 command에는 `--table-out`이 없고, 세 명령 모두 표준출력에 TSV만 내며 `$EVIDENCE_TABLE_DIR`에 파일을 쓰지 않는다. 특히 `mie sampling-example`은 `--table-out` 인자 자체가 없어 붙이면 exit 2다. 수집 도구는 `--table-from <이름>`이면 `$EVIDENCE_TABLE_DIR/<이름>`의 JSON을 읽고(파일이 없으면 failed 레코드), 없으면 표준출력 마지막 줄의 `{"value": ...}` JSON을 읽는다(TSV 마지막 줄은 파싱 실패로 failed 레코드). 실제로 세 명령의 표준출력을 수집 도구의 `_parse_last_line`에 넣으면 모두 `JSONDecodeError`가 났고, 빈 디렉터리에서 `_read_table_file`은 `FileNotFoundError`가 났다. 지시서 4번(출력 형식이 증거 수집기가 읽는 JSON인지)과 모듈 규약(표 레코드는 `--table-out <이름>`으로 표 JSON을 쓴다)을 ch03 두 measured 레코드가 어긴다. `tests/test_records.py`의 `_run_table_command`는 레코드 명령에 `--table-out`이 없으면 `f78_table.json`을 덧붙여 이 격차를 숨기고, 저자 보고서 18행의 "`--table-out`을 붙여 돌려 확인했다"도 시험이 덧붙인 옵션을 가리킨다. 세 레코드 command에 `--table-out <이름>`을 넣고(`mie sampling-example`에는 `--table-out` 옵션을 더하고), 시험은 레코드 명령을 바꾸지 않고 `EVIDENCE_TABLE_DIR`만 주어 돌린 뒤 수집 도구와 같은 방법으로 읽게 고친다.
 2. 시험 단언이 값과 수식을 보지 않는 자리가 3곳이다(자체 뮤턴트 O2·O3·O5 생존). sampling-example 시험은 온도별 행 수와 확률 합만 보아 온도를 무시한 출력도 통과한다. gemm 두 시험은 M=1과 양수만 보아 workset을 2배로 하거나 GFLOP/s를 2배로 한 출력도 통과한다. 온도별 확률 값(온도 0.5와 2.0의 분포 차이, `apply_temperature` 후 softmax 값)과 workset·GFLOP/s 수식(M=1에서 workset = (2·side + side²)·4, 또는 GFLOP/s와 GB/s의 비가 연산 수와 작업 집합의 비와 맞는지)을 단언하면 잡힌다.
 3. 저자 보고서의 낱말 오류: 25행 "此前的에는"(중국어가 섞임), 24행 "indeed 없다"(영어가 섞임), 44행 "선택).peak로"(문장이 이어지지 않음). 공개 문서이므로 고친다.
+## 수정 1 (F78-fix1)
+
+대상: 「독립 확인 r1」의 고칠 것 1~3과 생존 뮤턴트 O2·O3·O5. 지시서: 티켓 F78-fix1. 기준 `0ba0447`. 구현과 저자 확인까지만 하고, 리뷰 판정은 하지 않았다.
+
+### 고친 것
+
+1. 표 레코드 3개의 증거 수집 가능:
+   - `mie sampling-example`에 `--table-out <이름>` 옵션을 더했다(`mie/cli.py`). 다른 표 명령과 같은 의미다(`mie/report.py`의 `write_table`로 `$EVIDENCE_TABLE_DIR/<이름>`에 columns·rows만 쓴 JSON).
+   - `bench/records.toml`의 세 레코드 command에 `--table-out <이름>`을 넣었다: `ch01-sampling-example-illustrative` → `sampling_example.json`, `ch03-gemv-resident-cpu` → `gemv_resident.json`, `ch03-gemm-peak-cpu` → `gemm_peak.json`. 메모가 이 이름들을 정하지 않아 기존 표 레코드 이름 관례(fwd_flops.json, kv_actual.json, gemv_intensity.json 등)를 따라 레코드 이름에서 뒀다(가장 보수적인 선택).
+   - 레코드 이름과 kind는 바꾸지 않았다.
+2. 시험(`tests/test_records.py`)에 값·수식 단언을 더했다:
+   - `_run_table_command`가 레코드 명령에 `--table-out`을 덧붙이던 것을 없앴다. 이제 레코드 명령을 그대로 두고 `EVIDENCE_TABLE_DIR`만 임시 폴더로 주어 돌린 뒤, 수집 도구와 같은 경로(`$EVIDENCE_TABLE_DIR/<이름>`, 키가 columns·rows뿐인 JSON, 파일이 있어야 함)로 읽는다.
+   - sampling: 온도 0.5·1.0·2.0 각각의 확률이 `apply_temperature`(logits/temperature) 후 softmax의 손계산 값(math로 torch 없이 계산)과 1e-6 이내로 같다(표 값은 소수 6자리 반올림). 온도 0.5와 2.0의 분포가 실제로 다르다(가장 큰 로짓 확률의 차이 > 0.05). O2(온도 무시)를 죽인다.
+   - gemv resident: 레코드 명령 그대로(스윕 없음 → resident 최대 변 한 행) 돌리고, M=1에서 workset/llc 열 × LLC가 (2·side + side²)·4 바이트와 1% 이내로 같고, GFLOP/s 열 ÷ GB/s 열이 2·M·side²/workset과 3% 이내로 같다(두 열이 같은 중앙값 시간으로 나뉘어 시간이 약분된다). O3(workset 2배)·O5(GFLOP/s 2배)를 죽인다.
+   - gemm peak: 같은 방식으로 정사각(M = side) workset = 3·side²·4와 GFLOP/s ÷ GB/s 비를 단언한다.
+3. 보고서 낱말: 25행 「此前的에는」→「이전에는」, 24행 「indeed 없다」→「없다」, 44행 「…선택).peak로」→「…으로 선택했다. peak로 …」. 저장소 전체를 한자(grep `[\x{4e00}-\x{9fff}]`)로 다시 훑어 docs/reviews/lab-roofline.md와 docs/reviews/lab-a.md의 「確認」 2건도 「확인」으로 고쳤다. 남은 2건(lab-entry.md 「고칠 것 3」의 인용, lab-recordings.md의 「固定한다」 인용)은 잘못된 낱말을 그대로 인용한 기록이라 두었다.
+
+### 커밋
+
+- `e27db6b` test(F78-fix1): RED — 컨테이너에서 3 failed, 4 passed, exit 1 확인
+- `33d6d6d` feat(F78-fix1): GREEN — 구현과 records.toml
+- `cfb79f5` docs(F78-fix1): 낱말 수정
+- (이 보고서 커밋)
+
+### 뮤턴트(저자 확인)
+
+「독립 확인 r1」의 생존 뮤턴트 3개를 고친 뒤의 시험으로 컨테이너에서 돌렸다. 변형 파일만 읽기 전용으로 오버레이하고, 작업 트리는 매번 깨끗했다.
+
+| 뮤턴트 | 변경 | 돌린 시험 | 결과 |
+|---|---|---|---|
+| O2 sampling-temp-ignored | `mie/cli.py`의 `apply_temperature(logits, temperature).softmax(dim=-1)` → `logits.softmax(dim=-1)` | `tests/test_records.py -k f78_sampling_example_runs` | 사망(1 failed, exit 1) |
+| O3 gemm-workset-double | `bench/run_ch03_gemm.py`의 workset `* ELEM_BYTES` → `* ELEM_BYTES * 2` | `tests/test_records.py tests/test_ch03_cli.py -k "f78_gemv_resident_runs or f78_gemm_peak_runs or cli_bench_gemm_columns"` | 사망(2 failed, 3 passed, exit 1) |
+| O5 gemm-gflops-double | `bench/run_ch03_gemm.py`의 `2 * row_m * side * side` → `4 * row_m * side * side` | 위와 같은 시험 | 사망(2 failed, 3 passed, exit 1) |
+
+### 시험 출력 줄
+
+- 이미지 빌드: `docker build -t mie:lab-entry -f Dockerfile .` → exit 0(커밋 트리로 다시 빌드)
+- RED(변경된 시험 파일만 오버레이): `uv run pytest tests/test_records.py -k f78` → exit 1, `3 failed, 4 passed, 7 deselected in 8.35s`
+- GREEN subset(구현·records 오버레이): 같은 명령 → exit 0, `7 passed, 7 deselected in 16.31s`
+- GREEN 회귀(test_records, test_ch03_cli, test_ci_and_docs, test_record_tapes): exit 0, `31 passed in 27.16s`
+- `uv run pytest -m "not gpu"` 1회: exit 0, `609 passed, 2 deselected in 112.11s`
+- `uv run pytest -m "not gpu"` 2회: exit 0, `609 passed, 2 deselected in 106.68s`
+- `uv run python sim/make_vectors.py --check` 1회·2회: 둘 다 exit 0, 출력 없음(불일치 없음)
+- 긴 로그는 작업 노트의 임시 폴더(`kb-F78-fix1-logs`, 저장소 밖)에 있다.
+
+### 넘길 것
+
+1. `ch03-copy-bw-cpu`, `ch03-gemm-sweep-llc-cpu`, `ch03-warmup-effect-cpu`의 command에도 `--table-out`이 없어서 증거 수집기가 같은 방식으로 읽을 수 없다. 이 셋은 F78 이전부터 있던 레코드이고 이번 지시서의 고칠 것 1이 세 레코드를 지목했으므로 손대지 않았다.
+2. 표 파일 이름(sampling_example.json, gemv_resident.json, gemm_peak.json)은 메모에 고정이 없고 kb 쪽 수집 설정도 아직 없다. 수집 설정을 쓸 때 이 절의 이름과 `--table-from`을 짝지어야 한다.
+
+### 질문
+
+(새 질문 없음. 「독립 확인 r1」이 수용한 이전 질문 4개는 이 티켓에서 다시 열지 않았다.)
+
+### 속도 기록
+
+- 시작: 2026-12-15 15:40 UTC(이 세션). 끝: 2026-12-15 15:48 UTC(보고서 커밋 직전).
+- 끊긴 턴 수: 0.
