@@ -92,3 +92,44 @@ ch02 새 시험만: `17 passed in 6.09s` (attention 6, rope 3, weights 2, config
 - 시작: 2026-12-15 02:38 UTC경(첫 명령, 정확한 시작 시각은 기록하지 않음), 끝: 03:05 UTC경(이 보고서 커밋 직전)
 - 끊긴 턴 수: 0 (백그라운드 작업 없이 모두 앞단에서 이어 실행)
 - 중간 실패와 수정: RED 단계에서 시험 쪽 버그 2개(위치 0을 위치 1로 적음, HF cos/sin에 배치 차원 누락), 생성기 list comprehension 버그 1개, `_dump`/`_doc` 인자 순서 1개, 벤치 매핑 버그 1개를 구현 커밋 전에 고쳤다. 전체 시험에서 기존 시험 2개가 새 벡터 파일 때문에 실패해 복사 목록을 고쳤다.
+
+## 독립 확인 r1
+
+2026-12-15. 다른 모델이 만든 이 보고서를 제3자가 독립으로 재확인했다. 작업은 저장소 밖 `$HOME/tmp/` 아래 사본에서 했고, 기준 트리는 읽기만 했다. 판정은 이 절의 근거 위다.
+
+### 메모 대 실제
+
+메모 4.2절 시그니처와 4.3절 시험 이름·단언을 실제 코드로 대조했다. `Transformer.forward(ids, *, return_hidden=False)`, `ModelConfig.from_hf(path)`, `load_weights(path, cfg, *, dtype)`, `attention_naive(q, k, v, *, causal=True)`, `repeat_kv(x, n_rep)`, `rope_cos_sin(positions, head_dim, theta, *, dtype)`, `apply_rope(x, cos, sin)`, `RMSNorm(weight, eps)`, `SwiGLU(gate, up, down)`, sim의 다섯 함수는 메모 시그니처와 같다. ch02 새 시험 17 개는 모두 메모 4.3절의 이름과 단언을 따른다: 어텐션 6, RoPE 3, 가중치 2, 저장 config 1, 시뮬레이터 벡터 3, HF 대조 2. 메모 4.3절의 config 형식 시험(`test_config_head_dim_*`, `test_config_rope_theta_*`)은 기준 브랜치의 기존 `tests/test_config.py`가 같은 단언으로 고정하고 있고, `test_config_reads_hf_saved_config`는 새 `test_ch02_config_saved.py`에 있다.
+
+### 뮤턴트 검사(핵심 함수 7 개)
+
+각 핵심 함수에 뮤턴트 하나를 넣어 기준 시험이 죽는지 `$HOME/tmp/` 아래 사본에서 실측했다. 적용마다 이미지를 다시 빌드하고, 넣었다 바로 복원했다. 되돌린 나무로 전체 시험을 다시 돌려 287개가 통과함을 확인했다.
+
+| 핵심 함수(파일) | 뮤턴트 | 죽은 시험 | 실측 값 |
+|---|---|---|---|
+| `rope_cos_sin`(`mie/model/layers.py`) | RoPE 각도 θ를 1.0001배 | `test_rope_matches_hf`, `test_rope_theta_from_config`, `test_model_vs_hf_hidden_per_layer_fp32` | hidden 최대 절대 오차 5.11e-4 |
+| `RMSNorm.forward`(`mie/model/layers.py`) | eps를 2배 | `test_model_vs_hf_hidden_per_layer_fp32`, `test_model_vs_hf_logits_fp32` | hidden 4.88e-1, logits 1.13e-2 |
+| `attention_naive`(`mie/model/attention.py`) | 스케일 1.001배 | `test_numpy_vs_torch_attention_fp32` | 1.08e-3 |
+| `repeat_kv`(`mie/model/attention.py`) | KV 반복 축을 바꿔 Q→KV 헤드 대응을 거스름 | `test_repeat_kv_axis`, `test_group_kv_heads_matches_repeat_kv` | Q 헤드 1에서 어긋남 |
+| `SwiGLU.forward`(`mie/model/layers.py`) | 게이트 곱을 더하기로 바꿈 | `test_model_vs_hf_hidden_per_layer_fp32`, `test_model_vs_hf_logits_fp32` | hidden 2.07e4, logits 3.94e1 |
+| `load_weights`(`mie/weights.py`) | 묶인 임베딩을 새 저장소로 복제 | `test_tied_embedding_shares_storage` | data_ptr 불일치 |
+| `attention`(`mie/ref/numpy_attention.py`) | 기준 스케일 1.001배 | `test_sim_attention_matrix_matches_numpy_ref`, `test_attention_matrix_vectors_match` | 1.52e-3, 2.29e-4 |
+
+### 엔진 독립성(가장 중점)
+
+- `mie/` 엔진 코드에 transformers import 가 없음은 `grep` 으로 확인했다. 마주친 `transformers` 세 곳은 주석·독스트링뿐이고 실제 import 문은 없다. HF는 기준 대조용으로만 시험과 벤치 스크립트가 쓴다.
+- HF 대조 시험은 엔진과 HF를 따로 실행해 비교한다: `ours(IDS, return_hidden=True)`(독립 엔진)와 `hf(IDS, output_hidden_states=True)`(HF `AutoModelForCausalLM`)는 서로 다른 객체의 서로 다른 순전파이고, `_max_abs` 가 두 결과를 대조한다. 같은 텐서를 두 번 비교하지 않는다.
+- 이 점을 뮤턴트로 직접 증명했다. 엔진의 RoPE 각도나 RMSNorm eps를 조금 바꾸자 HF 대조 시험이 0이 아닌 차이(위 표, hidden 5.11e-4, 4.88e-1)로 죽었다. 엔진 출력이 실제로 바뀐 값으로 HF 값과 따로 계산되어 비교됨을 뜻한다. 반대로 시험이 같은 텐서를 비교했다면 엔진을 바꿔도 차이가 0으로 나와 시험은 죽지 않았을 것이다.
+
+### 허용 오차 0.0 과 결정 Q6
+
+`test_ch02_model_vs_hf.py`의 `HF_HIDDEN_TOL = 0.0`, `HF_LOGITS_TOL = 0.0` 은 결정 Q6 취기에 맞는다. Q6 는 로짓 최대 절대 오차를 시험 허용 상한로 두고, 값은 첫 실측을 본 뒤 정해 승인받는 것으로 정했다. 손으로 정한 상한을 먼저 두지 않는다. 저자는 첫 실측값 0.0 을 그대로 상수로 박았고, 이 확인에서 그 0.0 은 뮤턴트에 민감하게 반응해 의미 있는 상한임이 나왔다. 다만 저자가 「질문」 2 에 적은 대로 0.0 은 다른 CPU·BLAS에서는 0 보다 클 수 있다. 이 사본이 돈 기계·휠에서는 hidden·logits 모두 비트 단위 일치(최대 절대 오차 0.0)를 재확인했다.
+
+### 허용 경로 밖 변경과 컨테이너 시험
+
+- F42 병합 이후 F47 본인이 더한 파일은 19 개로, 전부 메모 4.1절 허용 경로 안이다(`mie/model/*`, `mie/weights.py`, `mie/ref/*`, `sim/attention_matrix.py`, `sim/make_vectors.py`, `vectors/attention_matrix.json`, `bench/run_ch02_maxabs.py`, `tests/test_ch02_*`, `tests/test_vectors.py`의 복사 목록 더하기). 기준 브랜치 파일(`mie/config.py`, `mie/models.py`, `mie/report.py`, `pyproject.toml`, `models.toml`)은 바꾸지 않았다.
+- 컨테이너(`docker build -f Dockerfile .`, 호스트 HF 캐시를 `/hf`에 마운트) 안에서 `uv run pytest -m "not gpu"`를 2회 돌렸고 각각 287 passed, 종료 코드 0. `uv run python sim/make_vectors.py --check`도 2회, 종료 코드 0.
+
+### 검증 기록
+
+- 2026-12-15 03:17 UTC경 끝. 기준 트리는 읽기만 하고, 뮤턴트는 `$HOME/tmp/` 아래 사본에 적용했다가 바로 복원했다(7 개, 전부 되돌림, 최종 나무 287 통과). 끊긴 턴 수 0.
