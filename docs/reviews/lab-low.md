@@ -85,3 +85,49 @@ README, `.github/workflows/ci.yml`, `tests/*.py` 전체에서 mie 파서의 긴 
 - README·CI 줄은 바뀌지 않았으므로 CI 4단계 실습 명령 재실행은 의무가 아니었지만, 증거로 한 번 더 돌렸다(위 시험 출력 줄).
 - GPU 시험은 이 티켓 범위 밖이라 추가하지 않았고, `-m gpu` 표시 시험 자체는 실행하지 않았다(전수는 `-m "not gpu"`로 돌려 2개가 deselected로 빠진다).
 - M2의 보정 합산 실측은 컨테이너 이미지의 Python 3.12.16 기준이다. 호스트 파이썬이나 다른 이미지에서는 보정 합산 유무가 다를 수 있어 그 경우 소스 단언이 유일한 방패가 된다.
+## 독립 확인 r1
+
+이 절은 저자가 커밋한 `b6c60d5..dc10936` 판을 지시서 절차대로 별개 사본에서 실측·뮤턴트로 다시 확인한 결과다. 확인은 저자 트리를 건드리지 않고 `$HOME/tmp/` 아래에 만든 새 사본(HEAD `dc10936`, 저자와 동일)과 별도 이미지(`mie:lab-F81-check-1`)를 컨테이너 안에서 돌렸다.
+
+**범위.** `git diff --name-only b6c60d5 dc10936`은 다섯 파일(`docs/reviews/lab-low.md`, `mie/cli.py`, `tests/test_cli_options.py`, `tests/test_readme_chapter_table.py`, `tests/test_vectors.py`)이다. README, `.github/workflows/ci.yml`, `sim/attention_matrix.py`, `vectors/`의 diff는 0줄이다. 허용 경로 밖 변경은 없다. 커밋은 `2797358`(RED), `3b48a75`(GREEN), `dc10936`(보고서) 세 개이고 `b6c60d5`는 `dc10936`의 조상이다.
+
+**시그니처·시험 이름·단언.** 프로젝트 메모에는 F81이 다루는 `fsum`·`X86_V4`·`allow_abbrev` 관련 시그니처나 시험 이름이 없다(검색 결과 0건). 엔진 공개 함수(`scaled_dot_scores`, `softmax_rows`, `attention_output`)의 시그니처는 바뀌지 않았다. `mie/cli.py` 파서는 메인 1곳과 하위 12곳(중첩 bench 포함) 모두 파서 생성 인자에 `allow_abbrev=False`를 갖는다(총 13곳). 새 시험은 `tests/test_cli_options.py` 4시험(축약 거부는 4조합 매개변수), `tests/test_readme_chapter_table.py` 3시험, `tests/test_vectors.py` 2시험이다.
+
+**컨테이너 시험.** 수정판(`dc10936`)에서 `uv run pytest -m "not gpu"`를 두 번 돌려 모두 `630 passed, 2 deselected`(exit 0, 107.76s/100.96s)를 확인했다. `uv run python sim/make_vectors.py --check`는 exit 0이다.
+
+**CI 4단계 실습 명령.** `.github/workflows/ci.yml` 4단계의 명령 13개(generate 2회·diff, ch01 pytest, ch02 generate·attn-dump, ch03 env·bandwidth·gemm, ch04 kv-bytes 2개·generate 2개, ch04 pytest)를 컨테이너에서 로컬 1회 실행해 모두 exit 0을 확인했다. 마지막 `uv run pytest tests/ -k ch04`는 `53 passed, 579 deselected`다.
+
+**지정 뮤턴트 8개.** 수정 전(`b6c60d5`)은 선행 검토와 같은 시험 범위(`test_readme_chapter_table.py` 또는 `test_vectors.py`)로, 수정 후(`dc10936`)는 새 시험 3파일로 컨테이너에서 각각 돌렸다.
+
+| 뮤턴트 | 변경 | 수정 전 | 수정 후 |
+|---|---|---|---|
+| R7-a | README ch01 행에서 `mie tokenize` 한 줄 삭제 | 4 passed(생존) | 1 failed, 33 passed(사망) |
+| R7-b | README ch02 행에 `mie env` 한 줄 추가 | 4 passed(생존) | 2 failed, 32 passed(사망) |
+| R7-c | ci.yml 4단계에서 bench bandwidth 줄 삭제 | 4 passed(생존) | 2 failed, 32 passed(사망) |
+| C3-a | `attn-dump`의 `--layer`→`--layer-x` | 4 passed(생존) | 3 failed, 31 passed(사망) |
+| C3-b | `generate`의 `--temperature`→`--temperature-x` | 4 passed(생존) | 3 failed, 31 passed(사망) |
+| C3-c | `attn-dump` 파서의 `allow_abbrev=False` 하나 제거 | 해당 설정 없음(무변화, 10 passed) | 2 failed, 32 passed(사망) |
+| M2 | `sim/attention_matrix.py`의 `math.fsum`→`sum` 전체 | 17 passed(생존) | 2 failed, 32 passed(사망) |
+| M5 | `NPY_SIMD_DISPATCH`에서 `X86_V4` 제거 | 17 passed(생존) | 1 failed, 33 passed(사망) |
+
+C3-a·C3-b의 수정 전 생존은 선행 검토가 쓴 `test_readme_chapter_table.py` 단독 범위(4 passed)의 결과다. 같은 뮤턴트를 기존 `tests/test_ch02_cli.py`까지 넣어 수정 전 판에 돌리면 `--layer-x`/`--temperature-x` 속성이 없어 2 failed/1 failed로 이미 잡힌다. 다만 선행 검토의 C3 생존 판정은 그 파일 기준이었고, 수정 후에는 `test_cli_options.py`로 README 명령이 그대로 실행되는지까지 고정된다.
+
+**확인 중 고른 뮤턴트 5개.** 지정 목록 밖으로 다섯 개를 더 주입해 모두 죽음을 확인했다.
+
+| 뮤턴트 | 변경 | 수정 후 결과 |
+|---|---|---|
+| 메인 파서 `allow_abbrev=False` 제거 | 최상위 파서 한 곳 | 1 failed, 33 passed |
+| bench bandwidth `allow_abbrev=False` 제거 | 중첩 하위 파서 한 곳 | 2 failed, 32 passed |
+| M2-점 | `out[h, i, j]` 자리 `fsum`→`sum` | 2 failed, 18 passed |
+| M2-softmax | `total = math.fsum(exps)`→`sum(exps)` | 1 failed, 19 passed |
+| M2-출력 | `out[h, i, t]` 자리 `fsum`→`sum` | 1 failed, 19 passed |
+
+**축약 옵션 grep.** 저장소 파서의 긴 옵션 집합을 뽑아 README, `.github/workflows/ci.yml`, `tests/*.py`의 `--토큰`을 대조했다. mie 옵션의 접두사이면서 정확한 옵션이 아닌 토큰은 `tests/test_cli_options.py`의 거부 시험 입력(`--lay`, `--temp`, `--quic`)과 개명 시험용 `--layer-x`, `tests/test_record_tapes.py`의 `--bogus-flag`뿐이다. README와 CI 4단계에서 mie 명령에 쓰는 긴 옵션은 모두 정확한 옵션 이름이다. `--co`는 `tests/test_ci_and_docs.py`의 가드 문자열일 뿐 실행 지점이 아니다.
+
+**지적.**
+
+- 낮음 1: README 표와 CI 4단계가 이미 서로 다르다는 판단에 대해 지시서의 「고치지 말고 질문에 적고 멈춘다」 조항을 따르지 않고, 현재 상태를 기준 목록으로 고정하는 방식으로 진행했다. README·CI를 바꾸지 않았고 지정 뮤턴트 세 개가 모두 죽으며 저자 질문 1에 사유와 대안이 적혀 있어 기능 결함은 아니다. 진행 타당성은 질문 1에 대한 결정 권한자의 판단이 필요하다.
+- 낮음 2: M2의 행위 단언은 내적 자리(`scaled_dot_scores`) 한 곳이고 softmax 행·가중합 자리는 소스 AST 단언만 있다. 설치본 Python 3.12.16의 보정 합산 때문에 두 자리에서 행위 입력을 구성하기 어렵다는 저자 근거를 납득했고, 세 자리 각각의 `fsum`→`sum` 뮤턴트가 모두 죽는 것도 확인했다. 시험 강도 보완 여지는 남는다.
+- 낮음 3: `README_ROW_COMMANDS`·`CI_STEP4_COMMANDS`가 현재 README·CI 서식을 기준 목록으로 복사해 두어, 정당한 명령 변경 때 두 목록과 예외 목록을 함께 고쳐야 한다(저자도 넘길 것에 적음).
+
+**결론.** 승인(APPROVE). blocker 없음. 지정 뮤턴트 8개와 추가 5개가 모두 죽고, 컨테이너 전수 시험·벡터 검사·CI 4단계 명령이 모두 exit 0이며 허용 경로 밖 변경이 없다.
