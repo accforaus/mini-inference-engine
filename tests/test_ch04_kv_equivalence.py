@@ -27,6 +27,18 @@ from mie.weights import load_weights
 # 같았다(벤치 JSON의 greedy_tokens_identical: true).
 CACHE_LOGIT_TOL = 5.4836273193359375e-05
 
+# F73 스캔(2026-12-15, 컨테이너 mie:lab-tol, torch 2.15.0+cpu, 시험과 같은 흐름,
+# 설정당 3회): 스레드 1/2/4/64 × mkldnn 켜짐·꺼짐에서 잰 최대 절대 오차.
+# 같은 설정의 3회 값은 모두 동일했고, 백엔드 켜짐·꺼짐도 같은 값이었다.
+#   threads=1:  5.245208740234375e-05    threads=2: 5.4836273193359375e-05
+#   threads=4:  5.4836273193359375e-05   threads=64: 4.8160552978515625e-05
+# GitHub Actions run 49499874653의 실패 값은 로컬 분포 밖이지만 같은 자릿수다:
+# 다른 CPU·BLAS에서는 행렬곱 축소 순서가 달라져 한 번의 실측보다 큰 오차가 난다.
+LOCAL_SCAN_WORST = 5.4836273193359375e-05
+CI_RUN_WORST = 5.626678466796875e-05
+LOGIT_SCALE = 37.33180618286133  # 스캔에서 잰 max |logit|
+N_LAYERS = 30  # SmolLM2-135M num_hidden_layers
+
 ROOT = Path(__file__).resolve().parent.parent
 N_TOKENS = 64
 
@@ -70,6 +82,18 @@ def test_cached_logits_match_nocache_fp32(engine):
     worst = _max_abs(logits_none, logits_pre)
     print(f"teacher forcing max_abs={worst:.3e}")
     assert worst <= CACHE_LOGIT_TOL
+
+
+def test_cache_logit_tol_follows_f73_rule():
+    # 허용 오차 상수는 F73 규칙을 따라야 하고 실측 분포를 전부 덮어야 한다.
+    # 한 번 잰 값을 여유 없이 그대로 박는 실수(이 시험의 CI 실패 원인)를 여기서 막는다.
+    eps = torch.finfo(torch.float32).eps
+    bound_a = eps * LOGIT_SCALE * N_LAYERS
+    bound_b = 2 * LOCAL_SCAN_WORST
+    assert CACHE_LOGIT_TOL >= max(bound_a, bound_b), (
+        f"허용 오차 {CACHE_LOGIT_TOL}가 규칙 상한 {max(bound_a, bound_b)} 미만")
+    assert LOCAL_SCAN_WORST <= CACHE_LOGIT_TOL
+    assert CI_RUN_WORST <= CACHE_LOGIT_TOL
 
 
 def test_teacher_forced_positions(engine):
