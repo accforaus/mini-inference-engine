@@ -30,6 +30,22 @@ jobs:
       - name: 1b. 비밀 더미 파일이 이미지에 들어가지 않는지 확인
         run: scripts/check_docker_context.sh
 
+      - name: 1c. HF 캐시 재사용 (캐시 action은 SHA로 고정, v6.1.0)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-${{ hashFiles('models.toml') }}
+          restore-keys: |
+            hf-${{ runner.os }}-
+
+      - name: 1d. 모델 내려받기 (models.toml의 고정 revision, 토큰 없이)
+        run: |
+          mkdir -p "$HOME/.cache/huggingface"
+          # revision은 mie.models.snapshot이 models.toml에서 읽는다. ci.yml에 적지 않는다.
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+            -v "$HOME/.cache/huggingface:/hf" mie:ci \
+            uv run python -c "from mie.models import snapshot; print(snapshot('smollm2-135m'))"
+
       - name: 2. pytest (not gpu)
         run: |
           docker run --rm mie:ci uv run pytest -m "not gpu"
