@@ -79,15 +79,22 @@ def test_exercise_commands_match_the_cli():
             continue
         assert cmds, (ch, "실습 명령이 없다:", cells[2])
         for cmd in cmds:
-            assert cmd.startswith(("mie ", "pytest ")), (ch, cmd)
             tokens = shlex.split(cmd)
+            # 명령 앞의 환경 변수 할당(EVIDENCE_TABLE_DIR=… 처럼)은 빼고 명령만 검사한다.
+            while tokens and re.match(r"^\w+=\S+$", tokens[0]):
+                tokens = tokens[1:]
+            assert tokens and tokens[0] in ("mie", "pytest"), (ch, cmd)
             if tokens[0] == "mie":
                 try:
                     parser.parse_args(tokens[1:])
                 except SystemExit as exc:
                     pytest.fail(f"{ch}: `{cmd}`이(가) 실제 CLI와 맞지 않는다(SystemExit {exc.code})")
             else:
-                paths = re.findall(r"tests/[\w/]+\.py", cmd)
-                assert paths, (ch, "pytest 명령에 시험 파일이 없다:", cmd)
+                paths = re.findall(r"tests/[\w/.-]*", cmd)
+                assert paths, (ch, "pytest 명령에 시험 경로가 없다:", cmd)
                 for p in paths:
-                    assert (ROOT / p).is_file(), (ch, p)
+                    target = ROOT / p
+                    if p.endswith(".py"):
+                        assert target.is_file(), (ch, p)
+                    else:
+                        assert target.is_dir(), (ch, p)
