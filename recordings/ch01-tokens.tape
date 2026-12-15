@@ -22,7 +22,8 @@ Show
 # 1단계: greedy 생성. 생성 토큰마다 id와 문자열이 한 줄씩 나온다.
 Type "uv run mie generate --model HuggingFaceTB/SmolLM2-135M --prompt 'The capital of France is' --temperature 0 --seed 0 --show-ids"
 Enter
-Sleep 1s
+# generate는 약 10초 걸린다. 포스터에 완료된 출력이 보이게 12초 뒤 찍는다.
+Sleep 12s
 Screenshot recordings/out/ch01-tokens.png
 Sleep 1s
 
