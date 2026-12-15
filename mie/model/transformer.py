@@ -72,6 +72,15 @@ class _Block(nn.Module):
         self.k_weight = weights["self_attn.k_proj.weight"]
         self.v_weight = weights["self_attn.v_proj.weight"]
         self.o_weight = weights["self_attn.o_proj.weight"]
+        if any(key.endswith(".bias") for key in weights):
+            # attention_bias=true 체크포인트의 투영 바이어스는 적용하지 않는다(F55 범위 밖, ch05에서 다룬다).
+            # 조용히 빼고 계산하면 HF와 어긋난 값이 나오므로 여기서 끝낸다.
+            raise NotImplementedError("attention_bias=true의 투영 바이어스는 지원하지 않는다")
+        if cfg.qk_norm:
+            # Qwen3 최소 지원(메모 6.2 L-4): 헤드별 q_norm/k_norm. 크기는 head_dim이고
+            # HF Qwen3Attention과 같이 투영 뒤, RoPE 앞에 적용한다.
+            self.q_norm = RMSNorm(weights["self_attn.q_norm.weight"], cfg.rms_norm_eps)
+            self.k_norm = RMSNorm(weights["self_attn.k_norm.weight"], cfg.rms_norm_eps)
         self.mlp = SwiGLU(weights["mlp.gate_proj.weight"], weights["mlp.up_proj.weight"], weights["mlp.down_proj.weight"])
 
     def forward(self, x: Tensor, cos: Tensor, sin: Tensor, *, cache=None,
@@ -82,6 +91,11 @@ class _Block(nn.Module):
         q = F.linear(h, self.q_weight).view(batch, seq, cfg.num_attention_heads, cfg.head_dim).transpose(1, 2)
         k = F.linear(h, self.k_weight).view(batch, seq, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
         v = F.linear(h, self.v_weight).view(batch, seq, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
+        if cfg.qk_norm:
+            # 마지막 차원이 head_dim인 헤드별 정규화다. HF는 view 뒤(transpose 전)에
+            # 적용하므로 마지막 차원 기준으로는 같은 자리다.
+            q = self.q_norm(q)
+            k = self.k_norm(k)
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
         if cache is not None:

@@ -5,6 +5,11 @@
 임의로 이름을 발명하지 않고 HF 이름을 그대로 쓰는 것이 가장 보수적인 선택이다.
 바꾸려면 별칭 표를 별도 티켓에서 정한다.
 
+Qwen3(model_type "qwen3")도 HF 이름을 그대로 쓴다. 레이어마다
+self_attn.q_norm.weight, self_attn.k_norm.weight(크기 head_dim)가 있고,
+tie_word_embeddings=false이므로 lm_head.weight가 파일에 따로 있다
+(Qwen3-8B, Qwen3-0.6B 모두 그렇다. 묶인 임베딩 처리는 아래 규칙대로다).
+
 묶인 임베딩(tie_word_embeddings)이면 파일에 lm_head.weight가 없을 수 있다.
 이때 lm_head.weight는 model.embed_tokens.weight와 같은 저장소를 가리키는 항목으로 추가한다.
 """
