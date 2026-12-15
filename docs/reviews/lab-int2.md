@@ -268,3 +268,68 @@ c5 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf1
 - 시작: 2026-12-15 약 05:35 UTC(지시서 확인. 병합 3 커밋 `d3b6451`은 05:39:18 UTC)
 - 끝: 2026-12-15 05:50 UTC(보고서 최종 커밋 `36bacc0`, 05:50:40 UTC. 시각 정정 커밋은 그 뒤)
 - 끊긴 턴 수: 0(한 턴에서 계속 이어 감. 셸 권한 거부 1회(`rm` 사용 명령)가 있었으나 금지 목록대로 `mv`로 다시 보내 즉시 해결했다)
+
+## 독립 확인 r1 (F64)
+
+확인 대상은 작업 폴더의 `1355eb1`(기준 `ea862c0`)이다. 새 사본을 `$HOME/tmp/` 아래에 따로 두고 시험과 뮤턴트를 돌렸으며, 저자 작업 폴더는 이 절을 더하는 커밋 밖에 건드리지 않았다. 시험은 이미지 `mie:lab-int2`에 사본의 변이 파일을 읽기 전용으로 덮어 씌워 컨테이너 안에서 실행했다.
+
+### 메모 대조
+
+- 메모 6.6절 computed 명령 5개를 컨테이너에서 그대로 실행해 모두 exit 0을 받았고 값도 메모와 같았다: c1 4행(368640·737280·1105920·1474560 B), c2 7행(150994944 B~6039797760 B), c3 explicit 128/114688 B·derived 64/57344 B, c4 `{"value": 3, "unit": "배"}`, c5 `{"value": 63668, "unit": "token"}`.
+- 메모 6.2·6.3의 Qwen3 범위는 `mie/model/transformer.py`의 `qk_norm`(투영 뒤·RoPE 앞)과 `.bias` 체크포인트 거절 가드, `mie/weights.py`의 이름 대응, `bench/run_ch04_alloc_delta.py` 진입점으로 들어 있다. `tests/test_ch04_qwen3_min.py`에는 메모 6.3의 `test_cli_generate_device_default_cpu`·`test_cli_generate_device_cuda_unavailable_errors` 두 시험이 없는데, F55 지시서가 `mie/cli.py` 수정을 금지한 결과이고 F55 보고서와 이 문서의 F55 독립 확인 절에 사유가 있다. 대신 `.bias` 가드 시험 `test_attention_bias_checkpoint_errors`가 더해져 있다.
+- 호환: `mie/cli.py`의 `_resolve_config_mode`·`_resolve_generate_modes`·`_parse_seq_list`·`_kv`·`_cmd_kv_bytes`·`_cmd_generate`와 `sim/make_vectors.py`의 `build`·`main` 시그니처는 메모 6.2·6.6의 명령으로 실측한 동작과 같다.
+
+### 병합 확인
+
+- `d3b6451`(부모 `ea862c0`·`c6c5b0a`): `git show --cc`에 파일과 hunk가 없다(충돌 없는 자동 병합). 시험 함수 정의 수는 `ea862c0` 270→`d3b6451` 272(+2), `c6c5b0a` 246→272(+26)로 양쪽 부모와 맞다. 첫 부모 대비 더한 시험은 `test_ci_step4_runs_ch01_exercises`·`test_ci_step4_runs_ch03_exercises` 2개이고 뺀 시험은 없다.
+- `1fb8924`(부모 `d3b6451`·`e43bc7e`): `git show --cc`에 `mie/model/transformer.py` 1개 파일이 조합 diff로 보인다. 첫 부모에는 없는 F55의 `qk_norm`·`.bias` 가드와 둘째 부모에는 없는 캐시(`cache.append`, `attention_cached`)가 서로 겹치지 않아 자동 병합으로 함께 남은 것이다. 시험 함수 정의 수는 `d3b6451` 272→`1fb8924` 279(+7), `e43bc7e` 227→279(+53, −1)로 맞다. 첫 부모 대비 더한 시험 7개는 `test_qwen3_tiny_random_matches_hf`, `test_qwen3_qk_norm_before_rope`, `test_qwen3_8b_weight_names_cover_index`, `test_attention_bias_checkpoint_errors`, `test_alloc_delta_cuda_unavailable_errors`, `test_alloc_delta_record_shape`, `test_alloc_delta_close_to_formula_gpu`다. 둘째 부모 대비 뺀 시험 1개는 `test_readme_records_history_cleanup`인데, 첫 부모의 `test_public_docs.py`가 같은 뜻을 반대로 고정한 `test_readme_has_no_history_justification`으로 바꿔 둔 것이므로 시험 완화가 아니라 최신 규칙 채택이다.
+- 충돌 파일 3개(`mie/cli.py`, `sim/make_vectors.py`, `tests/test_vectors.py`)은 병합 결과가 `d3b6451`판과 바이트 단위로 같다(`git diff --quiet d3b6451 1fb8924 -- <파일>`이 각각 exit 0). 따라서 두 파일의 기능(캐시 판·report-kv·seq-list 표·make_vectors 5파일)이 모두 살아 있고 F55의 구버전 함수 묶음과 구 옵션은 들어오지 않았다.
+
+### 실측 명령과 결과
+
+- 새 사본에서 `uv run pytest -m "not gpu"` 2회(컨테이너 `mie-lab-F64-check-test1`·`test2`): `583 passed, 2 deselected in 75.56s` exit 0, `583 passed, 2 deselected in 70.97s` exit 0.
+- 새 사본에서 `uv run python sim/make_vectors.py --check` 2회(컨테이너 `mie-lab-F64-check-vec1`·`vec2`): 각각 exit 0, stdout 없음.
+- `uv run pytest tests/test_ch04_qwen3_min.py -v`(컨테이너 `mie-lab-F64-check-qwen3`): `6 passed, 1 deselected in 3.21s` exit 0(deselected는 GPU 표시 1건).
+- `.github/workflows/ci.yml` 4단계 명령을 컨테이너에서 그대로 실행: `mie generate --temperature 0 --seed 0 --show-ids` 2회 출력 diff exit 0, `pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py` 29 passed exit 0, `mie env` exit 0, `mie bench bandwidth --quick` exit 0, `mie bench gemm --sweep --size-mode llc --quick` exit 0, `mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16` → `47185920` exit 0.
+- 변경 경로 `ea862c0..HEAD`는 9개(`.github/workflows/ci.yml`, `bench/run_ch04_alloc_delta.py`, `docs/reviews/lab-ch04-qwen.md`, `docs/reviews/lab-ci-practice.md`, `docs/reviews/lab-int2.md`, `mie/model/transformer.py`, `mie/weights.py`, `tests/test_ch04_qwen3_min.py`, `tests/test_ci_and_docs.py`)이고 두 병합과 보고 커밋 밖의 변경은 0건이다. `git diff --shortstat ea862c0..HEAD`는 `9 files changed, 1009 insertions(+), 1 deletion(-)`이다.
+
+### 뮤턴트 실측
+
+사본의 `mie/cli.py`에 9개, `sim/make_vectors.py`에 9개, 모두 18개를 하나씩 넣고 컨테이너에서 `uv run pytest -x -q`로 시험을 돌렸다. `mie/cli.py` 뮤턴트는 `tests/test_cli.py`, `tests/test_ch03_cli.py`, `tests/test_ch04_kv_bytes.py`, `tests/test_ch04_cache_impl.py`를, `sim/make_vectors.py` 뮤턴트는 `tests/test_vectors.py`, `tests/test_ch01_sampling.py`, `tests/test_ch02_attention_matrix.py`를 돌렸다. 변이마다 `git show HEAD:<경로>`로 복원하고 `git status --porcelain`이 빈 것을 확인했다. 결과의 시험 수는 `-x`로 멈춘 시점까지의 통과·실패 수다.
+
+| 번호 | 파일 | 변이 | 결과 |
+|---|---|---|---|
+| C1 | mie/cli.py | `_resolve_config_mode`의 `with_index=True`→`False` | 죽음 — `test_cli_kv_bytes_model_requests_only_config_and_index`, 1 failed, 50 passed |
+| C2 | mie/cli.py | 예산 GiB 환산 `2**30`→`10**9` | 죽음 — `test_cli_budget_gib_json`, 1 failed, 58 passed |
+| C3 | mie/cli.py | `--head-dim-check` 파생값 `hidden_size // heads`→`cfg.head_dim` | 죽음 — `test_cli_head_dim_table_two_rows`, 1 failed, 53 passed |
+| C4 | mie/cli.py | `--seq-list` 표 행 정렬 제거 | 죽음 — `test_cli_kv_bytes_seq_list_table`, 1 failed, 52 passed |
+| C5 | mie/cli.py | `_parse_seq_list` 구분자 `,`→`;` | 죽음 — `test_cli_kv_bytes_seq_list_table`, 1 failed, 52 passed |
+| C6 | mie/cli.py | `_resolve_generate_modes`의 `--cache` 판을 `none`으로 | 죽음 — `test_cli_report_kv_two_lines_equal`, 1 failed, 69 passed |
+| C7 | mie/cli.py | `--mha-ratio` 정수 변환 제거 | 죽음 — `test_cli_mha_ratio_json`, 1 failed, 56 passed |
+| C8 | mie/cli.py | `--report-kv` 도달 실패 반환값 1→0 | 죽음 — `test_report_kv_errors_if_seq_not_reached`, 1 failed, 72 passed |
+| C9 | mie/cli.py | kv-bytes JSON 단위 `B`→`bytes` | 죽음 — `test_kv_bytes_json_last_line`, 1 failed, 11 passed |
+| V1 | sim/make_vectors.py | `--check` 불일치 반환값 1→0 | 죽음 — `test_check_fails_after_one_byte_change`, 1 failed, 1 passed |
+| V2 | sim/make_vectors.py | 생성기가 모르는 낡은 파일 검사 제거 | 죽음 — `test_check_fails_on_extra_file`, 1 failed, 9 passed |
+| V3 | sim/make_vectors.py | `_doc`의 `version` 1→2 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V4 | sim/make_vectors.py | `top-p-0.9` case의 p 0.9→0.8 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V5 | sim/make_vectors.py | 토큰당 case의 `func`를 `kv_breakdown`으로 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V6 | sim/make_vectors.py | `_attn_case`에서 인과 마스크 제거 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V7 | sim/make_vectors.py | `_json_logits`에서 `-inf`를 `null`로 바꾸는 처리 제거 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V8 | sim/make_vectors.py | `_dump`의 끝 줄바꿈 제거 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+| V9 | sim/make_vectors.py | `ATTN_SEED` 20261215→20261214 | 죽음 — `test_committed_vectors_match_regeneration`, 1 failed |
+
+생존 뮤턴트는 0개다. 복원 뒤 사본의 `mie/cli.py` sha256은 `e4c8ac797f777617a6ec364e9f9b62935056dea3d09344b21a9aa1e5f82d278c`, `sim/make_vectors.py` sha256은 `67bd8009a2304d2dfff762b9b92d640ae4106c1cd6d93332d96ed1de1283d2f3`이고 두 값 모두 확인 대상 작업 폴더의 파일과 같다.
+
+### 지적
+
+높음 0·중간 0·낮음 2.
+
+1. (낮음) 병합 4 커밋 `1fb8924`의 트리에는 `bench/run_ch04_alloc_delta.py` 38행에 비공개 도구 이름 낱말이 들어 있다. `38f4d55`에서 고쳤고 현재 트리의 공개 문서 검사 시험은 통과한다. 이력은 바꾸지 않았고 저자 보고서 「넘길 것」 1에 이미 적혀 있다.
+2. (낮음) 메모 6.3절의 `test_cli_generate_device_default_cpu`·`test_cli_generate_device_cuda_unavailable_errors` 두 시험이 `tests/test_ch04_qwen3_min.py`에 없다. F55 지시서가 `mie/cli.py` 수정을 금지한 결과이고 F55 보고서에 사유가 있으며, 이번 병합으로 새로 줄어든 시험은 아니다. 후속 티켓에서 보강하는 것이 좋다.
+
+### 확인 범위
+
+- GPU 표시 시험 2건은 돌리지 않았다(`-m "not gpu"` 실행의 deselected와 같다).
+- 뮤턴트는 사본에서 위 대상 시험 묶음만 돌려 죽음을 확인했고 변이마다 전체 시험을 돌리지는 않았다.
+- push·병합·배포는 하지 않았고 저자 작업 폴더에는 이 절 추가 커밋만 했다.
+- 이 절을 커밋한 뒤 같은 이미지에서 `uv run pytest -m "not gpu"`를 1회 더 실행해 녹색을 확인한다(결과는 판정 보고에 적는다).
