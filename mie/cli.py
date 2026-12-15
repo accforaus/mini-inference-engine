@@ -105,7 +105,7 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
     if args.json:
-        # 출력의 마지막 줄 JSON을 읽는 외부 수집 도구(evidence run)가 value를 가져간다. 그래서 한 줄로 낸다.
+        # 출력의 마지막 줄 JSON을 읽는 증거 수집 도구가 value를 가져간다. 그래서 한 줄로 낸다.
         params = {"layers": layers, "kv_heads": kv_heads, "head_dim": head_dim,
                   "seq": args.seq, "batch": batch, "dtype": args.dtype}
         print(json.dumps({"value": n, "unit": "B", "params": params}))
@@ -345,7 +345,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--head-dim-check", action="store_true",
                    help="명시 head_dim과 파생 head_dim의 토큰당 바이트를 두 행으로 출력한다. --config가 필요하다")
     p.add_argument("--dtype", required=True, choices=list(DTYPE_BYTES))
-    p.add_argument("--json", action="store_true", help="evidence run 형식의 JSON 한 줄로 출력한다")
+    p.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄로 출력한다")
     p.set_defaults(func=_cmd_kv_bytes, parser=p)
 
     p = sub.add_parser("bench", help="ch03 측정을 돌린다(bandwidth, gemm, warmup)")

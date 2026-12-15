@@ -1,7 +1,7 @@
 [project]
 name = "mini-inference-engine"
 version = "0.0.0"
-description = "kclee.dev Series 01 (LLM Inference Engineering) lab"
+description = "kclee.dev 연재 01(LLM 추론) lab"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -54,5 +54,5 @@ testpaths = ["tests"]
 cache_dir = "$HOME/.cache/pytest"
 addopts = ["-m", "not gpu", "--strict-markers"]
 markers = [
-    "gpu: GPU가 있어야 도는 시험. CI 기본 선택에서 뺀다(GPU 이미지 Dockerfile.gpu는 ch04 이후 추가 예정).",
+    "gpu: GPU가 있어야 도는 시험. 지금은 없다. 기본 선택(-m \"not gpu\")에서 뺀다.",
 ]
