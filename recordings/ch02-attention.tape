@@ -1,5 +1,5 @@
 # ch02 장면: 어텐션과 HF 대조.
-# lab 컨테이너에서 실습 명령(설계서 2.5절 실습 표 ch02)을 그대로 돌린다.
+# lab 컨테이너에서 ch02 실습 명령을 그대로 돌린다.
 Output recordings/out/ch02-attention.webm
 
 Set Shell "bash"

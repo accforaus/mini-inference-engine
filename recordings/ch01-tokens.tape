@@ -1,5 +1,5 @@
 # ch01 장면: 토큰 생성과 샘플링.
-# lab 컨테이너(메모리 이미지 mie:<브랜치>)에서 실습 명령(설계서 2.5절 실습 표 ch01)을 그대로 돌린다.
+# lab 컨테이너에서 ch01 실습 명령을 그대로 돌린다.
 # 녹화 항목의 --stream은 CLI에 없는 옵션이라 빼고 --show-ids만 쓴다(tests/test_record_tapes.py가 고정).
 Output recordings/out/ch01-tokens.webm
 

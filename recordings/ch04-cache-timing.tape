@@ -1,5 +1,5 @@
 # ch04 장면: KV 캐시 유무의 단계 시간 비교(첫 글 범위).
-# lab 컨테이너에서 실습 명령(설계서 2.5절 실습 표 ch04)을 그대로 돌린다.
+# lab 컨테이너에서 ch04 실습 명령을 그대로 돌린다.
 # 설치본 CLI는 --timing을 --table-out과 세트로만 받는다(mie/cli.py 635행)라
 # 표 파일 이름을 붙이고, 표는 EVIDENCE_TABLE_DIR 아래에 써진 뒤 cat으로 화면에 낸다.
 Output recordings/out/ch04-cache-timing.webm

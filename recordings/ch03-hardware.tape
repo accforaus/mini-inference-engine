@@ -1,5 +1,5 @@
 # ch03 장면: CPU와 GPU 연산 구조의 CPU 측정.
-# lab 컨테이너에서 실습 명령(설계서 2.5절 실습 표 ch03)을 그대로 돌린다.
+# lab 컨테이너에서 ch03 실습 명령을 그대로 돌린다.
 Output recordings/out/ch03-hardware.webm
 
 Set Shell "bash"
