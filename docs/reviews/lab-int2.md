@@ -19,8 +19,8 @@ lab main(07cfc5a)에 갈래 두 개를 차례로 `git merge --no-ff`로 합쳤�
 충돌은 `mie/cli.py` 한 파일이었다. `sim/make_vectors.py`와 `tests/test_vectors.py`는 자동 병합됐다(아래 4·5번).
 
 1. `mie/cli.py` 충돌 블록 1(해결 전 184~329행): HEAD 측에 ch01 시절의 `_load_model_and_tokenizer`·`_cmd_tokenize`·`_cmd_generate`·`_cmd_flops`가, theirs 측에 같은 자리가 비어 있었다. theirs의 새 버전 함수들(`_resolve_generate_modes`·`_load_engine_and_tokenizer`·캐시판 `_cmd_generate`·`_cmd_flops`)는 충돌 블록 뒤 이미 자동 병합된 자리에 있었다. HEAD→theirs 전체 차이를 줄 단위로 대조한 결과 theirs가 HEAD의 기능을 모두 포함(ch01 경로는 theirs `_cmd_generate`의 `modes == ["none"]` 분기에 그대로 남아 있음)함을 확인하고, theirs 파일 전체를 채택했다(`git show 0d1488f:mie/cli.py > mie/cli.py`).
-2. `mie/cli.py` 108행 주석과 438행 `--json` 도움말: theirs가 기저의 "외부 수집 도구(evidence run)" 표기를 그대로 물러왔다. 이 낱말은 비공개 이름 해시 목록(`tests/private_name_hashes.txt` 639행)에 등록되어 있어 HEAD 쪽 공개 저장소 정리(비공개 도구 이름 제거)를 살렸다. 108행은 "증거 수집 도구", 438행은 "마지막 줄에 JSON 한 줄로 출력한다"로 HEAD 문구를 유지했다.
-3. `bench/run_ch04_equivalence.py` 83행 주석: 같은 이유("evidence run"이 해시 목록에 있음)로 "증거 수집 도구가 읽을 값은 마지막 줄 JSON의 value다"로 바꿔 커밋에 포함했다.
+2. `mie/cli.py` 108행 주석과 438행 `--json` 도움말: theirs가 기저의 비공개 도구 이름 표기를 그대로 물러왔다. 이 이름은 비공개 이름 해시 목록(`tests/private_name_hashes.txt` 639행)에 등록되어 있어 HEAD 쪽 공개 저장소 정리(비공개 도구 이름 제거)를 살렸다. 108행은 "증거 수집 도구", 438행은 "마지막 줄에 JSON 한 줄로 출력한다"로 HEAD 문구를 유지했다.
+3. `bench/run_ch04_equivalence.py` 83행 주석: 같은 이유(해시 목록에 등록된 비공개 도구 이름)로 "증거 수집 도구가 읽을 값은 마지막 줄 JSON의 value다"로 바꿔 커밋에 포함했다.
 4. `sim/make_vectors.py`: 자동 병합 결과가 theirs(0d1488f)판과 바이트 단위로 동일했다. 양쪽이 같은 F46 변경을 같은 내용으로 품고 있어서였다.
 5. `tests/test_vectors.py`: 자동 병합됐다. theirs와의 차이 줄은 주석 한 줄(HEAD 쪽 "브라우저 계산기(JavaScript number)" 문구 유지)뿐이고, 시험 코드와 case는 양쪽 모두 살았다.
 
@@ -29,7 +29,7 @@ lab main(07cfc5a)에 갈래 두 개를 차례로 `git merge --no-ff`로 합쳤�
 충돌은 다시 `mie/cli.py` 한 파일, 네 블록이었다. `sim/make_vectors.py`·`tests/test_vectors.py`는 자동 병합 결과가 HEAD와 동일했다(두 갈래가 같은 F46·F47 병합을 같은 해결로 품고 있어서).
 
 1. 블록 1(해결 전 228~373행): HEAD 측이 비어 있고 theirs 측에 구 ch01 함수 묶음이 있었다. theirs(f91c0e4)는 F53을 품지 않은 갈래라 구버전 `_cmd_generate`를 갖고 있고, 이 구버전은 이미 병합된 트리에 있는 F53판(`modes == ["none"]` 분기가 ch01 경로를 그대로 실행)이 포함한다. HEAD 측(빈 쪽)을 채택해 구버전 함수 묶음을 지웠다.
-2. 블록 2(628~639행, kv-bytes 파서 옵션): theirs(F54) 측을 채택했다. `--head-dim-check` 도움말의 "--config 또는 --model", `--dtype`의 `default=None`과 "값을 세는 모드에서만 필요" 도움말, `--table-out` 추가가 F54의 기능이다. 다만 `--json` 도움말의 "evidence run 형식" 표기는 블록 1-2와 같은 이유로 HEAD 문구("마지막 줄에 JSON 한 줄로 출력한다")로 되돌렸다.
+2. 블록 2(628~639행, kv-bytes 파서 옵션): theirs(F54) 측을 채택했다. `--head-dim-check` 도움말의 "--config 또는 --model", `--dtype`의 `default=None`과 "값을 세는 모드에서만 필요" 도움말, `--table-out` 추가가 F54의 기능이다. 다만 `--json` 도움말에 들어 있던 비공개 도구 이름 표기는 블록 1-2와 같은 이유로 HEAD 문구("마지막 줄에 JSON 한 줄로 출력한다")로 되돌렸다.
 3. 블록 3(676~680행, generate 파서 도움말): HEAD 측을 채택했다("토큰 생성. --cache/--cache-impl로 KV 캐시 판을 고른다"). theirs의 "캐시 없는 토큰 생성(ch01)"은 F53 이전 문구다.
 4. 블록 4(689~703행, generate 캐시 옵션): HEAD 측을 채택했다. F53의 `--cache`·`--no-cache`·`--cache-impl`(쉼표 목록)·`--interleave`·`--report-kv`·`--seq-list` 여섯 옵션이 살았고, theirs의 구 `--cache-impl choices=["none"]`는 버렸다(포함 범위만 좁히는 구버전이라 기능 손실이 없다).
 5. `mie/models.py`(`snapshot`의 config·index 전용 받기)와 `tests/test_ch04_kv_bytes.py`(F54 시험 추가, `run_cli`에 `env` 인자 추가): 자동 병합됐다. 지워진 줄은 `run_cli` 헬퍼의 인자 추가 둘뿐이고 시험 정의는 삭제되지 않았다.
