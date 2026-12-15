@@ -97,6 +97,12 @@ jobs:
             diff /tmp/gen-a.txt /tmp/gen-b.txt'
           # ch01 실습 3단계: ch01 시험 두 파일.
           run uv run pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py
+          # ch02 실습 2단계: 엔진 mie 생성(온도 0). --model·--prompt는 CLI 기본값
+          # (모델 키 smollm2-135m은 실습 표의 repo와 같고, 프롬프트는 고정 프롬프트).
+          # 1단계의 ch02 HF 대조 pytest(tests/test_ch02_model_vs_hf.py)는 2단계 pytest가 이미 돌린다.
+          run uv run mie generate --engine mie --temperature 0
+          # ch02 실습 3단계: 한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1).
+          run uv run mie attn-dump --layer 0 --head 0
           # ch03 실습: env, 복사 대역폭, GEMM 스윕. CI는 반복 수를 줄인 --quick만 돌린다.
           run uv run mie env
           run uv run mie bench bandwidth --quick
