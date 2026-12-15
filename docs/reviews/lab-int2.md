@@ -252,7 +252,7 @@ c5 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf1
 전체 exit=0
 ```
 
-공개 문서 검사(`uv run pytest tests/test_public_docs.py -q`, 보고서 파일을 이미지에 마운트해 실행)를 다섯 번 돌렸다(컨테이너 `mie-lab-int2-f64-docs`~`docs5`): 다섯 회차 모두 `197 passed`, exit 0이다. 1~4회차는 이 문단이 확정되는 과정의 텍스트로 돌렸고, 5회차는 커밋 직전 최종 텍스트(이 문장을 포함)로 돌렸다. 5회차 이후 이 파일은 고치지 않는다.
+공개 문서 검사(`uv run pytest tests/test_public_docs.py -q`, 보고서 파일을 이미지에 마운트해 실행)를 여섯 번 돌렸다(컨테이너 `mie-lab-int2-f64-docs`~`docs6`): 여섯 회차 모두 `197 passed`, exit 0이다. 1~5회차는 이 문단과 「속도 기록 (F64)」이 확정되기 전 텍스트로 돌렸고, 6회차는 커밋 직전 최종 텍스트(이 문장과 정정된 속도 기록을 포함)로 돌렸다. 6회차 이후 이 파일은 고치지 않는다.
 
 ## 넘길 것 (F64)
 
@@ -266,5 +266,5 @@ c5 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf1
 ## 속도 기록 (F64)
 
 - 시작: 2026-12-15 약 05:35 UTC(지시서 확인. 병합 3 커밋 `d3b6451`은 05:39:18 UTC)
-- 끝: 2026-12-15 05:52 UTC(보고서 최종 커밋 직전)
+- 끝: 2026-12-15 05:50 UTC(보고서 최종 커밋 `36bacc0`, 05:50:40 UTC. 시각 정정 커밋은 그 뒤)
 - 끊긴 턴 수: 0(한 턴에서 계속 이어 감. 셸 권한 거부 1회(`rm` 사용 명령)가 있었으나 금지 목록대로 `mv`로 다시 보내 즉시 해결했다)
