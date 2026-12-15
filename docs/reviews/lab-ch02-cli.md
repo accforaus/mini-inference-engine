@@ -140,3 +140,53 @@ GREEN 이후 컨테이너 시험 4회차(run1, run2, final1, final2)에서 모�
 - 속도 기록(수정 1): 시작 2026-12-15 06:04 UTC경, 끝은 이 커밋 직전. 끊긴 턴 수 0.
   서브에이전트는 쓰지 않았다. 스스로 고친 실수: 새 시험 주석에 문장이 중간에 끊인 주석을
   커밋 전에 한 번 고쳤다(동작에는 영향 없음).
+
+## 독립 확인 r2
+
+다른 서브에이전트가 기준 `c6a4ddb`에서 끝 `be56209`를 받은 새 사본(`$HOME/tmp/` 아래)에서
+실측과 뮤턴트로 확인했다. 설치본 코드는 한 줄도 고치지 않았다. 이번은 2차다. 1차에서
+잡힌 약점(attn-dump 값이 요청한 층·헤드의 값인지 근원까지 대조하는 시험이 없던 점)을
+메운 수정 1의 시험을 이번에 검증했다.
+
+- 범위 대조(`c6a4ddb..be56209`): 바뀐 파일은 `tests/test_ch02_cli.py`와
+  `docs/reviews/lab-ch02-cli.md` 둘뿐이다. `mie/`·`sim/` 동작 코드는 한 줄도 바뀌지
+  않았다. 작업 나무는 깨끗하다(`git status` 비어 있음).
+- 메모 대조(시그니처·시험 이름·단언): 메모 4.3절의 `test_generate_engine_mie_matches_ch01`
+  (단언: 두 엔진 greedy 토큰열 같음), `test_cli_attn_dump_rows_sum_to_one`
+  (단언: 행 합 1, full 행렬, 인과 대각선 뒤 0)은 실제 시험과 이름·단언이 같다. 수정 1이
+  더한 `test_cli_attn_dump_matches_hf_attentions`는 티켓 F63-fix1이 요구한 시험이다.
+  메모 4.1·4.2절 명세와 설치본의 차이 두 가지는 이미 질문으로 남은 것이라 기준 안 결함이
+  아니다: 엔진 선택을 `mie/generate.py`가 아니라 `mie/cli.py`의 `_cmd_generate`에 둔 점
+  (`mie/cli.py:269`, 분기 `mie/cli.py:343-356`), 메모가 기본 엔진을 정하지 않아 `hf`로 둔
+  점(`mie/cli.py:536`, `default=None`).
+- 기준선 실측(새 사본, 컨테이너 `mie:lab-F63-check-2`, fp32, 스레드 4): `pytest -m "not
+  gpu"`를 두 번 돌려 각기 `415 passed, 1 deselected`, 종료 코드 0. `sim/make_vectors.py
+  --check`도 종료 코드 0. 수정 1의 주장(415 x2)과 맞다.
+- 뮤턴트(각 핵심 함수 하나씩, 총 6개, 모두 죽음): 새 사본에 `mie/cli.py` 한 줄을 바꿔
+  컨테이너에서 `tests/test_ch02_cli.py`를 돌리고 원본으로 되돌렸다.
+
+  | 뮤턴트 | 적용 내용 | 죽인 시험 | 판정 |
+  |---|---|---|---|
+  | attn-dump 정규화 제거 | `softmax_rows`를 빼고 스케일 점수를 내보냄 | `test_cli_attn_dump_rows_sum_to_one` | 죽음 |
+  | attn-dump 층 밀기 | 요청한 층보다 하나 높은 층을 읽음 | `test_cli_attn_dump_matches_hf_attentions` | 죽음 |
+  | attn-dump 헤드 밀기 | 요청한 q 헤드를 하나 높임 | `test_cli_attn_dump_matches_hf_attentions` | 죽음 |
+  | attn-dump kv 헤드 대응 깨기 | q 헤드를 그대로 kv 헤드로 쓰는 옳지 않은 대응 | `test_cli_attn_dump_matches_hf_attentions` | 죽음 |
+  | 엔진 가드 반전 | hf 전용 가드를 mie로 바꿈 | `test_engine_hf_with_cache_is_error` | 죽음 |
+  | mie 순전파 입력 밀기 | mie 엔진에 넣는 입력 id를 하나 높임 | `test_generate_engine_mie_matches_ch01` | 죽음 |
+
+  층·헤드·kv 대응을 바꾸는 세 뮤턴트가 새 시험에서 죽은 실제 최대 절대 오차는 각기
+  `layer 0 head 0: 0.4985613410487798`(층 밀기), `layer 0 head 0: 0.1603655136027995`
+  (헤드 밀기), `layer 0 head 1: 0.4448942449699354`(kv 대응 깨기)였다. 층·헤드 밀기 값은
+  수정 1 기록의 첫 실측과 정확히 같다.
+- 새 시험의 타당성(`test_cli_attn_dump_matches_hf_attentions`): attn-dump 표준 출력 행렬과
+  HF 모델(`attn_implementation="eager"`, fp32)의 `attentions[L][0, H]`를 원소 단위로 빼
+  최대 절대 차이로 재는 것이 맞다(`(want - got).abs().max()`, 허용 오차 `1.175437e-07`).
+  HF 모델을mie 엔진 가중치와 따로 받아 대조하므로 순환 대조가 아니다. 대조 쌍은 서로 다른
+  (층, 헤드) 세 개: (0,0)·(0,1)은 같은 kv 그룹(둘 다 kv 헤드 0) 안의 다른 q 헤드이고,
+  (17,5)는 다른 kv 그룹(kv 헤드 1)이다. 같은 kv 그룹 안의 두 행렬이 우연히 같으면 헤드를
+  미는 구현을 못 잡으므로, 두 행렬의 최대 차이가 `1e-3`보다 큼도 함께 고정했다(실측
+  0.1603655136027995). 세 쌍 모두 HF와 허용 오차 안에서 맞아, kv 헤드 대응과 층·헤드
+  선택이 값까지 옳음을 근원에서 확인했다.
+- 넘길 것: 없음(기준 안 신규 결함 0).
+- 확인 판정: 통과. 시그니처·시험 이름·단언이 메모와 맞고, 허용 경로 밖 변경이 없으며, 6개
+  뮤턴트가 전부 죽고, 새 시험이 HF 값과 원소 단위로 대조해 층·헤드·kv 대응을 가린다.
