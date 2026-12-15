@@ -256,3 +256,68 @@ deselected 2개는 gpu 표시 시험이다(`test_ch03_gpu.py::test_gemm_measure_
 
 1. `.bias` 가드가 목표 밖 추가 코드인데 시험이 없다(M9 생존).
 2. `mie/model/__init__.py` docstring 변경이 목표 경로 밖이다.
+## 수정 1
+
+독립 확인 r1의 「지적」 5건을 반영했다. 저자 트리에 새 커밋 3개로 올렸다.
+
+- `72b6156` test: ch04 시험 보강 - 레이어별 HF 대조, 평균·중앙값 구분 표본, .bias 가드 고정
+- `1250b89` docs: mie/model/__init__.py docstring을 F55 이전 상태로 되돌린다(목표 경로 밖 변경)
+- `f4a3367` docs: 보고서 8행·156행의 공개 문서 금지 낱말을 고친다
+
+### 지적별 반영
+
+1. 공개 문서 규칙(중간 1): 보고서 8행·156행의 비공개 문서 가리킴 낱말 하나를 「독립 확인」으로
+   바꿨다(`f4a3367`). `test_no_private_document_references`는 녹색이다(아래 컨테이너 검증 참고).
+2. 레이어별 대조(중간 2): `test_qwen3_tiny_random_matches_hf`에 hidden 목록 위치별 HF 대조 단언을
+   더했다(`72b6156`). 자리는 ch02의 `test_model_vs_hf_hidden_per_layer_fp32`와 같은 대응이다:
+   우리 hidden(임베딩 + 블록 출력 + 최종 norm 뒤, L+2개)의 i번째와 HF hidden_states의 i번째를
+   i = 0..L-1에서 비교하고, 최종 norm 뒤(우리 L+1번째)와 HF의 마지막(L번째)을 비교한다.
+   첫 실측(2026-12-15, 같은 고정 입력·seed 0, fp32): layer 0, layer 1, final_norm 모두
+   `max_abs=0.000e+00`(비트 단위 일치, 로짓과 같다). 결정 Q6 방식으로 측정값 0.0을
+   `QWEN3_TINY_HIDDEN_TOL`에 박았다. 손으로 정한 상한이 아니다.
+3. 중앙값 계약(중간 3): `test_alloc_delta_record_shape`의 표본을 등차수열 29개(`1000 + 7*i`)에
+   큰 하나(`1_000_000`)로 바꿨다. 중앙값 1101.5, 평균 약 34394.73으로 다르고,
+   「value가 평균이 아니다」 단언을 하나 더했다(`72b6156`).
+4. `.bias` 가드(낮음 1): 가드를 유지하고 시험 하나로 고정했다
+   (`test_attention_bias_checkpoint_errors`, q_proj 바이어스 키를 넣으면 블록 생성에서
+   `NotImplementedError`). 티켓은 「시험 하나로 고정」 또는 「가드 제거」를 골라 적으라고 해서
+   「시험 하나로 고정」을 택했다.
+   이유는 가드가 조용한 오계산(attention_bias=true 체크포인트의 바이어스 무시)을 막는 방어이고,
+   고정한 뒤에는 뮤턴트 M9가 죽기 때문이다. 「넘길 것」 1의 처리 방법도 이 절로 대체된다.
+5. 목표 밖 docstring(낮음 2): `git show 9bb90bf~1:mie/model/__init__.py > mie/model/__init__.py`로
+   되돌렸다(`1250b89`). 변경 전 내용(「범위는 Llama 구조(SmolLM2-135M)만이다…」)과 바이트 단위로 같다.
+
+### 뮤턴트 재확인 (M6·M9)
+
+이미지 `mie:lab-ch04-qwen-fix1`, 저장소 밖 사본(임시 폴더)에서 하나씩 넣고
+`/app/.venv/bin/python -m pytest tests/test_ch04_qwen3_min.py -m "not gpu"`로 확인했다.
+
+- M6(`alloc_delta_record`의 value를 중앙값 대신 평균으로): **죽음**.
+  `test_alloc_delta_record_shape` FAILED(`assert 1101.5 == 34394.73333333333`),
+  `1 failed, 5 passed, 1 deselected`.
+- M9(`.bias` 키 가드 제거): **죽음**.
+  `test_attention_bias_checkpoint_errors` FAILED(`DID NOT RAISE NotImplementedError`),
+  `1 failed, 5 passed, 1 deselected`.
+
+### 컨테이너 검증 (수정 후)
+
+이미지 `mie:lab-ch04-qwen-fix1`(`f4a3367` 트리에서 빌드, 보고서 「수정 1」 절은 빌드 뒤에 추가된다).
+컨테이너 이름 `mie-lab-ch04-qwen-fix2-p1`, `-p2`, `-c1`, `-c2`, 모두 `--rm`.
+
+```
+uv run pytest -m "not gpu"      1회차: 395 passed, 2 deselected in 62.46s   exit 0
+                                2회차: 395 passed, 2 deselected in 64.85s   exit 0
+uv run python sim/make_vectors.py --check   1회차: exit 0 (출력 없음)
+                                            2회차: exit 0 (출력 없음)
+```
+
+395 = 기존 394 + 새 가드 시험 1개(레이어별 대조는 기존 시험 안에 추가돼서 수가 그대로다).
+deselected 2개는 gpu 표시 시험, skip은 없다. 보고서 커밋 뒤 pytest 1회는 하트비트
+파일(`F55-ready-fix1`)에 수를 적었다.
+
+### 수정 1 속도 기록
+
+- 시작: 2026-12-15 약 04:05 UTC(지시서 읽기)
+- 끝: 2026-12-15 04:19 UTC(보고서 커밋 직전)
+- 끊긴 턴 수: 0
+- 오래 걸린 것: 이미지 빌드 2회(첫 빌드 수 분, 재빌드는 바뀐 보고서 파일만 다시 복사), 전체 시험 4회(각 약 60초).
