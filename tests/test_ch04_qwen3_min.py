@@ -26,6 +26,8 @@ QWEN3_8B_FIXTURE = ROOT / "tests" / "fixtures" / "configs" / "qwen3-8b"
 # 결정 Q6 첫 실측: fp32 로짓 최대 절대 오차 0.0(비트 단위 일치, 2026-12-15, transformers 5.25.0 eager).
 # 손으로 정한 상한이 아니라 측정값 그대로다. 상세는 docs/reviews/lab-ch04-qwen.md에 적는다.
 QWEN3_TINY_LOGITS_TOL = 0.0
+# 결정 Q6 첫 실측(수정 1에서 추가): 레이어별 hidden 최대 절대 오차. 측정값 그대로다.
+QWEN3_TINY_HIDDEN_TOL = 0.0
 
 IDS = torch.tensor([[3, 17, 42, 5, 60, 1]])
 
@@ -73,12 +75,29 @@ def test_qwen3_tiny_random_matches_hf(tmp_path):
     assert cfg.qk_norm is True
     assert cfg.head_dim == 24
     with torch.no_grad():
-        logits = ours(IDS)
-        hf_logits = hf(IDS).logits
-    assert logits.shape == hf_logits.shape == (1, IDS.shape[1], cfg.vocab_size)
-    value = torch.max(torch.abs(logits - hf_logits)).item()
+        logits, hidden = ours(IDS, return_hidden=True)
+        hf_out = hf(IDS, output_hidden_states=True)
+    assert logits.shape == hf_out.logits.shape == (1, IDS.shape[1], cfg.vocab_size)
+    value = torch.max(torch.abs(logits - hf_out.logits)).item()
     print(f"qwen3-tiny logits: max_abs={value:.3e}")
     assert value <= QWEN3_TINY_LOGITS_TOL, f"max_abs {value} > 허용 오차 {QWEN3_TINY_LOGITS_TOL}"
+    # 레이어별 대조(메모 6.3). ch02의 test_model_vs_hf_hidden_per_layer_fp32와 같은 자리 대응.
+    # 우리 hidden: 임베딩 + 블록 2개 + 최종 norm 뒤 = L+2개.
+    # HF hidden_states: 임베딩 + 블록 0 출력 + 최종 norm 뒤 = L+1개(마지막 블록 출력은 생략).
+    assert len(hidden) == cfg.num_hidden_layers + 2
+    assert len(hf_out.hidden_states) == cfg.num_hidden_layers + 1
+    worst = 0.0
+    for i in range(cfg.num_hidden_layers):
+        # ours[0] = 임베딩, ours[i] = 블록 i-1 출력(i = 1..L-1) ↔ hf[i]
+        layer = torch.max(torch.abs(hidden[i] - hf_out.hidden_states[i])).item()
+        worst = max(worst, layer)
+        print(f"qwen3-tiny layer {i}: max_abs={layer:.3e}")
+    final = torch.max(
+        torch.abs(hidden[cfg.num_hidden_layers + 1] - hf_out.hidden_states[cfg.num_hidden_layers])
+    ).item()
+    worst = max(worst, final)
+    print(f"qwen3-tiny final_norm: max_abs={final:.3e}")
+    assert worst <= QWEN3_TINY_HIDDEN_TOL, f"레이어별 최대 오차 {worst} > 허용 오차 {QWEN3_TINY_HIDDEN_TOL}"
 
 
 def test_qwen3_qk_norm_before_rope(tmp_path):
@@ -152,16 +171,33 @@ def test_alloc_delta_cuda_unavailable_errors(monkeypatch, capsys):
 def test_alloc_delta_record_shape():
     from bench.run_ch04_alloc_delta import alloc_delta_record
 
-    deltas = [1000 + 7 * i for i in range(30)]
+    # 등차수열 29개에 뾰족한 하나: 평균(약 34394.7)과 중앙값(1101.5)이 다르다.
+    # 등차수열은 평균과 중앙값이 같아서 value에 평균을 넣어도 통과하므로,
+    # 평균·중앙값이 다른 표본으로 중앙값 계약을 고정한다.
+    deltas = [1000 + 7 * i for i in range(29)] + [1_000_000]
     record = alloc_delta_record(deltas)
     assert set(record) == {"value", "stats"}
     stats = record["stats"]
     assert stats["n"] == 30
     assert {"min", "max", "p50", "p95"} <= set(stats)
     assert stats["p50"] == record["value"]
+    assert record["value"] != sum(deltas) / len(deltas), "value가 평균이면 중앙값 계약이 깨진다"
     line = json.dumps(record, ensure_ascii=False)
     assert "\n" not in line
     assert json.loads(line) == record
+
+
+def test_attention_bias_checkpoint_errors(tmp_path):
+    # .bias 가드는 목표 목록 밖 추가 코드지만 이 시험으로 고정한다.
+    # attention_bias=true 체크포인트의 투영 바이어스를 조용히 빼고 계산하면
+    # HF와 어긋난 값이 나오므로, 블록 생성에서 명시 오류로 끝나야 한다.
+    cfg, _, hf = _tiny_engines(tmp_path)
+    weights = {key: value.detach().clone() for key, value in hf.state_dict().items()}
+    weights["model.layers.0.self_attn.q_proj.bias"] = torch.zeros(
+        cfg.num_attention_heads * cfg.head_dim
+    )
+    with pytest.raises(NotImplementedError):
+        Transformer(cfg, weights)
 
 
 @pytest.mark.gpu
