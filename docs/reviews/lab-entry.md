@@ -76,3 +76,53 @@ RED → GREEN 커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
 ## merge 때 겹칠 파일
 
 - `.github/workflows/ci.yml`(4단계), `bench/records.toml`(ch01~ch03 행 6개), `mie/cli.py`, `mie/sampling.py`, `bench/run_ch03_gemm.py`, `tests/test_ci_and_docs.py`, `tests/test_records.py`, `docs/reviews/lab-entry.md`(신규). `lab-readme` 브랜치가 건드리는 `README.md`·`tests/test_readme_chapter_table.py`는 이 브랜치가 손대지 않는다.
+
+## 독립 확인 r1
+
+대상 `4b87465`(기준 `17b2cba`)을 `$HOME/tmp/ 아래 사본`에서 확인했다. 모든 실행·뮤턴트는 사본에서만 했고 구현 트리는 고치지 않았다. 이미지 `mie:lab-F78-check-1` 빌드 exit 0.
+
+### 질문 4개
+
+1. `ch03-gemm-peak-cpu` 크기 선택(llc 모드, 2×LLC 이상인 가장 큰 정사각, 상한 4096): 수용한다. 컨테이너 LLC 39,321,600 B(38,400 KiB)에서 변 4096의 작업 집합은 3·4096²·4 = 201,326,592 B, LLC 비 5.12로 2×LLC를 만족하고 상한을 채운 가장 큰 변이다.
+2. `ch03-gemv-intensity-model` 2/b 극한값: 수용한다. `operational_intensity(2, b)` 손계산으로 fp32(b=4) 0.5, bf16(b=2) 1.0이고 CLI 출력 rows `[["fp32",0.5],["bf16",1.0]]`과 같다.
+3. `ch03-ridge-point-cpu` 자리표시자: 수용한다. measured 두 레코드 값을 `<GFLOP/s>`·`<GB/s>` 자리에 그대로 넣으면 `ridge_point(π·1e9, β·1e9)` = π/β로 1e9이 약분된다. π=8, β=4 대입 → 표준출력 마지막 줄 `{"value": 2.0, "unit": "FLOP/byte"}`.
+4. `ch01-sampling-example-illustrative` 열에 `temperature` 추가: 수용한다. 기본 온도 0.5·1.0·2.0 × 로짓 5개 = 15행이고 `--temperature-list 1.0`은 5행이다.
+
+### 시험과 명령 실측
+
+- 컨테이너 `uv run pytest -m "not gpu"` 2회: 둘 다 exit 0, `609 passed, 2 deselected`(103.87s, 101.29s).
+- `uv run python sim/make_vectors.py --check`: exit 0, 출력 없음.
+- CI 4단계 ch04 명령 4개(컨테이너, 모두 exit 0, `time`의 real): `mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16` 1.348s(출력 47185920), `mie generate --cache --report-kv` 5.273s, `mie generate --no-cache --timing --table-out step_latency.json` 18.142s(`/tmp/step_latency.json`에 columns·rows), `pytest tests/ -k ch04` 30.222s(`53 passed, 558 deselected in 27.96s`).
+- 새 진입점 6개(모두 exit 0):
+  - `mie sampling-example`: 표준출력 TSV 헤더 `temperature logit probability`, 15행.
+  - `mie flops --model HuggingFaceTB/SmolLM2-135M --n-ctx-list 1,64,512 --attn-per-layer --table-out attn_flops.json`: rows `[[1,2304],[64,147456],[512,1179648]]`. 손계산 4·n_ctx·H_q·d = 4·n_ctx·9·64 = 2304·n_ctx와 같다.
+  - `mie bench gemm --m 1 --size-mode resident --quick`: rows `[[1,46.282,92.927,0.027]]`; 기본 입력(변 1024) 2.707s rows `[[1,0.04,0.081,0.107]]`; `--m 0`은 exit 2.
+  - `mie bench gemm --size-mode llc` 기본: 8.348s rows `[[4096,729.764,1.069,5.12]]`.
+  - `mie bench roofline --peak-gflops 8 --bandwidth-gbps 4`: `{"value": 2.0, "unit": "FLOP/byte"}`; `--table-out` 동반 또는 인자 없음은 exit 2.
+  - `mie bench roofline --intensity --table-out gemv_intensity.json`: columns `dtype`·`intensity`, rows `[["fp32",0.5],["bf16",1.0]]`.
+- `--m` 미지정 시 기존 정사각 동작과 같다: `row_m = side`이면 workset = 3·side²·4, FLOPs = 2·side³로 기준 트리와 같다.
+
+### 뮤턴트
+
+사본에서 파일을 고친 뒤 그 파일 하나를 컨테이너 `/app`에 읽기 전용으로 마운트해 관련 시험을 돌리고 `git show HEAD:<path>`로 복원했다(매회 사본 작업 트리 깨끗함 확인). 지정 6개는 모두 사망, 자체 선택 6개는 3개 사망·3개 생존이다.
+
+| 뮤턴트 | 구분 | 변경 | 돌린 시험 | 결과 |
+|---|---|---|---|---|
+| S1 ci-drop-timing | 지정 | `.github/workflows/ci.yml`의 `--timing --table-out` 실행 줄 삭제 | `tests/test_ci_and_docs.py -k ch04_exercises` | 사망(1 failed, exit 1) |
+| S2 ridge-invert | 지정 | `sim/roofline.py` `peak_flops / bandwidth` → `bandwidth / peak_flops` | `tests/test_roofline.py tests/test_records.py -k ridge` | 사망(2 failed, exit 1) |
+| S3 intensity-double-bytes | 지정 | `mie/cli.py` 강도 표 바이트 수 ×2 | `tests/test_records.py -k gemv_intensity_runs` | 사망(1 failed, exit 1) |
+| S4 sampling-col-rename | 지정 | `bench/records.toml` 열 `temperature` → `temp` | `tests/test_records.py -k "f78_sampling_example_runs or columns_match_memo"` | 사망(1 failed, exit 1) |
+| S5 command-empty | 지정 | `bench/records.toml` ridge 명령 → `없음` | `tests/test_records.py -k f78_records_have_commands` | 사망(1 failed, exit 1) |
+| S6 m-ignored | 지정 | `bench/run_ch03_gemm.py` `row_m = side if m is None else m` → `row_m = side` | `tests/test_records.py -k f78_gemv_resident_runs` | 사망(1 failed, exit 1) |
+| O1 attn-divide-heads | 자체 | `divmod(attention, cfg_like.n_layers)` → `num_attention_heads` | `tests/test_records.py -k attn_flops_per_layer_runs` | 사망(1 failed, exit 1) |
+| O2 sampling-temp-ignored | 자체 | `apply_temperature(logits, temperature).softmax(dim=-1)` → `logits.softmax(dim=-1)` | `tests/test_records.py -k f78_sampling_example_runs` | 생존(1 passed, exit 0) |
+| O3 gemm-workset-double | 자체 | workset 계산 `* ELEM_BYTES` → `* ELEM_BYTES * 2` | `tests/test_records.py tests/test_ch03_cli.py -k "f78_gemv_resident_runs or f78_gemm_peak_runs or cli_bench_gemm_columns"` | 생존(5 passed, exit 0) |
+| O4 ridge-unit-wrong | 자체 | 출력 `unit` `FLOP/byte` → `byte/FLOP` | `tests/test_records.py -k ridge_point_runs` | 사망(1 failed, exit 1) |
+| O5 gemm-gflops-double | 자체 | GFLOP/s `2 * row_m * side * side` → `4 * row_m * side * side` | `tests/test_records.py tests/test_ch03_cli.py -k "f78_gemv_resident_runs or f78_gemm_peak_runs or cli_bench_gemm_columns"` | 생존(5 passed, exit 0) |
+| O6 ridge-scale-drop | 자체 | `ridge_point(args.peak_gflops * 1e9, ...)` → `ridge_point(args.peak_gflops, ...)` | `tests/test_records.py -k ridge_point_runs` | 사망(1 failed, exit 1) |
+
+### 고칠 것
+
+1. `bench/records.toml`의 표 레코드 3개가 지금 명령 그대로는 증거 수집 도구로 수집할 수 없다. `ch01-sampling-example-illustrative`, `ch03-gemv-resident-cpu`, `ch03-gemm-peak-cpu`의 command에는 `--table-out`이 없고, 세 명령 모두 표준출력에 TSV만 내며 `$EVIDENCE_TABLE_DIR`에 파일을 쓰지 않는다. 특히 `mie sampling-example`은 `--table-out` 인자 자체가 없어 붙이면 exit 2다. 수집 도구는 `--table-from <이름>`이면 `$EVIDENCE_TABLE_DIR/<이름>`의 JSON을 읽고(파일이 없으면 failed 레코드), 없으면 표준출력 마지막 줄의 `{"value": ...}` JSON을 읽는다(TSV 마지막 줄은 파싱 실패로 failed 레코드). 실제로 세 명령의 표준출력을 수집 도구의 `_parse_last_line`에 넣으면 모두 `JSONDecodeError`가 났고, 빈 디렉터리에서 `_read_table_file`은 `FileNotFoundError`가 났다. 지시서 4번(출력 형식이 증거 수집기가 읽는 JSON인지)과 모듈 규약(표 레코드는 `--table-out <이름>`으로 표 JSON을 쓴다)을 ch03 두 measured 레코드가 어긴다. `tests/test_records.py`의 `_run_table_command`는 레코드 명령에 `--table-out`이 없으면 `f78_table.json`을 덧붙여 이 격차를 숨기고, 저자 보고서 18행의 "`--table-out`을 붙여 돌려 확인했다"도 시험이 덧붙인 옵션을 가리킨다. 세 레코드 command에 `--table-out <이름>`을 넣고(`mie sampling-example`에는 `--table-out` 옵션을 더하고), 시험은 레코드 명령을 바꾸지 않고 `EVIDENCE_TABLE_DIR`만 주어 돌린 뒤 수집 도구와 같은 방법으로 읽게 고친다.
+2. 시험 단언이 값과 수식을 보지 않는 자리가 3곳이다(자체 뮤턴트 O2·O3·O5 생존). sampling-example 시험은 온도별 행 수와 확률 합만 보아 온도를 무시한 출력도 통과한다. gemm 두 시험은 M=1과 양수만 보아 workset을 2배로 하거나 GFLOP/s를 2배로 한 출력도 통과한다. 온도별 확률 값(온도 0.5와 2.0의 분포 차이, `apply_temperature` 후 softmax 값)과 workset·GFLOP/s 수식(M=1에서 workset = (2·side + side²)·4, 또는 GFLOP/s와 GB/s의 비가 연산 수와 작업 집합의 비와 맞는지)을 단언하면 잡힌다.
+3. 저자 보고서의 낱말 오류: 25행 "此前的에는"(중국어가 섞임), 24행 "indeed 없다"(영어가 섞임), 44행 "선택).peak로"(문장이 이어지지 않음). 공개 문서이므로 고친다.
