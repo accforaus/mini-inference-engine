@@ -260,3 +260,42 @@ RUN mkdir /tmp/vhs && tar -xzf /tmp/vhs.tar.gz -C /tmp/vhs --strip-components=1 
 - 시작: 2026-12-15 08:55 UTC 전후(티켓 수신, 정확 시각은 기록하지 않았다).
 - 끝: 2026-12-15 09:2x UTC(보고서 커밋 직전). 걸린 시간 약 30분.
 - 끊긴 턴 수: 0(사용자 지시로 계속 이어감).
+
+## 독립 확인 r2
+
+대상 끝 `3d068e1`(기준 `d2c9d53`), `$HOME/tmp/` 아래 새 사본에서 확인했다. 대상 트리는 읽기와 이 절 추가만 했다.
+
+### 변경 경로와 시험
+
+- 기준 대비 변경 경로는 14개다: `docs/reviews/lab-recordings.md`, `recordings/ch01-tokens.tape` ~ `recordings/ch04-cache-timing.tape`, `recordings/ch01-tokens.meta.json` ~ `recordings/ch04-cache-timing.meta.json`, 같은 이름의 `.apt-manifest.txt` 4개, `tests/test_record_tapes.py`. 허용 경로 밖 변경은 없다.
+- 새 사본에서 `docker build` exit 0으로 이미지를 만들고 두 번 돌렸다.
+  - 1회차(컨테이너 `mie-lab-recordings-F72-check2-t1`): `591 passed, 2 deselected in 79.62s` exit 0, `uv run python sim/make_vectors.py --check` exit 0.
+  - 2회차(컨테이너 `mie-lab-recordings-F72-check2-t2`): `591 passed, 2 deselected in 83.34s` exit 0, 같은 벡터 확인 exit 0.
+- `python3 -I recordings/check_meta_commit.py` exit 0. ch01~ch04 `.meta.json` 4개의 `lab_ref.sha`는 `fc62f0f`(메타 커밋 `1c7bf76`의 부모), `dirty`는 false이고, 산출물 크기·sha256은 `recordings/out/`의 실제 파일과 같으며 `apt_manifest_sha256`은 짝 목록 파일의 sha256과 같다. 메타 커밋 `1c7bf76`은 `.meta.json`·`.apt-manifest.txt` 8개만 바꾼다.
+- 메모의 ch04 녹화 항목(`recordings/ch04-cache-timing.tape`, `.meta.json`, `.apt-manifest.txt`)이 모두 저장소에 있다. 대본 명령은 설치본 CLI와 맞다(`--stream` 대신 `--show-ids`, `--timing`은 `--table-out`과 세트). 고정 시험 이름은 메모에 없고 티켓이 요구한 새 시험이며, `transcript`는 `recordings/meta.py`의 `parse_tape`를 그대로 쓴다.
+
+### 앞선 확인 지적 해소
+
+- 중간(해소): `_validate_mie`의 조기 return이 없어졌고(하위 명령 분기 `sub_action is not None and tok in sub_action.choices`), 말단 하위 명령에서도 옵션을 검사한다. 말단 옵션 회귀 시험 `test_validate_mie_checks_leaf_subcommand_options`가 추가됐고, 아래 S2 뮤턴트가 죽는다.
+- 낮음(해소): ch00 관례대로 ch01~ch04에 `.meta.json`과 `.apt-manifest.txt`가 추가됐다(위 대조 결과). `recorded_at`이 생성 시각이고 apt 목록을 사후에 받았다는 차이는 보고서에 적혀 있다.
+- 이번 확인에서 스스로 고른 M5~M7도 모두 죽었다.
+
+### 뮤턴트
+
+새 사본의 시험 파일 또는 대본에 하나씩 넣고 컨테이너에서 `uv run pytest tests/test_record_tapes.py -q`를 돌렸다. 마운트 직후 컨테이너 안 `md5sum`으로 바뀐 파일이 들어간 것을 확인했다.
+
+| 번호 | 넣은 변경 | 결과 |
+|---|---|---|
+| S1 | ch02 대본에 없는 하위 명령 `mie bogusthing` 추가 | 죽음(1 failed, 2 passed, exit 1) |
+| S2 | ch03 대본 `mie env`에 없는 옵션 `--bogus-flag` 추가 | 죽음(1 failed, 2 passed, exit 1) |
+| M1 | `transcript`가 명령 대신 출력 목록을 돌려주게 변경 | 죽음(1 failed, 2 passed, exit 1) |
+| M2 | `chapter_tapes`의 glob을 `ch0[1-3]-*.tape`로 좁힘 | 죽음(1 failed, 2 passed, exit 1) |
+| M3 | `test_tape_commands_use_existing_cli`의 `mie` 토큰을 `moe`로 변경 | 죽음(1 failed, 2 passed, exit 1) |
+| M4 | `SHELL_PREFIXES`에서 `cat ` 제거 | 죽음(1 failed, 2 passed, exit 1) |
+| M5 | `_validate_mie`에 `sub_action is None`일 때 조기 return을 다시 넣어 고치기 전 동작으로 복귀 | 죽음(1 failed, 2 passed, exit 1) |
+| M6 | `_validate_mie`의 하위 명령 재귀 분기를 `elif False:`로 막음 | 죽음(2 failed, 1 passed, exit 1) |
+| M7 | `_validate_mie`의 없는 옵션 오류 조건을 `if False:`로 막음 | 죽음(1 failed, 2 passed, exit 1) |
+
+### 지적
+
+- 없음. 중간·낮음 지적 0건이다. 옵션 값 선택지와 필수 옵션 검사는 이번 범위 밖이며 앞선 보고서의 「넘길 것」에 남아 있다.
