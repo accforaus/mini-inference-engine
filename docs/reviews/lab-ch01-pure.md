@@ -70,10 +70,10 @@ fixture 검증(토큰 없이 공개 config.json을 HTTP로 받아 대조):
 - 끊긴 턴 수: 0
 - 임시 로그: 저장소 밖 개인 임시 디렉터리(F43 접두)에 빌드·시험 로그만 두었다.
 
-## 리뷰 r1
+## 독립 확인 r1
 
-- 대상: `528fcb7`(기준 `d010423`), 새 clone `$HOME/tmp/kb-F43-review-1`. 저자 worktree는 보고서 커밋 외에는 건드리지 않았다.
-- 판정: **APPROVE** (HIGH 0, MEDIUM 0, LOW 1)
+- 대상: `528fcb7`(기준 `d010423`), 새 clone `$HOME/tmp/lab-F43-check-1`. 저자 worktree는 보고서 커밋 외에는 건드리지 않았다.
+- 판정: **APPROVE** (높음 0, 중간 0, 낮음 1)
 
 ### (1) 메모 대조
 
@@ -123,7 +123,7 @@ clone에서 파일을 고쳐 `docker run ... /app/.venv/bin/python -m pytest -q 
 
 ### 지적
 
-- LOW-1: `mie/cost/flops.py` 26행 오류 메시지 "n_ctx는 1 이상이어야 하다" → "한다" 오타. 동작과 시험에는 영향이 없다.
+- 낮음 1: `mie/cost/flops.py` 26행 오류 메시지 "n_ctx는 1 이상이어야 하다" → "한다" 오타. 동작과 시험에는 영향이 없다.
 - 범위 밖 참고: 추가한 보수적 ValueError 세 가지(`position_table` 모드 간 불일치, 비유한 stats 값, `n_ctx < 1`)는 시험이 없다. 메모 범위 밖 확장이라 고치지 않아도 된다.
 
 ### merge 때 겹칠 파일
