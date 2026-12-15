@@ -5,6 +5,16 @@ import json
 import sys
 from pathlib import Path
 
+import torch
+
+from mie.sampling import (
+    SamplingConfig,
+    apply_temperature,
+    sample,
+    sample_index,
+    top_k_filter,
+    top_p_filter,
+)
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.prng import Mulberry32
 from sim.roofline import attainable_flops, operational_intensity, ridge_point
@@ -20,6 +30,10 @@ PRNG_COUNT = 100
 
 # 정수 결과라서 정확히 같아야 한다.
 EXACT = {"abs": 0, "rel": 0}
+
+# 실수 벡터(sampling.json)의 기본 허용 오차. float64 두 구현 대조에 쓴다.
+# 토큰 id처럼 정수인 case는 case별 tolerance 0을 쓴다.
+FLOAT_TOLERANCE = {"abs": 1e-12, "rel": 1e-12}
 
 # (이름, 입력). 경계값(0, 1, 큰 값)과 MHA/GQA/MQA, dtype 차이를 담는다.
 KV_CASES = [
@@ -93,6 +107,84 @@ def _roofline_doc(cases: list[dict]) -> dict:
     return {"version": 1, "generator": GENERATOR, "tolerance": ROOFLINE_TOL, "cases": cases}
 
 
+def _t64(*values: float) -> torch.Tensor:
+    return torch.tensor(values, dtype=torch.float64)
+
+
+def _json_logits(logits: torch.Tensor) -> list:
+    """float64 로짓을 JSON list로. -inf는 JSON에 못 넣으므로 null로 적는다."""
+    return [None if v == float("-inf") else v for v in logits.tolist()]
+
+
+def _sampling_cases() -> list[dict]:
+    """mie/sampling.py의 표본 추출 벡터. 사이트 sampling.ts(applyTopK·applyTopP·sampleWithSeed)
+    와 같은 수치를 대조하기 위한 것이다. case 키는 종류를 가른다:
+    apply_temperature·top_k_filter·top_p_filter는 로짓(list, -inf는 null),
+    sample_index·sample은 정수 index(허용 오차 0)를 expected로 둔다.
+    sample의 난수는 sim/prng.py의 Mulberry32(seed)에서 나온다."""
+    cases: list[dict] = []
+    for temperature in (0.5, 2.0):
+        logits = _t64(1.5, -2.0, 0.25, 3.0)
+        cases.append({
+            "name": f"apply-temperature-{temperature}",
+            "case": "apply_temperature",
+            "input": {"logits": logits.tolist(), "temperature": temperature},
+            "expected": {"logits": _json_logits(apply_temperature(logits, temperature))},
+        })
+    for name, values, k in [
+        ("top-k-2", (0.5, 3.0, 1.0, 2.0), 2),
+        ("top-k-1-tie", (2.0, 2.0, 1.0), 1),   # k번째 값과 동점이면 함께 남는다(HF 규칙)
+        ("top-k-all", (1.0, 2.0, 3.0), 3),
+    ]:
+        logits = _t64(*values)
+        cases.append({
+            "name": name,
+            "case": "top_k_filter",
+            "input": {"logits": logits.tolist(), "k": k},
+            "expected": {"logits": _json_logits(top_k_filter(logits, k))},
+        })
+    for name, values, p in [
+        ("top-p-half-uniform", (0.0, 0.0, 0.0, 0.0), 0.5),  # 누적이 경계(1-p)와 같은 토큰은 지워진다
+        ("top-p-0.9", (0.0, 1.0, 2.0, 3.0), 0.9),
+        ("top-p-tiny", (0.5, 3.0, 1.0, 2.0), 1e-9),
+    ]:
+        logits = _t64(*values)
+        cases.append({
+            "name": name,
+            "case": "top_p_filter",
+            "input": {"logits": logits.tolist(), "p": p},
+            "expected": {"logits": _json_logits(top_p_filter(logits, p))},
+        })
+    probs = _t64(0.2, 0.3, 0.4, 0.1)
+    for u in (0.0, 0.35, 0.9):
+        # u=0.9는 누적값 경계(0.9)와 같은 경계 사례다.
+        cases.append({
+            "name": f"sample-index-u-{u}",
+            "case": "sample_index",
+            "input": {"probs": probs.tolist(), "u": u},
+            "expected": {"index": sample_index(probs, u)},
+            "tolerance": EXACT,
+        })
+    for name, temperature, top_k, top_p, seed in [
+        ("sample-seed-0", 1.0, None, None, 0),
+        ("sample-seed-42-top-k-2", 1.0, 2, None, 42),
+        ("sample-seed-7-top-p-0.8", 0.8, None, 0.8, 7),
+    ]:
+        logits = _t64(0.0, 1.0, 2.0, 3.0)
+        cfg = SamplingConfig(temperature=temperature, top_k=top_k, top_p=top_p, seed=seed)
+        cases.append({
+            "name": name,
+            "case": "sample",
+            "input": {
+                "logits": logits.tolist(), "temperature": temperature,
+                "top_k": top_k, "top_p": top_p, "seed": seed,
+            },
+            "expected": {"index": sample(logits, cfg, Mulberry32(seed))},
+            "tolerance": EXACT,
+        })
+    return cases
+
+
 def build() -> dict[str, str]:
     prng_cases = []
     for seed in PRNG_SEEDS:
@@ -130,10 +222,17 @@ def build() -> dict[str, str]:
                 "ridge_point": ridge_point(peak_flops, bandwidth),
             },
         })
+    sampling_doc = {
+        "version": 1,
+        "generator": GENERATOR,
+        "tolerance": FLOAT_TOLERANCE,
+        "cases": _sampling_cases(),
+    }
     return {
         "prng.json": _dump(_doc(prng_cases)),
         "kv_cache.json": _dump(_doc(kv_cases)),
         "roofline.json": _dump(_roofline_doc(roofline_cases)),
+        "sampling.json": _dump(sampling_doc),
     }
 
 
