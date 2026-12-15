@@ -321,3 +321,75 @@ deselected 2개는 gpu 표시 시험, skip은 없다. 보고서 커밋 뒤 pytes
 - 끝: 2026-12-15 04:19 UTC(보고서 커밋 직전)
 - 끊긴 턴 수: 0
 - 오래 걸린 것: 이미지 빌드 2회(첫 빌드 수 분, 재빌드는 바뀐 보고서 파일만 다시 복사), 전체 시험 4회(각 약 60초).
+
+## 독립 확인 r2
+
+대상: 끝 `4bcebe2`, 기준 `4c0b63f`(수정 1 커밋 범위). 새 사본(`$HOME/tmp/ 아래 사본`)에서 실측했고 저자 트리는 고치지 않았다. 2차 확인 항목(메모 대조, 뮤턴트, 허용 바깥 변경, 컨테이너 검증, 1차 지적 해소 확인)을 모두 돌렸다.
+
+판정: **APPROVE**. 기준 안 결함으로 올린 높음·중간 지적은 없다.
+
+### 메모 대조 (시그니처·시험 이름·단언)
+
+- `mie/config.py`의 `qk_norm`(`model_type` 이 "qwen3" 이면 참)과 `attention_bias` 는 메모 6절과 티켓 목표대로 있고, `from_hf` 는 rope 의 두 형식을 모두 읽는다.
+- `Transformer.forward(self, ids, *, return_hidden=False)` 는 티켓대로 시그니처를 바꾸지 않았다.
+- `bench/run_ch04_alloc_delta.py`의 `alloc_delta_record(deltas)` 는 `{"value": 중앙값, "stats": to_evidence_stats(summarize(deltas), scale=1.0)}` 을 내고, 진입점 옵션(`--model`, `--device cuda` 필수, `--dtype`, `--seq`, `--warmup 3`, `--repeat 30`, `--json`)은 메모 6.2와 같다.
+- `tests/test_ch04_qwen3_min.py` 에 메모 6.3의 범위 안 시험 5개(`test_qwen3_tiny_random_matches_hf`, `test_qwen3_qk_norm_before_rope`, `test_alloc_delta_cuda_unavailable_errors`, `test_alloc_delta_record_shape`, `test_qwen3_8b_weight_names_cover_index`)와 티켓의 gpu 시험 1개, 그리고 `.bias` 가드 시험 1개가 있다.
+- 메모 6.3이 나열한 `test_cli_generate_device_*` 두 개는 `mie/cli.py` 옵션 시험이라, 티켓이 건드리지 말라고 한 파일에 속해 있어 넣지 않았다. `mie/cli.py` 가 아직 `--device` 를 받지 않으므로 이 생략은 맞다.
+- `mie/model/attention.py` 는 무변경이다. qk_norm 분기는 `_Block` 에 들어가고, 캐시 인자(`attention_cached`)는 다음 티켓 몫이라 여기에 기대 변경이 없었다.
+
+### 뮤턴트 (핵심 함수당 하나, 최소 5개)
+
+새 사본에서 하나씩 넣고 `tests/test_ch04_qwen3_min.py -m "not gpu"` 로 확인한 뒤 `git show HEAD:<경로>` 로 원복했다. 8개 전부 죽었다.
+
+| 번호 | 위치 | 뮤턴트 | 결과 |
+|---|---|---|---|
+| A | `mie/model/transformer.py` | qk_norm 적용을 RoPE 뒤로 옮김 | 죽음(로짓 0.089 차이) |
+| B | `mie/model/transformer.py` | `q = self.q_norm(q)` 무효화 | 죽음 |
+| C | `mie/model/transformer.py` | `.bias` 키 가드 제거 | 죽음(`test_attention_bias_checkpoint_errors`) |
+| D | `mie/model/transformer.py` | view 에 명시 head_dim 대신 `hidden // heads` | 죽음 |
+| E | `bench/run_ch04_alloc_delta.py` | value 를 중앙값 대신 평균 | 죽음(`test_alloc_delta_record_shape`) |
+| F | `bench/run_ch04_alloc_delta.py` | cuda 사용 불가 가드 제거 | 죽음(`test_alloc_delta_cuda_unavailable_errors`) |
+| G | `mie/model/transformer.py` | q_norm·k_norm 가중치 맞바꿈 | 죽음 |
+| H | `mie/model/transformer.py` | 레이어별 hidden 목록 위치 뒤섞임 | 죽음(위치별 HF 대조) |
+
+A 는 지정한 위치 뮤턴트이고, 로짓이 hf 와 0.089 어긋나 두 위치 시험이 죽는다. E 는 1차의 M6 를, C 는 M9 를, F 는 M7 를 다시 넣어 죽인 것이다. H 는 레이어별 hf 대조가 빈 단언이 아닌지(실제로 위치별로 비교하는지)를 밝힌 뮤턴트로, 로짓 단언은 그대로 두고 hidden 목록만 뒤집어 위치별 대조만 죽였다.
+
+### 허용 경로 밖 변경
+
+- 수정 1 범위(`4c0b63f..4bcebe2`)가 건드린 파일은 보고서, `tests/test_ch04_qwen3_min.py`, `mie/model/__init__.py` 셋이다. 그중 `mie/model/__init__.py` 는 1차 지적의 무관한 docstring 변경을 되돌리는 것이라, 최종 트리에서 그 바이트가 F55 이전 상태(`9bb90bf~1`)와 정확히 같다(`git diff` 가 비어 있음). 그래서 순 변경은 0이다.
+- F55 기능 커밋(`9bb90bf`)에서 허용 바깥으로 들어간 것은 `mie/model/__init__.py` docstring 하나뿐이었으며, 이미 되돌려졌다.
+
+### 컨테이너 검증
+
+이미지 `mie:lab-ch04-qwen-r2`(새 사본 `Dockerfile` 빌드). 컨테이너 이름에 브랜치를 넣었다.
+
+```
+uv run pytest -m "not gpu"      1회차: 395 passed, 2 deselected in 53.24s   exit 0
+                                 2회차: 395 passed, 2 deselected in 50.11s   exit 0
+uv run python sim/make_vectors.py --check   exit 0 (출력 없음)
+```
+
+deselected 2개는 `@pytest.mark.gpu` 시험 2개이고 skip 은 없다. 395 = 기존 394 + `.bias` 가드 시험 1개(레이어별 대조는 기존 시험 안에 추가돼 수가 그대로). gpu 진입점 시험 `test_alloc_delta_close_to_formula_gpu` 는 `@pytest.mark.gpu` 라 기본 선택에서 빠져 돌리지 않았다(메모 6.4의 「첫 글은 미측정」대로).
+
+### 1차 지적 해소 확인
+
+| # | 1차 지적 | 해소 |
+|---|---|---|
+| 1 | 보고서 공개 문서 금지 낱말(`test_no_private_document_references` 적음) | `f4a3367` 로 보고서에 남은 금지 표기 하나를 「독립 확인」으로 고쳤고, 그 시험이 녹색이다(위 컨테이너 검증). |
+| 2 | 레이어별 hf 대조가 부족함 | `test_qwen3_tiny_random_matches_hf` 에 hidden 목록 위치별 대조(`QWEN3_TINY_HIDDEN_TOL = 0.0`)를 더했고, 뮤턴트 H 로 그 대조가 위치별로 작동함을 확인했다. |
+| 3 | `test_alloc_delta_record_shape` 가 평균·중앙값을 구분 못 함 | 표본을 등차수열 29 개와 큰 하나(평균 약 34394.7, 중앙값 1101.5)로 바꾸고 「value 가 평균이 아니다」를 더했으며, 뮤턴트 E 로 중앙값 계약을 고정했다. |
+| 4 | `.bias` 가드에 시험이 없음 | `test_attention_bias_checkpoint_errors` 로 가드를 고정했고, 뮤턴트 C 로 죽는다. |
+| 5 | 목표 바깥 docstring 변경 | `git show <기준>:<경로> > <경로>` 로 바이트 단위에 맞게 되돌렸다. |
+
+허용 오차 `QWEN3_TINY_LOGITS_TOL`·`QWEN3_TINY_HIDDEN_TOL` 은 0.0(비트 단위 일치)으로, 손으로 정한 상한이 아니라 결정 Q6 방식의 첫 실측 값 그대로다. 이것은 ch02의 로짓 허용 오차와 같은 성격이라 새 지적으로 올리지 않았다.
+
+### 새 지적
+
+기준 안 결함은 없다.
+
+### 속기록 (2차)
+
+- 시작: 2026-12-15 (r2 작업 시작)
+- 끝: 2026-12-15 05:17 UTC (보고서 커밋 직전)
+- 끊긴 턴 수: 0
+- 오래 걸린 것: 이미지 빌드 1회, 전체 시험 2회(각 약 50~53초), 뮤턴트 8개.
