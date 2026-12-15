@@ -18,14 +18,18 @@ from mie.cost.flops import model_forward_flops
 
 @dataclass(frozen=True)
 class SmolLM2_135MConfig:
-    """SmolLM2-135M 공개 구성값(모델 저장소 config.json의 값과 같다)."""
+    """SmolLM2-135M 공개 구성값(모델 저장소 config.json, revision 93efa2f의 값과 같다).
+
+    config.json에는 head_dim 필드가 없어서 hidden_size / num_attention_heads = 576 / 9 = 64
+    파생값을 적었다.
+    """
 
     n_layers: int = 30
     hidden_size: int = 576
     num_attention_heads: int = 9
     num_key_value_heads: int = 3
     head_dim: int = 64
-    intermediate_size: int = 2176
+    intermediate_size: int = 1536
     vocab_size: int = 49152
     tie_word_embeddings: bool = True
 
