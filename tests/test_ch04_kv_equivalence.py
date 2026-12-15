@@ -94,11 +94,17 @@ def test_cached_logits_match_nocache_fp32(engine):
 def test_cache_logit_tol_follows_f73_rule():
     # 허용 오차 상수는 F73 규칙을 따라야 하고 실측 분포를 전부 덮어야 한다.
     # 한 번 잰 값을 여유 없이 그대로 박는 실수(이 시험의 CI 실패 원인)를 여기서 막는다.
+    # == 단언은 규칙 값을 넘어서 상한을 키우는 방향도 막는다: 계수만 바꾸고 모듈
+    # 고정 단언까지 같이 고친 뮤턴트(m9b)가 >= 단언만으로는 살았다(독립 확인 r1
+    # 지적 3), 규칙에서 다시 계산한 max(a, b)와 같은지 봐야 두 방향이 다 막힌다.
     eps = torch.finfo(torch.float32).eps
     bound_a = eps * LOGIT_SCALE * N_LAYERS
     bound_b = 2 * LOCAL_SCAN_WORST
     assert CACHE_LOGIT_TOL >= max(bound_a, bound_b), (
         f"허용 오차 {CACHE_LOGIT_TOL}가 규칙 상한 {max(bound_a, bound_b)} 미만")
+    assert CACHE_LOGIT_TOL == max(bound_a, bound_b), (
+        f"허용 오차 {CACHE_LOGIT_TOL}가 규칙 값 max(a, b) {max(bound_a, bound_b)}과 다름"
+        " — 상한을 키우거나 줄이는 방향 모두 금지")
     assert LOCAL_SCAN_WORST <= CACHE_LOGIT_TOL
     assert CI_RUN_WORST <= CACHE_LOGIT_TOL
 

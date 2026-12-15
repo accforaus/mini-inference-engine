@@ -87,8 +87,13 @@ assert HF_ATTN_TOL == 3.5762786865234375e-06  # 계산값을 상수로 고정했
 def test_hf_attn_tol_follows_f73_rule():
     # F73 규칙: 허용 오차 = (a) eps_fp32 × 확률 크기 × 레이어 수, (b) 2 × 스캔 실측
     # 최댓값 중 큰 쪽. 스캔 표의 모든 값이 허용 오차 안에 들어야 한다.
+    # == 단언은 CACHE_LOGIT_TOL 쪽과 같은 이유로 넣었다: 계수만 바꾸고 모듈 고정
+    # 단언까지 같이 고치면 >= 단언만으로는 상한을 키운 뮤턴트를 못 잡는다.
     bound = max(ATT_EPS_F32 * ATT_PROB_SCALE * ATT_N_LAYERS, 2 * ATT_LOCAL_SCAN_WORST)
     assert HF_ATTN_TOL >= bound, f"HF_ATTN_TOL {HF_ATTN_TOL}가 규칙 상한 {bound} 미만"
+    assert HF_ATTN_TOL == bound, (
+        f"HF_ATTN_TOL {HF_ATTN_TOL}가 규칙 값 max(a, b) {bound}과 다름"
+        " — 상한을 키우거나 줄이는 방향 모두 금지")
 
 # 대조할 (layer, head) 쌍. SmolLM2-135M은 q 헤드 9개, kv 헤드 3개(그룹 크기 3)라
 # 헤드 0·1은 kv 헤드 0을 공유하고, 헤드 5는 kv 헤드 1을 본다.
