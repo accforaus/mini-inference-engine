@@ -1,0 +1,235 @@
+"""ch04 KV 캐시 바이트 계산 시험.
+
+계산식은 sim.kv_cache(기준 구현)를 쓰고, mie.cost.memory는 ModelConfig를 받아 sim 함수를 부른다.
+이 파일에는 torch 없이 도는 시험만 둔다. 캐시 객체(ContiguousKVCache) 시험은 torch가 들어오는 단계에서 추가한다.
+"""
+
+import dataclasses
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from mie.config import ModelConfig
+from mie.cost.memory import (
+    KV_REPORT_SEQS,
+    SEQ_QWEN3_8B,
+    kv_bytes_for,
+    kv_bytes_per_token,
+    max_context_for_budget,
+    weight_bytes,
+)
+from sim import kv_cache as sim_kv
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "fixtures" / "configs"
+SMOLLM2 = FIXTURES / "smollm2-135m" / "config.json"
+QWEN3_8B = FIXTURES / "qwen3-8b" / "config.json"
+QWEN3_8B_INDEX = FIXTURES / "qwen3-8b" / "model.safetensors.index.json"
+QWEN3_06B = FIXTURES / "qwen3-0.6b" / "config.json"
+
+
+def run_cli(*args):
+    return subprocess.run(
+        [sys.executable, "-m", "mie.cli", *args], capture_output=True, text=True, cwd=ROOT
+    )
+
+
+def smollm2_cfg():
+    return ModelConfig.from_hf(SMOLLM2)
+
+
+def qwen3_8b_cfg():
+    return ModelConfig.from_hf(QWEN3_8B)
+
+
+def qwen3_06b_cfg():
+    return ModelConfig.from_hf(QWEN3_06B)
+
+
+def test_kv_bytes_smollm2_by_hand():
+    # SmolLM2-135M: L=30, KV 헤드 3, head_dim 64. 2*30*3*64*2048*1*2
+    cfg = smollm2_cfg()
+    assert kv_bytes_for(cfg, seq=2048, batch=1, dtype="bf16") == 47_185_920
+
+
+def test_kv_bytes_qwen3_8b_by_hand():
+    # Qwen3-8B: L=36, KV 헤드 8, head_dim 128. 2*36*8*128*4096*1*2
+    cfg = qwen3_8b_cfg()
+    assert kv_bytes_for(cfg, seq=4096, batch=1, dtype="bf16") == 603_979_776
+
+
+def test_kv_bytes_qwen3_0_6b_uses_explicit_head_dim():
+    # Qwen3-0.6B는 head_dim 128을 명시한다. hidden_size // heads(64)로 센 값과 달라야 한다.
+    cfg = qwen3_06b_cfg()
+    assert cfg.head_dim == 128
+    explicit = kv_bytes_for(cfg, seq=2048, batch=1, dtype="bf16")
+    derived_cfg = dataclasses.replace(cfg, head_dim=cfg.hidden_size // cfg.num_attention_heads)
+    derived = kv_bytes_for(derived_cfg, seq=2048, batch=1, dtype="bf16")
+    assert explicit == 2 * 28 * 8 * 128 * 2048 * 1 * 2 == 234_881_024
+    assert derived == 2 * 28 * 8 * 64 * 2048 * 1 * 2
+    assert explicit != derived
+
+
+def test_kv_bytes_boundaries():
+    cfg = smollm2_cfg()
+    assert kv_bytes_for(cfg, seq=0, batch=1, dtype="bf16") == 0
+    per_token = kv_bytes_per_token(cfg, dtype="bf16")
+    for batch in (1, 3, 8):
+        assert kv_bytes_for(cfg, seq=1, batch=batch, dtype="bf16") == per_token * batch
+
+
+def test_per_token_excludes_batch():
+    cfg = qwen3_8b_cfg()
+    # per_token = 2*L*H_kv*d*bytes. 배치를 곱하지 않는다.
+    assert kv_bytes_per_token(cfg, dtype="bf16") == 2 * 36 * 8 * 128 * 2 == 147_456
+    for batch in (1, 2, 16):
+        assert kv_bytes_for(cfg, seq=7, batch=batch, dtype="bf16") == 7 * kv_bytes_per_token(cfg, dtype="bf16") * batch
+
+
+def test_gqa_vs_mha_ratio():
+    # 같은 구성에서 KV 헤드를 Q 헤드 수로 바꾸면 값이 H/H_kv배가 된다.
+    cfg = smollm2_cfg()
+    gqa = kv_bytes_for(cfg, seq=1024, batch=1, dtype="bf16")
+    mha_cfg = dataclasses.replace(cfg, num_key_value_heads=cfg.num_attention_heads)
+    mha = kv_bytes_for(mha_cfg, seq=1024, batch=1, dtype="bf16")
+    assert cfg.num_attention_heads == 9 and cfg.num_key_value_heads == 3
+    assert mha / gqa == 3
+
+
+def test_max_context_inverts_kv_bytes():
+    # n = max_context_for_budget이면 weight + kv(n) <= budget < weight + kv(n+1).
+    for budget in (24 * 2**30, 8 * 2**30, 17 * 10**9):
+        cfg = qwen3_8b_cfg()
+        weight = weight_bytes(cfg, dtype="bf16")
+        n = max_context_for_budget(cfg, budget_bytes=budget, batch=1, dtype="bf16")
+        assert weight + kv_bytes_for(cfg, seq=n, batch=1, dtype="bf16") <= budget
+        assert budget < weight + kv_bytes_for(cfg, seq=n + 1, batch=1, dtype="bf16")
+
+
+def test_max_context_zero_when_weights_exceed_budget():
+    cfg = qwen3_8b_cfg()
+    weight = weight_bytes(cfg, dtype="bf16")
+    assert max_context_for_budget(cfg, budget_bytes=weight - 1, batch=1, dtype="bf16") == 0
+    assert max_context_for_budget(cfg, budget_bytes=weight, batch=1, dtype="bf16") == 0
+
+
+def test_weight_bytes_counts_tied_embedding_once():
+    # 묶인 임베딩(SmolLM2-135M)은 한 번만 센다. 묶이지 않은 판과 정확히 V*h*bytes만큼 차이다.
+    cfg = smollm2_cfg()
+    assert cfg.tie_word_embeddings is True
+    tied = weight_bytes(cfg, dtype="bf16")
+    untied = weight_bytes(dataclasses.replace(cfg, tie_word_embeddings=False), dtype="bf16")
+    assert untied - tied == cfg.vocab_size * cfg.hidden_size * 2
+
+
+def test_weight_bytes_matches_index_total():
+    # Qwen3-8B의 bf16 가중치 바이트가 저장소 index의 metadata.total_size와 정수로 같다.
+    cfg = qwen3_8b_cfg()
+    total = json.loads(QWEN3_8B_INDEX.read_text())["metadata"]["total_size"]
+    assert weight_bytes(cfg, dtype="bf16") == total == 16_381_470_720
+
+
+def test_kv_cache_vectors_match():
+    # vectors/kv_cache.json의 모든 case를 함수로 재계산한다.
+    doc = json.loads((ROOT / "vectors" / "kv_cache.json").read_text())
+    funcs = {
+        "kv_breakdown": sim_kv.kv_breakdown,
+        "kv_bytes_per_token": sim_kv.kv_bytes_per_token,
+        "max_context_for_budget": sim_kv.max_context_for_budget,
+    }
+    seen = set()
+    for case in doc["cases"]:
+        func = case.get("func", "kv_breakdown")
+        assert func in funcs
+        seen.add(func)
+        assert funcs[func](**case["input"]) == case["expected"], case["name"]
+    # 새 함수의 case가 파일에 들어 있어야 한다.
+    assert {"kv_bytes_per_token", "max_context_for_budget"} <= seen
+
+
+def test_cli_kv_bytes_config_matches_ints():
+    # --config 방식과 정수 인자 방식의 출력이 같아야 한다.
+    by_config = run_cli("kv-bytes", "--config", str(SMOLLM2), "--seq", "2048",
+                        "--batch", "1", "--dtype", "bf16")
+    assert by_config.returncode == 0, by_config.stderr
+    assert by_config.stdout == "47185920\n"
+    by_ints = run_cli("kv-bytes", "--layers", "30", "--kv-heads", "3", "--head-dim", "64",
+                      "--seq", "2048", "--batch", "1", "--dtype", "bf16")
+    assert by_ints.returncode == 0, by_ints.stderr
+    assert by_config.stdout == by_ints.stdout
+
+
+def test_cli_kv_bytes_seq_list_stdout():
+    r = run_cli("kv-bytes", "--config", str(SMOLLM2), "--seq-list", "16,32,64",
+                "--batch", "1", "--dtype", "bf16")
+    assert r.returncode == 0, r.stderr
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    assert lines[0].split("\t") == ["seq", "bytes"]
+    per_token = 2 * 30 * 3 * 64 * 2
+    assert lines[1:] == [f"16\t{16 * per_token}", f"32\t{32 * per_token}", f"64\t{64 * per_token}"]
+
+
+def test_cli_head_dim_check_two_rows():
+    r = run_cli("kv-bytes", "--config", str(QWEN3_06B), "--head-dim-check", "--dtype", "bf16")
+    assert r.returncode == 0, r.stderr
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    assert lines[0].split("\t") == ["head_dim_source", "head_dim", "bytes_per_token"]
+    explicit, derived = lines[1].split("\t"), lines[2].split("\t")
+    assert explicit[0] == "explicit" and explicit[1] == "128"
+    assert derived[0] == "derived" and derived[1] == "64"
+    assert explicit[2] != derived[2]
+    assert int(explicit[2]) == 2 * 28 * 8 * 128 * 2
+    assert int(derived[2]) == 2 * 28 * 8 * 64 * 2
+
+
+def test_cli_mha_ratio_json():
+    r = run_cli("kv-bytes", "--config", str(SMOLLM2), "--mha-ratio", "--dtype", "bf16", "--json")
+    assert r.returncode == 0, r.stderr
+    doc = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
+    assert doc["value"] == 3
+    assert type(doc["value"]) is int
+
+
+def test_cli_budget_gib_json():
+    cfg = qwen3_8b_cfg()
+    want = max_context_for_budget(cfg, budget_bytes=24 * 2**30, batch=1, dtype="bf16")
+    wrong = max_context_for_budget(cfg, budget_bytes=24 * 10**9, batch=1, dtype="bf16")
+    r = run_cli("kv-bytes", "--config", str(QWEN3_8B), "--budget-gib", "24",
+                "--batch", "1", "--dtype", "bf16", "--json")
+    assert r.returncode == 0, r.stderr
+    doc = json.loads([ln for ln in r.stdout.splitlines() if ln.strip()][-1])
+    assert doc["value"] == want
+    assert type(doc["value"]) is int
+    assert want != wrong
+
+
+def test_sim_kv_cache_matches_mie_memory():
+    # 같은 구성 묶음에서 sim(정수 인자)과 mie(ModelConfig)의 짝이 같다.
+    boundary = smollm2_cfg()
+    for cfg in (smollm2_cfg(), qwen3_8b_cfg(), qwen3_06b_cfg(),
+                dataclasses.replace(boundary, head_dim=boundary.head_dim)):
+        for dtype in ("bf16", "fp32"):
+            for seq in (0, 1, 2048):
+                args = dict(layers=cfg.num_hidden_layers, kv_heads=cfg.num_key_value_heads,
+                            head_dim=cfg.head_dim, seq=seq, batch=2, dtype=dtype)
+                assert sim_kv.kv_bytes(**args) == kv_bytes_for(cfg, seq=seq, batch=2, dtype=dtype)
+            p_args = dict(layers=cfg.num_hidden_layers, kv_heads=cfg.num_key_value_heads,
+                          head_dim=cfg.head_dim, dtype=dtype)
+            assert sim_kv.kv_bytes_per_token(**p_args) == kv_bytes_per_token(cfg, dtype=dtype)
+            weight = weight_bytes(cfg, dtype=dtype)
+            budget = weight + 5 * kv_bytes_per_token(cfg, dtype=dtype) * 2
+            n_args = dict(layers=cfg.num_hidden_layers, kv_heads=cfg.num_key_value_heads,
+                          head_dim=cfg.head_dim, batch=2, dtype=dtype,
+                          budget_bytes=budget, weight_bytes=weight)
+            assert sim_kv.max_context_for_budget(**n_args) == max_context_for_budget(
+                cfg, budget_bytes=budget, batch=2, dtype=dtype)
+
+
+def test_report_seq_constants():
+    assert KV_REPORT_SEQS == (16, 32, 48, 64)
+    assert SEQ_QWEN3_8B == (1024, 2048, 4096, 8192, 16384, 32768, 40960)
+    # 마지막 값은 Qwen3-8B config의 max_position_embeddings와 같다.
+    assert SEQ_QWEN3_8B[-1] == qwen3_8b_cfg().max_position_embeddings
