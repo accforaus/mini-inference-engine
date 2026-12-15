@@ -107,9 +107,9 @@ uv run pytest -m "not gpu": rc=0, "238 passed in 10.78s"
 - 끝: 2026-12-15 02:44 UTC 경, 보고서 커밋 직전. 하트비트는 커밋 뒤에 한 번 쓴다.
 - 끊긴 턴 수: 0.
 
-## 리뷰 r1 (적대적 리뷰)
+## 독립 확인 r1 (적대적 확인)
 
-- 리뷰어: 모델 Ornith 1.5 122B. 기준 `d010423` → 끝 `03732c1`. 새 clone은 `$HOME/tmp/kb-F42-review-1`에서 만들고 저자 트리는 읽기만 했다. 시험과 뮤턴트는 모두 컨테이너 `mie:lab-a`에서 돌렸다.
+- 확인자: 모델 Ornith 1.5 122B. 기준 `d010423` → 끝 `03732c1`. 새 clone은 `$HOME/tmp/lab-F42-check-1`에서 만들고 저자 트리는 읽기만 했다. 시험과 뮤턴트는 모두 컨테이너 `mie:lab-a`에서 돌렸다.
 - 판정: **APPROVE**. HIGH 없음, 기준 안 MEDIUM 없음. 아래 LOW/INFO는 지적이 아니라 기록이다.
 
 ### (1) 메모 2.2절 RED 시험 7개 — 단언 대조 (통과)
@@ -184,7 +184,7 @@ PyPI JSON API로 2026-12-15에 다시 확인했다. 저자는 각 패키지마�
 
 ### merge 시 겹칠 파일
 
-- docs/reviews/lab-a.md: 이 리뷰 r1 절을 더해 커밋한다(여기서만).
+- docs/reviews/lab-a.md: 이 독립 확인 r1 절을 더해 커밋한다(여기서만).
 - 그 밖의 변경 파일(ci.yml, mie/models.py, mie/report.py, pyproject.toml, uv.lock, tests/test_models.py, tests/test_report.py)은 F42 범위라 ch01 등 다른 창과 겹치지 않는다.
 
 ### 안 한 것 / 검증하지 못한 것

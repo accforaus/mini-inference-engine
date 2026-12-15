@@ -67,9 +67,9 @@
 - 끝: 2026-12-15 02:45 UTC 무렵(보고서 커밋·하트비트).
 - 끊긴 턴 수: 0. 백그라운드 셸을 돌린 뒤에는 1분 간격 로그 확인으로 이어 갔다.
 
-## 리뷰 r1 (적대적 리뷰, 모델 Ornith 1.5 122B)
+## 독립 확인 r1 (적대적 확인, 모델 Ornith 1.5 122B)
 
-- 대상: 브랜치 `lab-kv-calc`, 끝 SHA `2a9ef47`, 기준 `d010423`. 새 clone `$HOME/tmp/kb-F44-review-1`에서 실측. 대상 트리는 읽기만 하고 코드는 고치지 않음. 이미지 `docker build -t mie:lab-kv-calc -f Dockerfile .`(clone에서 빌드). 모든 시험은 컨테이너 안에서 돌림.
+- 대상: 브랜치 `lab-kv-calc`, 끝 SHA `2a9ef47`, 기준 `d010423`. 새 clone `$HOME/tmp/lab-F44-check-1`에서 실측. 대상 트리는 읽기만 하고 코드는 고치지 않음. 이미지 `docker build -t mie:lab-kv-calc -f Dockerfile .`(clone에서 빌드). 모든 시험은 컨테이너 안에서 돌림.
 - 판정 근거는 아래 실측 명령·출력·뮤턴트 표·시험 수로 남겼다. 건너뜀은 없음.
 
 ### (1) 메모 시그니처·시험 이름·단언 대조
