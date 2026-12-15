@@ -3,8 +3,9 @@
 메모 6.3절 test_ch04_kv_equivalence.py 표를 따른다. 동등성의 기준은 캐시 없는 우리 판이다.
 HF와는 greedy 토큰열 하나만 대조한다(test_cached_matches_hf_use_cache).
 
-로짓 일치 허용 오차는 결정 Q6(ch02와 같은 방식): 첫 실측 값을 보고서
-docs/reviews/lab-ch04.md에 적고 상수로 고정한다. 손으로 정한 상한을 먼저 두지 않는다.
+로짓 일치 허용 오차는 F73 규칙(결정 Q6 「첫 실측 값을 그대로」을 대체한다):
+CACHE_LOGIT_TOL = max(eps_fp32 × 로짓 크기 × 레이어 수, 스레드 설정별 실측
+최댓값의 2배) 중 큰 쪽. 스캔 분포·근거·뮤턴트 확인은 docs/reviews/lab-tol.md에 적는다.
 """
 
 from pathlib import Path
@@ -21,11 +22,35 @@ from mie.models import snapshot
 from mie.prompts import FIXED_PROMPT
 from mie.weights import load_weights
 
-# 결정 Q6 첫 실측: 2026-12-15, fp32, SmolLM2-135M, bench/run_ch04_equivalence.py
-# --teacher-forcing --json의 최대 절대 오차. 두 번의 실측이 같은 값이었다.
-# 손으로 정한 상한이 아니라 측정값 그대로다. 같은 입력의 greedy 토큰열은 판이
-# 같았다(벤치 JSON의 greedy_tokens_identical: true).
-CACHE_LOGIT_TOL = 5.4836273193359375e-05
+# F73 스캔(2026-12-15, 컨테이너 mie:lab-tol, torch 2.15.0+cpu, 시험과 같은 흐름,
+# 설정당 3회): 스레드 1/2/4/32 × mkldnn 켜짐·꺼짐에서 잰 최대 절대 오차.
+# 결정 2: 「장비 전체」= torch 기본 스레드(32). 스레드 64 행은 참고(과부하)로만 둔다.
+# 같은 설정의 3회 값은 모두 동일했고, 백엔드 켜짐·꺼짐도 같은 값이었다.
+# 스레드 32 값은 독립 확인 r1의 스캔과 정확히 일치한다(수정 1에서 재스캔).
+#   threads=1:  5.245208740234375e-05    threads=2: 5.4836273193359375e-05
+#   threads=4:  5.4836273193359375e-05   threads=32: 6.389617919921875e-05
+#   (참고, 과부하) threads=64: 4.8160552978515625e-05
+# GitHub Actions run 49499874653의 실패 값은 로컬 분포 [5.245e-5, 6.390e-5] 안에
+# 든다. 다른 CPU·BLAS에서는 행렬곱 축소 순서가 달라져 한 번의 실측만으로 덮으면
+# 안 된다(실패가 난 러너에서는 분포 밖 값이 나온다).
+LOCAL_SCAN_WORST = 6.389617919921875e-05  # 스레드 1·2·4·32 스캔 최악(threads=32)
+CI_RUN_WORST = 5.626678466796875e-05
+LOGIT_SCALE = 37.33180618286133  # 스레드 설정별 max |logit| 중 최대(threads=4·32)
+N_LAYERS = 30  # SmolLM2-135M num_hidden_layers
+
+# 결정 Q6 첫 실측(2026-12-15, fp32, SmolLM2-135M)은 5.4836273193359375e-05였다.
+# 한 환경에서 한 번 잰 최대 오차를 여유 없이 그대로 쓴 값이라 CPU·BLAS가 다른
+# 러너(GitHub Actions run 49499874653)에서 5.63e-5로 실패했다.
+# F73 규칙: (a) eps_fp32 × 로짓 크기 × 레이어 수, (b) 2 × LOCAL_SCAN_WORST 중 큰 쪽.
+# (a) 근거: none/prealloc 차이는 행렬곱 축소 순서 차이에서 오고, 레이어마다
+# 섭동은 eps × 출력 크기에 비한다. 실측 최악(6.3896e-5)은 14.4×eps×scale이고
+# 30레이어 상한 (a)은 그 값의 약 2.1배, CI 실패 값의 약 2.4배다. (b)는 기계 간
+# 변이를 실측 분포의 2배 여유로 덮는다. 이번 스캔에서 (b)=1.277923583984375e-04
+# 는 (a)보다 작아 규칙 값은 (a) = 1.3350894278119085e-04로 이전과 같다.
+# 스캔 표의 모든 값과 CI 실패 값이 이 상한 안에 든다.
+EPS_F32 = 2.0 ** -23  # torch.finfo(torch.float32).eps
+CACHE_LOGIT_TOL = max(EPS_F32 * LOGIT_SCALE * N_LAYERS, 2 * LOCAL_SCAN_WORST)
+assert CACHE_LOGIT_TOL == 1.3350894278119085e-04  # 계산값을 상수로 고정했는지 확인
 
 ROOT = Path(__file__).resolve().parent.parent
 N_TOKENS = 64
@@ -70,6 +95,24 @@ def test_cached_logits_match_nocache_fp32(engine):
     worst = _max_abs(logits_none, logits_pre)
     print(f"teacher forcing max_abs={worst:.3e}")
     assert worst <= CACHE_LOGIT_TOL
+
+
+def test_cache_logit_tol_follows_f73_rule():
+    # 허용 오차 상수는 F73 규칙을 따라야 하고 실측 분포를 전부 덮어야 한다.
+    # 한 번 잰 값을 여유 없이 그대로 박는 실수(이 시험의 CI 실패 원인)를 여기서 막는다.
+    # == 단언은 규칙 값을 넘어서 상한을 키우는 방향도 막는다: 계수만 바꾸고 모듈
+    # 고정 단언까지 같이 고친 뮤턴트(m9b)가 >= 단언만으로는 살았다(독립 확인 r1
+    # 지적 3), 규칙에서 다시 계산한 max(a, b)와 같은지 봐야 두 방향이 다 막힌다.
+    eps = torch.finfo(torch.float32).eps
+    bound_a = eps * LOGIT_SCALE * N_LAYERS
+    bound_b = 2 * LOCAL_SCAN_WORST
+    assert CACHE_LOGIT_TOL >= max(bound_a, bound_b), (
+        f"허용 오차 {CACHE_LOGIT_TOL}가 규칙 상한 {max(bound_a, bound_b)} 미만")
+    assert CACHE_LOGIT_TOL == max(bound_a, bound_b), (
+        f"허용 오차 {CACHE_LOGIT_TOL}가 규칙 값 max(a, b) {max(bound_a, bound_b)}과 다름"
+        " — 상한을 키우거나 줄이는 방향 모두 금지")
+    assert LOCAL_SCAN_WORST <= CACHE_LOGIT_TOL
+    assert CI_RUN_WORST <= CACHE_LOGIT_TOL
 
 
 def test_teacher_forced_positions(engine):

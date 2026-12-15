@@ -5,7 +5,8 @@
   test_cli_attn_dump_rows_sum_to_one, test_cli_attn_dump_matches_hf_attentions.
 
 모델을 받는 시험은 SmolLM2-135M(models.toml 고정 revision, 토큰 없이 내려받는다)을 쓴다.
-CPU 조건: 스레드 4(CPU_THREADS), fp32.
+CPU 조건: 스레드 4(CPU_THREADS), fp32. attn-dump 대조 허용 오차는 F73 규칙을 따른다
+(tests/test_ch04_kv_equivalence.py의 CACHE_LOGIT_TOL과 같은 모양, 상세는 docs/reviews/lab-tol.md).
 """
 
 import pytest
@@ -61,11 +62,38 @@ def test_cli_attn_dump_rows_sum_to_one(capsys):
         assert abs(sum(values) - 1.0) <= 1e-9
 
 
-# attn-dump 값과 HF 어텐션 확률의 대조 허용 오차. 결정 Q6 방식(첫 실측을 상수로 고정하고
-# 손으로 상한을 먼저 두지 않는다)을 따른다. 첫 실측(2026-12-15, 컨테이너 mie:lab-ch02-cli,
-# fp32, transformers 5.25.0 eager, 스레드 4, 프롬프트 "KV caching speeds up decoding"):
-# 세 쌍의 최대 절대 오차 중 최댓값 1.175437e-07. 상세가 바뀌면 보고서에 새 실측을 적고 다시 승인받는다.
-HF_ATTN_TOL = 1.175437e-07
+# attn-dump 값과 HF 어텐션 확률의 대조 허용 오차는 F73 규칙을 따른다
+# (결정 Q6 「첫 실측 값을 그대로」를 대체한다, test_ch04_kv_equivalence.py의
+# CACHE_LOGIT_TOL과 같은 모양): (a) eps_fp32 × 확률 크기 × 레이어 수, (b) 2 × 스캔
+# 실측 최댓값 중 큰 쪽. (a) 근거: 각 레이어의 어텐션 확률은 이전 레이어까지 쌓인
+# fp32 섭동에 의존하고, softmax 출력은 [0, 1]이라 크기는 1.0으로 둔다. (b)는 기계
+# 간 변이를 실측 분포의 2배 여유로 덮는다.
+# 스캔(2026-12-15, 컨테이너 mie:lab-tol, torch 2.15.0+cpu, 시험과 같은 흐름, 설정당 2회):
+# attn-dump 확률 행렬과 HF eager 어텐션의 최대 절대 오차, 쌍 (0,0)·(0,1)·(17,5) 중 최댓값.
+#   threads=1:  1.665770787973031e-07    threads=2:  1.1754367534866361e-07
+#   threads=4:  1.1754367534866361e-07   threads=32: 1.1754367534866361e-07
+# 같은 설정의 2회 값은 모두 동일하다. 기존 값(1.175437e-07)은 스레드 4 첫 실측
+# 그대로라 스레드 1에서 실패했다(run A). 뮤턴트(마스크 한 칸 밀기 0.94, 스케일에
+# 제곱근 빠뜨리기 0.65)는 새 상한보다 5자릿수 이상 커서 여전히 잡힌다.
+# 상세는 docs/reviews/lab-tol.md에 적는다.
+ATT_EPS_F32 = 2.0 ** -23  # torch.finfo(torch.float32).eps
+ATT_PROB_SCALE = 1.0  # softmax 출력은 [0, 1]에 묶인다
+ATT_N_LAYERS = 30  # SmolLM2-135M num_hidden_layers
+ATT_LOCAL_SCAN_WORST = 1.665770787973031e-07  # 스레드 1·2·4·32 스캔 최댓값(threads=1)
+HF_ATTN_TOL = max(ATT_EPS_F32 * ATT_PROB_SCALE * ATT_N_LAYERS, 2 * ATT_LOCAL_SCAN_WORST)
+assert HF_ATTN_TOL == 3.5762786865234375e-06  # 계산값을 상수로 고정했는지 확인
+
+
+def test_hf_attn_tol_follows_f73_rule():
+    # F73 규칙: 허용 오차 = (a) eps_fp32 × 확률 크기 × 레이어 수, (b) 2 × 스캔 실측
+    # 최댓값 중 큰 쪽. 스캔 표의 모든 값이 허용 오차 안에 들어야 한다.
+    # == 단언은 CACHE_LOGIT_TOL 쪽과 같은 이유로 넣었다: 계수만 바꾸고 모듈 고정
+    # 단언까지 같이 고치면 >= 단언만으로는 상한을 키운 뮤턴트를 못 잡는다.
+    bound = max(ATT_EPS_F32 * ATT_PROB_SCALE * ATT_N_LAYERS, 2 * ATT_LOCAL_SCAN_WORST)
+    assert HF_ATTN_TOL >= bound, f"HF_ATTN_TOL {HF_ATTN_TOL}가 규칙 상한 {bound} 미만"
+    assert HF_ATTN_TOL == bound, (
+        f"HF_ATTN_TOL {HF_ATTN_TOL}가 규칙 값 max(a, b) {bound}과 다름"
+        " — 상한을 키우거나 줄이는 방향 모두 금지")
 
 # 대조할 (layer, head) 쌍. SmolLM2-135M은 q 헤드 9개, kv 헤드 3개(그룹 크기 3)라
 # 헤드 0·1은 kv 헤드 0을 공유하고, 헤드 5는 kv 헤드 1을 본다.
