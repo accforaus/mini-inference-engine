@@ -1,0 +1,187 @@
+# lab-ch04-qwen 작업 보고서
+
+브랜치: lab-ch04-qwen(시작 edf51d5, lab-int1) · 티켓: F55 · 날짜: 2026-12-15
+
+## 저자 절
+
+Qwen3 최소 지원(메모 6절 일부)과 GPU 진입점(CPU만 실행)을 구현했다.
+저자: 메인 에이전트(구현과 저자 확인까지만 하고, 리뷰 판정은 PL이 다른 창에 맡긴다).
+
+커밋(모두 새 커밋, 경로 지정 `git add`만 사용):
+
+- `6c40c64` merge: lab-ch01-rest 병합(F46, 0c297e6) — 충돌 3개 파일, 아래 「충돌 해결」 참고
+- `9cf2332` merge: lab-ch02 병합(F47, 9107d71) — 충돌 2개 파일, 같은 방식
+- `0aae2b7` test: ch04 Qwen3 최소 지원·GPU 진입점 시험 (RED)
+- `9bb90bf` feat: Qwen3 최소 지원(q_norm/k_norm, RoPE 앞)과 GPU alloc delta 진입점 (GREEN)
+- (이 보고서 커밋)
+
+### 충돌 해결 (파일·줄 단위)
+
+두 병합 모두 「양쪽 다 살리기」로 해결했다. 한쪽도 버리지 않고 한쪽도 줄이지 않았다.
+
+- `6c40c64`(F46):
+  - `mie/cli.py` 임포트 줄: HEAD의 ch03 벤치 임포트와 F46의 `mie.prompts.FIXED_PROMPT`를 합쳤다.
+    `mie.cost.memory`는 HEAD 쪽(`kv_bytes, max_context_for_budget` 모두 임포트)을 채택했다.
+  - `mie/cli.py` 함수 블록: HEAD의 `_kv`·`_parse_seq_list`·`_emit_table`·`_repeat_or_error`·
+    `_cmd_bench_*`와 F46의 `_load_model_and_tokenizer`·`_cmd_tokenize`·`_cmd_generate`·`_cmd_flops`를
+    모두 남겼다. `_cmd_bench_warmup` 끝에 `return 0`을 하나 더했다(공통 꼬리 `return 0`은
+    `_cmd_flops` 쪽에 남긴다).
+  - `mie/cli.py` `build_parser`: `bench` 하위 파서(HEAD)와 `tokenize`·`generate`·`flops`(F46)를
+    모두 등록했다.
+  - `sim/make_vectors.py`: 임포트는 양쪽 합치고, `sim.kv_cache`는 HEAD 쪽 3함수를 채택했다.
+    `_roofline_doc`(HEAD)과 `_t64`·`_json_logits`·`_sampling_cases`(F46)를 모두 남겼다.
+    `build()`의 반환 딕셔너리는 prng·kv_cache·roofline·sampling 4파일을 모두 낸다.
+    kv case는 HEAD의 `PER_TOKEN_CASES`·`MAX_CONTEXT_CASES` 확장을 유지했다.
+  - `tests/test_vectors.py` 2곳: 파일 목록 튜플에 `roofline.json`과 `sampling.json`을 모두 넣었다.
+- `9cf2332`(F47):
+  - `sim/make_vectors.py` 임포트: torch·`mie.sampling`(HEAD)과 numpy·`sim.attention_matrix`(F47)을
+    모두 살렸다.
+  - 상수 블록: `FLOAT_TOLERANCE`(HEAD)와 `ATTN_TOL`·`ATTN_SEED`·`ATTN_CASES`(F47)를 모두 남겼다.
+  - `build()` 반환: prng·kv_cache·roofline·sampling·attention_matrix 5파일을 모두 낸다.
+  - `tests/test_vectors.py` 2곳: 목록에 `attention_matrix.json`을 더했다(최종 5파일).
+
+### 만든 것과 고친 것
+
+- `mie/config.py`: 고치지 않았다. 목표의 `qk_norm`(model_type이 qwen3이면 참)과
+  `attention_bias`는 설치본에 이미 있다(`mie/config.py:33-35`, `:58-59`, eda5ef3에서 들어옴).
+  기존 시험 `tests/test_config.py::test_config_qk_norm_and_attention_bias`가 고정한다.
+- `mie/model/transformer.py` `_Block`: 목표대로 qk_norm 분기만 더했다.
+  - `__init__`: `cfg.qk_norm`이면 `self_attn.q_norm.weight`·`self_attn.k_norm.weight`를
+    `RMSNorm`(크기 head_dim, eps는 config)으로 읽는다.
+  - `forward`: 투영·view·transpose 뒤, `apply_rope` 앞에 `q_norm`·`k_norm`을 적용한다.
+    마지막 차원이 head_dim이므로 HF `Qwen3Attention`의 view 뒤(transpose 전) 적용과 같은 자리다.
+  - 시그니처는 바꾸지 않았다(캐시 인자 `cache`·`start_pos`는 F53 몫).
+  - 추가 가드 하나: 체크포인트에 `.bias` 키가 있으면 `NotImplementedError`로 끝낸다.
+    `attention_bias=true` 모델의 바이어스는 적용하지 않으므로 조용히 빼고 계산하면
+    HF와 어긋난 값이 나오기 때문이다. Qwen3-8B·0.6B fixture는 둘 다 `attention_bias=false`라
+    진입점에 영향이 없다. 이 가드는 목표 목록에 없던 것이라 「넘길 것」 1에 적었다.
+- `mie/model/attention.py`: 고치지 않았다. 분기는 transformer.py `_Block`에 넣고,
+  `attention_cached`(캐시 인자)는 F53이 더한다. 지시서의 파일 목록에 attention.py가 있었지만
+  이 티켓 목표(qk_norm 분기)에는 transformer.py만으로 충족됐다.
+- `mie/weights.py`: 코드 동작은 고치지 않았다. HF 이름을 그대로 쓰는 설계라
+  `self_attn.q_norm.weight`·`self_attn.k_norm.weight`와 묶이지 않은 `lm_head.weight`는
+  이미 통과한다. docstring에 Qwen3 이름과 묶이지 않은 LM head 사실을 적었다.
+  이름 대응의 일치는 `test_qwen3_8b_weight_names_cover_index`가 fixture index로 고정한다.
+- `bench/run_ch04_alloc_delta.py`(신규): 메모 6.1·6.2의 GPU 진입점.
+  - `alloc_delta_record(deltas)`: `{"value": 중앙값, "stats": to_evidence_stats(summarize(deltas))}`.
+    단위 B, scale 1. 순수 함수라 CPU에서 시험한다.
+  - `main`: `--model`(기본 `Qwen/Qwen3-8B`) `--device`(기본값 없음, `cuda`만 받음) `--dtype`(bf16 기본)
+    `--seq`(필수) `--warmup 3` `--repeat 30` `--json`.
+  - `torch.cuda.is_available()`이 거짓이면 모델을 읽기 전에.stderr에 이유 한 줄과 함께
+    종료 코드 1로 끝낸다(조용한 CPU 측정이 GPU 레코드가 되지 않게).
+  - 반복마다 `torch.cuda.synchronize` 앞뒤로 `torch.cuda.memory_allocated` 차이를 재고
+    stdout 마지막 줄에 record JSON 한 줄을 낸다. 캐시(`mie/kv`)가 없는 지금 측정하는 값은
+    forward 한 번(프롬프트 seq 토큰, no_grad)의 할당 증가다. GPU 명령은 이 티켓에서 돌리지 않았다.
+- `tests/test_ch04_qwen3_min.py`(신규): 메모 6.3의 Qwen3 최소 지원 항목 중 지시서가 지정한 것.
+  - `test_qwen3_tiny_random_matches_hf`: 작은 무작위 Qwen3 config(레이어 2, 명시 head_dim 24가
+    hidden/heads 16과 다르고, `rope_parameters`로 θ=1000000 명시, 묶이지 않은 LM head).
+    `save_pretrained`로 쓰고 `from_hf`로 읽고, 같은 seed로 만든 HF `Qwen3ForCausalLM`(eager)의
+    state dict를 우리 모델에 넣어 fp32 로짓을 대조한다. 가중치를 받지 않는다.
+    q_norm/k_norm은 HF 기본값(모두 1)이 아닌 무작위로 둔다.
+  - `test_qwen3_qk_norm_before_rope`: (1) 항등이 아닌 q_norm이면 출력이 바뀌고
+    (2) 무작위 q_norm에서도 우리 로짓이 HF와 일치한다(RoPE 뒤에 적용하면 HF와 어긋나므로
+    위치의 실측 고정).
+  - `test_qwen3_8b_weight_names_cover_index`: fixture `model.safetensors.index.json`의
+    `weight_map` 키가 모두 우리 이름 대응(상위 3종 + 블록 11종, 레이어 번호 범위 포함)에 있다.
+  - `test_alloc_delta_cuda_unavailable_errors`, `test_alloc_delta_record_shape`: CPU에서 돈다.
+    전자는 `mie.models.snapshot`을 monkeypatch해 장치 확인 전 모델 읽기를 잡는다.
+  - `test_alloc_delta_close_to_formula_gpu`: `@pytest.mark.gpu`, 돌리지 않았다.
+    진입점을 Qwen3-8B로 돌려 record 모양과 값의 부호만 확인하고 KV 공식과의 비를 출력한다.
+    근접 상한은 첫 GPU 실측 뒤에 정한다(아래 「질문」 1).
+  - 메모 6.3의 `test_cli_generate_device_default_cpu`·
+    `test_cli_generate_device_cuda_unavailable_errors`는 `mie/cli.py`의 `--device` 시험이라
+    F53 범위다(지시서가 cli.py 금지를 명시). 넣지 않았다.
+
+### 결정 (요건이 명확하지 않은 곳은 가장 보수적인 쪽으로)
+
+- 허용 오차(결정 Q6): 첫 실측(2026-12-15, fp32, transformers 5.25.0 eager,
+  `tests/test_ch04_qwen3_min.py`의 고정 입력과 seed 0)은 로짓 최대 절대 오차 0.0
+  (비트 단위 일치)이었다. ch02의 `HF_LOGITS_TOL = 0.0`과 같은 결과다.
+  `QWEN3_TINY_LOGITS_TOL = 0.0`으로 박았다. 손으로 정한 상한이 아니다.
+  0.0의 위험(기계·BLAS 편차)은 ch02 보고서 「질문」과 같은 성격이라 여기에 반복하지 않는다.
+- `attention_bias=true` 지원 여부: 목표 목록에 없는 동작이라 적용하지 않고, 명시 오류로 막았다
+  (위 「만든 것」 참고). ch05 `variants.py`에서 전체 분기로 다룬다.
+- GPU 진입점의 「생성」 단위: 캐시가 없는 지금이라 forward 한 번으로 잰다.
+  decode 단계 측정은 F53(캐시) 이후 의미가 있다. 「넘길 것」 3에 적었다.
+
+## 시험 출력 줄
+
+컨테이너에서만 돌렸다. 이미지: `docker build -t mie:lab-ch04-qwen-red -f Dockerfile .`(RED),
+`docker build -t mie:lab-ch04-qwen-green -f Dockerfile .`(GREEN, 최종).
+실행은 README 재현 절 서식(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`,
+호스트 HF 캐시를 `/hf`에 마운트). 컨테이너 이름에 브랜치 이름을 넣었다
+(`mie-lab-ch04-qwen-red1`, `-g1`, `-g2`, `-full1`, `-full2`, `-check1`, `-check2`).
+
+RED (`0aae2b7` 시점, 구현 없음), 새 시험 파일만:
+
+```
+4 failed, 1 passed, 1 deselected in 4.27s
+```
+
+- 실패: `test_qwen3_tiny_random_matches_hf`, `test_qwen3_qk_norm_before_rope`(qk_norm 분기 없음),
+  `test_alloc_delta_cuda_unavailable_errors`, `test_alloc_delta_record_shape`(모듈 없음).
+- 통과: `test_qwen3_8b_weight_names_cover_index`(정적 이름 대응). 제외: gpu 표시 1개.
+
+GREEN 첫 실측(`-s`로 출력):
+
+```
+qwen3-tiny logits: max_abs=0.000e+00
+qk_norm non-identity: max_abs change=3.156e-01
+qk_norm before rope vs HF: max_abs=0.000e+00
+```
+
+GREEN 후 새 시험 파일만(`9bb90bf` 트리):
+
+```
+5 passed, 1 deselected in 4.52s
+```
+
+전체 검증(이미지 `mie:lab-ch04-qwen-green`, `9bb90bf` 트리), 각 2회:
+
+```
+uv run pytest -m "not gpu"      1회차: 394 passed, 2 deselected in 53.99s   exit 0
+                                2회차: 394 passed, 2 deselected in 55.45s   exit 0
+uv run python sim/make_vectors.py --check   1회차: exit 0 (출력 없음)
+                                            2회차: exit 0 (출력 없음)
+```
+
+deselected 2개는 gpu 표시 시험이다(`test_ch03_gpu.py::test_gemm_measure_with_cuda_sync`,
+`test_ch04_qwen3_min.py::test_alloc_delta_close_to_formula_gpu`). `pytest -m gpu --collect-only`로
+확인했다. 건너뜀(skip)은 없다.
+
+## 넘길 것
+
+1. `_Block`의 바이어스 가드(`.bias` 키가 있으면 `NotImplementedError`)는 목표 목록에 없던
+   추가다. `attention_bias=true` 체크포인트를 조용히 오계산하지 않게 하려는 방어다.
+   리뷰에서 범위 밖이면 제거해도 됩니다(그 경우 어긋남은 조용해집니다).
+2. `test_alloc_delta_close_to_formula_gpu`의 근접 단언은 비워 두었습니다(부호·모양만 확인,
+   공식과의 비는 출력). 첫 GPU 실측(GPU 이미지 필요, ch04 이후) 후에 정합니다.
+3. GPU 진입점이 지금 측정하는 값은 캐시 없는 forward 한 번의 할당 증가입니다. F53(캐시) 머지 뒤
+   「생성 전후」 정의에 맞춰 measurement 단위를 다시 정해야 할 수 있습니다.
+4. 보고서 커밋 이후 트리(이 보고서 파일만 added)로는 전체 검사를 다시 돌리지 않았습니다.
+   코드 트리의 2회 결과를 인용합니다.
+
+## 질문
+
+1. `test_alloc_delta_close_to_formula_gpu`의 「공식과의 근접」 기준을 지금 정할까요,
+   첫 GPU 실측 뒤에 정할까요? 메모 6.4는 「첫 글은 미측정으로 낸다」고 해서 실측 뒤로 미뤘습니다.
+2. `mie/model/attention.py`를 지시서 목표에 함께 적었지만 qk_norm 분기는 transformer.py만으로
+   충족됩니다. attention.py의 변경 기대가 따로 있었으면 알려 주세요(지금은 무변경).
+
+## 속도 기록
+
+- 시작: 2026-12-15 약 03:38 UTC(지시서 읽기)
+- 끝: 2026-12-15 03:57 UTC(보고서 커밋 직전)
+- 끊긴 턴 수: 0
+- 오래 걸린 것: 전체 시험 2회(각 약 55초)와 이미지 빌드 3회(캐시 영향으로 수 초~1분).
+
+## merge 때 겹칠 파일
+
+- `mie/cli.py`: F46(bench 서브파서)·F47과 이번 체인이 모두 건드린다. 다음 통합에서는
+  kv-bytes 옵션(F54)과 `--device`(F53)가 같은 `build_parser`에 들어와 충돌할 가능성이 높다.
+- `sim/make_vectors.py`: kv case·sampling·attention·roofline이 한 함수(`build`)에 모인다.
+  F53·F54의 kv_cache 새 case가 같은 자리에 추가된다.
+- `tests/test_vectors.py`: 파일 목록 튜플 2곳이 새 벡터 파일마다 늘어난다.
+- `mie/model/transformer.py`·`mie/model/attention.py`: F53이 `cache`·`start_pos`를 같은 파일에
+  더한다. 이번 변경은 `_Block`의 두 줄과 `__init__`의 qk_norm 블록뿐이라 겹치는 줄이 적다.
+- `pyproject.toml`·`uv.lock`: transformers 5.25.0이 본 의존성으로 옮겨져 있다(6fd228f).
