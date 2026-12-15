@@ -9,9 +9,15 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 
 ## 챕터 태그
 
-| 태그 | 장 | 실습 명령 |
-|---|---|---|
-| (아직 없음) | | |
+아래 표는 각 장의 준비 상태를 모은 것입니다. 태그는 아직 없으므로 태그 칸은 모두 「태그 전」입니다. 태그를 거는 때는 태그 규칙 절을 따르고 이 표의 태그 칸을 함께 고칩니다.
+
+| 태그 | 장 | 실습 명령 | 녹화 스크립트 |
+|---|---|---|---|
+| 태그 전 | ch00 hello(골격 확인 장면) | 없음(책 장이 아니라 mie 명령을 쓰지 않습니다) | `recordings/ch00-hello.tape` |
+| 태그 전 | ch01 토큰 생성 과정 | `mie generate --temperature 0 --seed 0 --show-ids`<br>`mie tokenize --text "<예문>"`<br>`pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py` | `recordings/ch01-tokens.tape` |
+| 태그 전 | ch02 Self-Attention 수학과 구현 | `pytest tests/test_ch02_model_vs_hf.py -v`<br>`mie generate --engine mie --temperature 0`<br>`mie attn-dump --layer 0 --head 0` | `recordings/ch02-attention.tape` |
+| 태그 전 | ch03 CPU와 GPU 연산 구조 | `mie env`<br>`mie bench bandwidth --quick`<br>`mie bench gemm --sweep --size-mode llc --quick`<br>`pytest tests/test_ch03_cost.py tests/test_ch03_harness.py` | `recordings/ch03-hardware.tape` |
+| 태그 전 | ch04 KV 캐시 구현 | `mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16`<br>`mie generate --cache --report-kv`<br>`EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json`<br>`pytest tests/ -k ch04` | `recordings/ch04-cache-timing.tape` |
 
 ## 재현
 
