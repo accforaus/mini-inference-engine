@@ -104,7 +104,7 @@ def test_temperature0_is_deterministic():
 
 def test_timing_ignores_eos():
     # --timing(eos_id=None)은 eos를 무시하고 항상 max_new_tokens개를 만든다.
-    # 뽑은 eos를 그대로 다음 입력으로 넣어 계속한다(E-2).
+    # 뽑은 eos를 그대로 다음 입력으로 넣어 계속한다.
     torch.set_num_threads(CPU_THREADS)
     eos = 3
     tokens = [5, 3, 7, 6, 5, 3, 1]
@@ -117,7 +117,7 @@ def test_timing_ignores_eos():
     r_run = generate(fwd, [0], max_new_tokens=6, sampling=cfg, eos_id=None)
     assert len(r_run.new_ids) == 6
     # 뽑은 eos를 그대로 다음 decode 입력에 넣으므로 그 입력에 eos id가 들어 있다.
-    decode_inputs = [call[0][-1] for call in fwd.calls[1:]]
+    decode_inputs = [call[-1] for call in fwd.calls[1:]]
     assert eos in decode_inputs
 
 
@@ -179,7 +179,7 @@ def test_encode_adds_no_bos(model_path, tokenizer):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_fixed_prompt_no_eos_within_64(model_path, tokenizer, dtype):
     # 고정 revision, greedy, 64토큰, 스레드 4에서 FIXED_PROMPT의 생성 토큰에 eos가 없다.
-    # fp32와 bf16 둘 다(r5.1, E-1).
+    # fp32와 bf16 둘 다 확인한다.
     from transformers import AutoModelForCausalLM
 
     torch.set_num_threads(CPU_THREADS)
@@ -228,7 +228,7 @@ def test_greedy_matches_hf_generate(model_path, tokenizer, hf_model_fp32):
 
 def test_timing_continues_after_eos_like_hf(model_path, tokenizer, hf_model_fp32):
     # def fibonacci(n):, fp32에서 --timing 판(eos_id=None)의 토큰 64개가
-    # HF generate(do_sample=False, max_new_tokens=64, eos_token_id=None)과 같다(r5.1, E-2).
+    # HF generate(do_sample=False, max_new_tokens=64, eos_token_id=None)과 같다.
     torch.set_num_threads(CPU_THREADS)
     prompt_ids = tokenizer.encode(FIBONACCI_PROMPT)
     input_ids = torch.tensor([prompt_ids], dtype=torch.long)

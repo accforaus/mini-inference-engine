@@ -73,10 +73,12 @@ def test_top_p_boundary_matches_hf_rule():
     # p=0.75: 1-p = 0.25. 누적 0.25가 경계 그대로 → 지워진다. 3개 남는다.
     assert _finite_indices(top_p_filter(logits, 0.75)) == [1, 2, 3]
     # 같은 로짓에서 HF TopPLogitsWarper와 남는 집합과 값이 같다.
+    # HF warper는 (배치, 어휘) 2D 입력을 받으므로 한 행으로 감싼다.
     from transformers.generation.logits_process import TopPLogitsWarper
 
+    batched = logits.unsqueeze(0)
     for p in (0.1, 0.5, 0.75, 0.9, 1.0):
-        hf = TopPLogitsWarper(top_p=p)(None, logits)
+        hf = TopPLogitsWarper(top_p=p)(None, batched)[0]
         ours = top_p_filter(logits, p)
         assert torch.equal(torch.isfinite(hf), torch.isfinite(ours))
         assert torch.equal(hf[torch.isfinite(hf)], ours[torch.isfinite(ours)])
@@ -106,7 +108,7 @@ def test_sample_index_inverse_cdf():
 
 
 def test_sample_distribution_chi_square():
-    # 결정 Q5: 유의수준 0.001, seed 고정 → 시험 결과는 결정적이다.
+    # 유의수준 0.001, seed 고정 → 시험 결과는 결정적이다.
     logits = _logits(0.0, 1.0, 2.0, 3.0)
     probs = torch.softmax(logits, dim=0)
     n = 20000
@@ -194,9 +196,11 @@ def test_sampling_matches_hf_warpers():
     g = torch.Generator().manual_seed(3)
     logits = torch.randn(32, generator=g, dtype=torch.float64)
     temperature, top_k, top_p = 0.7, 5, 0.85
-    hf = TemperatureLogitsWarper(temperature=temperature)(None, logits)
-    hf = TopKLogitsWarper(top_k=top_k)(None, hf)
-    hf = TopPLogitsWarper(top_p=top_p)(None, hf)
+    # HF warper는 (배치, 어휘) 2D 입력을 받으므로 한 행으로 감싼다.
+    batched = logits.unsqueeze(0)
+    hf = TemperatureLogitsWarper(temperature=temperature)(None, batched)[0]
+    hf = TopKLogitsWarper(top_k=top_k)(None, hf.unsqueeze(0))[0]
+    hf = TopPLogitsWarper(top_p=top_p)(None, hf.unsqueeze(0))[0]
     ours = top_p_filter(top_k_filter(apply_temperature(logits, temperature), top_k), top_p)
     hf_finite = torch.isfinite(hf)
     ours_finite = torch.isfinite(ours)
