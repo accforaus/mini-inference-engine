@@ -602,13 +602,15 @@ def _cmd_flops(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mie")
+    # F81 C3: 모든 파서에서 접두 축약을 끈다. 옵션 이름이 다른 옵션의 접두가 되어도
+    # 축약으로 통과하면 안 된다(README·CI·시험의 옵션 이름이 그대로 실행되게 한다).
+    parser = argparse.ArgumentParser(prog="mie", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("env", help="실험 환경 정보를 JSON으로 출력한다")
+    p = sub.add_parser("env", help="실험 환경 정보를 JSON으로 출력한다", allow_abbrev=False)
     p.set_defaults(func=_cmd_env, parser=p)
 
-    p = sub.add_parser("kv-bytes", help="KV 캐시 바이트 수를 정수로 출력한다")
+    p = sub.add_parser("kv-bytes", help="KV 캐시 바이트 수를 정수로 출력한다", allow_abbrev=False)
     p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)을 읽어 쓴다")
     p.add_argument("--model", default=None,
                    help="models.toml 키 또는 repo 이름. 고정 revision에서 config와 index만 받는다(가중치는 받지 않는다)")
@@ -628,10 +630,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄로 출력한다")
     p.set_defaults(func=_cmd_kv_bytes, parser=p)
 
-    p = sub.add_parser("bench", help="ch03 측정을 돌린다(bandwidth, gemm, warmup)")
+    p = sub.add_parser("bench", help="ch03 측정을 돌린다(bandwidth, gemm, warmup)", allow_abbrev=False)
     bench_sub = p.add_subparsers(dest="bench_command", required=True)
 
-    p = bench_sub.add_parser("bandwidth", help="복사 대역폭을 측정한다")
+    p = bench_sub.add_parser("bandwidth", help="복사 대역폭을 측정한다", allow_abbrev=False)
     p.add_argument("--size", type=int, default=COPY_BYTES_DEFAULT, help="복사 크기(바이트)")
     p.add_argument("--warmup", type=int, default=3, help="측정 전에 버리는 호출 수")
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
@@ -639,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_bandwidth, parser=p)
 
-    p = bench_sub.add_parser("gemm", help="GEMM 성능을 측정한다")
+    p = bench_sub.add_parser("gemm", help="GEMM 성능을 측정한다", allow_abbrev=False)
     p.add_argument("--sweep", action="store_true",
                    help="여러 크기로 훑는다(없으면 그 모드의 가장 큰 변 한 개)")
     p.add_argument("--size-mode", choices=["llc", "rotate", "resident"], default="llc",
@@ -653,13 +655,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_gemm, parser=p)
 
-    p = bench_sub.add_parser("warmup", help="반복별 지연으로 워밍업 효과를 본다")
+    p = bench_sub.add_parser("warmup", help="반복별 지연으로 워밍업 효과를 본다", allow_abbrev=False)
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수(행 수)")
     p.add_argument("--quick", action="store_true", help="반복을 줄인다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_warmup, parser=p)
 
-    p = bench_sub.add_parser("roofline", help="Roofline 모델: 능선점(π/β)과 M=1 연산 강도")
+    p = bench_sub.add_parser("roofline", help="Roofline 모델: 능선점(π/β)과 M=1 연산 강도", allow_abbrev=False)
     p.add_argument("--peak-gflops", type=float, default=None,
                    help="최대 성능 π(GFLOP/s). ch03-gemm-peak-cpu 레코드 값을 쓴다")
     p.add_argument("--bandwidth-gbps", type=float, default=None,
@@ -670,13 +672,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
-    p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다")
+    p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
     p.add_argument("--text", required=True)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--show-ids", action="store_true", help="토큰마다 id와 문자열을 더 출력한다")
     p.set_defaults(func=_cmd_tokenize, parser=p)
 
-    p = sub.add_parser("generate", help="토큰 생성. --engine으로 순전파 엔진, --cache/--cache-impl로 KV 캐시 판을 고른다")
+    p = sub.add_parser("generate", help="토큰 생성. --engine으로 순전파 엔진, --cache/--cache-impl로 KV 캐시 판을 고른다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--engine", choices=["mie", "hf"], default=None,
                    help="순전파 엔진. mie는 우리 엔진(ch02), hf는 HF 경로. 캐시 없는 생성에만 쓴다. "
@@ -707,14 +709,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")
     p.set_defaults(func=_cmd_generate, parser=p)
 
-    p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다")
+    p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--prompt", default=None, help=f"기본값은 FIXED_PROMPT: {FIXED_PROMPT!r}")
     p.add_argument("--layer", type=int, required=True, help="레이어 번호(0부터)")
     p.add_argument("--head", type=int, required=True, help="Q 헤드 번호(0부터). GQA이면 해당 KV 헤드를 본다")
     p.set_defaults(func=_cmd_attn_dump, parser=p)
 
-    p = sub.add_parser("flops", help="토큰당 순전파 FLOPs 표를 낸다")
+    p = sub.add_parser("flops", help="토큰당 순전파 FLOPs 표를 낸다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--n-ctx-list", required=True, help="쉼표로 구분한 정수 목록(예: 1,64)")
     p.add_argument("--attn-per-layer", action="store_true",
@@ -723,7 +725,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_flops, parser=p)
 
     p = sub.add_parser("sampling-example",
-                       help="설명용 로짓 5개의 온도별 확률 표를 낸다(ch01-sampling-example-illustrative)")
+                       help="설명용 로짓 5개의 온도별 확률 표를 낸다(ch01-sampling-example-illustrative)", allow_abbrev=False)
     p.add_argument("--temperature-list", default=None,
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
