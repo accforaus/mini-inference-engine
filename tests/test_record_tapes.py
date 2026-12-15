@@ -79,6 +79,33 @@ def _validate_mie(tokens, errs, path, parser=None):
             i += 1
 
 
+def test_validate_mie_checks_leaf_subcommand_options():
+    """말단 하위 명령의 옵션 검사 회귀 시험(F72-fix1, 리뷰 r1 뮤턴트 S2 원인).
+
+    `_validate_mie`는 하위 명령을 만나면 자식 파서로 재귀한다. 자식 파서에
+    `_SubParsersAction`이 없어도 옵션 검사를 해야 한다(예전에 여기서 조기 return 했다).
+    """
+    errs = []
+    _validate_mie(["env", "--bogus-flag"], errs, ["t.tape", "mie"])
+    assert any("--bogus-flag" in e for e in errs), "말단 하위 명령의 없는 옵션이 검사에서 빠졌다"
+
+    errs = []
+    _validate_mie(["bench", "gemm", "--bogus-flag"], errs, ["t.tape", "mie"])
+    assert any("--bogus-flag" in e for e in errs), "두 단계 하위 명령의 없는 옵션이 검사에서 빠졌다"
+
+    errs = []
+    _validate_mie(["bogus-subcommand"], errs, ["t.tape", "mie"])
+    assert errs, "없는 하위 명령이 오류로 잡히지 않았다"
+
+    errs = []
+    _validate_mie(["env", "--config", "models.toml"], errs, ["t.tape", "mie"])
+    assert not errs, f"올바른 명령이 오류로 잡혔다: {errs}"
+
+    errs = []
+    _validate_mie(["bench", "gemm", "--sweep", "--size-mode", "llc"], errs, ["t.tape", "mie"])
+    assert not errs, f"올바른 두 단계 명령이 오류로 잡혔다: {errs}"
+
+
 def test_each_chapter_has_exactly_one_tape():
     tapes = chapter_tapes()
     missing = [c for c in CHAPTERS if c not in tapes]
