@@ -333,3 +333,88 @@ c5 mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf1
 - 뮤턴트는 사본에서 위 대상 시험 묶음만 돌려 죽음을 확인했고 변이마다 전체 시험을 돌리지는 않았다.
 - push·병합·배포는 하지 않았고 저자 작업 폴더에는 이 절 추가 커밋만 했다.
 - 이 절을 커밋한 뒤 같은 이미지에서 `uv run pytest -m "not gpu"`를 1회 더 실행해 녹색을 확인한다(결과는 판정 보고에 적는다).
+
+# F68: lab-int2에 lab-ch02-cli(F63)를 더한다
+
+브랜치: lab-int2(시작 `bbf1e7e`, F64 APPROVE 끝) · 날짜: 2026-12-15
+
+## 저자 절 (F68)
+
+`bbf1e7e`에서 `git merge --no-ff c546c68`(lab-ch02-cli, F63 2차 APPROVE)을실행했다. 충돌이 없어 `mie/cli.py`가 자동 병합됐고, 들어온 파일은 `mie/cli.py`(변경)·`tests/test_ch02_cli.py`(신규)·`docs/reviews/lab-ch02-cli.md`(신규) 셋이다. 새 기능은 더하지 않았고, 한쪽 시험을 지우거나 느슨하게 하지 않았다. 지시서의 「병합 3」이라는 이름은 위 F64 절의 「병합 3」·「병합 4」(lab main, lab-ch04-qwen)가 이미 써 둔 상태라 이번 병합은 5로 이어 번호를 매겼다. 저자: 메인 에이전트(구현과 저자 확인까지만 하고, 판정은 다른 창에 맡긴다).
+
+커밋(새 커밋만, 경로 지정 `git add`만 사용):
+
+- `fd90d28` merge: lab-ch02-cli 병합(F63 2차 APPROVE, c546c68)
+- (이 보고서 커밋)
+
+### 병합 5: lab-ch02-cli c546c68(F63)
+
+충돌이 없다. `git merge --no-ff`가 `mie/cli.py`를 자동 병합했고, 나머지 두 파일은 신규 추가라 충돌이 될 수 없었다. 겹칠 수 있다고 지시서가 적힌 세 자리(`mie/cli.py`·`mie/generate.py`·`tests/`)를 각각 대조했다.
+
+1. `mie/cli.py`: 양쪽 갈래의 변경 영역이 겹치지 않았다. F63 측 변경은 `_cmd_generate`의 `--engine` 가드(병합 후 323~327행)와 `modes == ["none"]` 분기의 mie/HF 갈래(387~398행), `_cmd_attn_dump` 함수(428행부터), generate 파서의 `--engine` 인자와 `attn-dump` 하위 명령(585~618행)이었다. HEAD 측 변경은 `_resolve_config_mode`의 `--model` 받기·`_require_dtype`·`_cmd_kv_bytes`의 `--table-out`·kv-bytes 파서(32~160행, 531~547행)로, 서로 다른 함수와 파서 블록만 건드렸다. 병합 결과에서 F63의 `--engine`·`attn-dump`과 HEAD의 kv-bytes `--model`·`--table-out`이 모두 살아 있음을 `grep -n`으로 확인했다.
+2. `mie/generate.py`: F63 갈래는 이 파일을 건드리지 않았다(`git diff --stat 0d1488f..c546c68`에 없다).
+3. `tests/`: F63 갈래는 `tests/test_ch02_cli.py` 신규 파일만 더했다(기존 시험 파일 수정 없음). HEAD 측이 건드린 `tests/test_cli.py` 등은 F63이 만지지 않아 겹치지 않았다.
+4. 공개 문서 규칙: F63이 추가한 텍스트에 비공개 이름 낱말이 없음을 컨테이너 시험(`tests/test_public_docs.py` 포함 전체 pytest) 통과로 확인했다. 별도 낱말 수정 커밋은 필요하지 않았다.
+
+## 시험 출력 (F68)
+
+이미지: `docker build -t mie:lab-int2 -f Dockerfile .`(exit 0, 빌드 로그는 로컬 임시 폴더에 받음). 컨테이너 실행은 lab README의 명령(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`, HF 캐시 마운트)을 따랐고 컨테이너 이름에 브랜치 이름을 넣었다(`mie-lab-int2-f68-<용도>`). HF는 토큰 없이 받았고, 컨테이너 안에서는 마운트한 HF 캐시만 썼다. 모든 명령은 병합 커밋 `fd90d28` 트리에서 돌렸고 종료 코드는 파일로 받아 확인했다.
+
+`uv run pytest -m "not gpu"` 2회:
+
+```
+1회차(mie-lab-int2-f68-pytest1): ================= 588 passed, 2 deselected in 71.05s (0:01:11) =================  exit=0
+2회차(mie-lab-int2-f68-pytest2): ================= 588 passed, 2 deselected in 73.15s (0:01:13) =================  exit=0
+```
+
+시험 수는 F64 보고서의 583에서 588로 늘었다. 늘어난 5개는 F63의 `tests/test_ch02_cli.py`(`test_generate_engine_mie_matches_ch01`·`test_cli_attn_dump_rows_sum_to_one`·`test_cli_attn_dump_matches_hf_attentions`·`test_generate_engine_rejects_unknown_choice`·`test_engine_hf_with_cache_is_error`)이다. 줄어든 시험은 없다.
+
+`uv run python sim/make_vectors.py --check` 2회: 둘 다 exit 0, 표준 출력·표준 에러 없음(`--check`는 성공 시 출력이 없는 동작이고, 불일치가 있으면 stderr에 `vectors mismatch:` 행과 함께 exit 1을 낸다, `sim/make_vectors.py` 289~300행).
+
+ch02 실습 2·3단계:
+
+| 명령 | exit |
+|---|---|
+| `mie generate --engine mie` | 0 (생성 텍스트 출력) |
+| `mie attn-dump --layer 0 --head 0` | 0 (첫 행 `layer 0 head 0`, 뒤로 프롬프트 토큰 수만큼 행, 각 행 합 1이고 pos+1 이후 값은 0) |
+
+ci.yml 4단계 명령(같은 실행 서식):
+
+| 명령 | exit |
+|---|---|
+| `mie generate --temperature 0 --seed 0 --show-ids` | 0 |
+| 위 명령 두 번 실행 뒤 `diff`(컨테이너 안) | 0 |
+| `pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py` | 0 (29 passed) |
+| `mie env` | 0 |
+| `mie bench bandwidth --quick` | 0 |
+| `mie bench gemm --sweep --size-mode llc --quick` | 0 |
+| `mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16` | 0 (`47185920`) |
+
+메모 6.6절 computed 명령 5개(`--table-out`은 `EVIDENCE_TABLE_DIR`을 임시 폴더로 마운트):
+
+| # | 명령 | exit | 값 |
+|---|---|---|---|
+| 1 | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq-list 16,32,48,64 --batch 1 --dtype bf16 --table-out kv_bytes.json` | 0 | 16→368640, 32→737280, 48→1105920, 64→1474560 B |
+| 2 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --seq-list 1024,…,40960 --batch 1 --dtype bf16 --table-out kv_bytes.json` | 0 | 1024→150994944 … 40960→6039797760 B |
+| 3 | `mie kv-bytes --config tests/fixtures/configs/qwen3-0.6b/config.json --head-dim-check --dtype bf16 --table-out head_dim.json` | 0 | explicit 128→114688, derived 64→57344 B/token |
+| 4 | `mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --mha-ratio --json` | 0 | `{"value": 3, "unit": "배"}` |
+| 5 | `mie kv-bytes --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --budget-gib 24 --json` | 0 | `{"value": 63668, "unit": "token"}` |
+
+지연 실측 명령(종료 코드 0 확인):
+
+- 지시서 명령은 `mie generate --cache-impl none,cat,prealloc --interleave --warmup 0 --repeat 2 --timing`으로 적혀 있으나, 설치본은 `--timing`을 `--table-out`과 세트로만 받는다(`mie/cli.py` 635행 `--timing은 --table-out과 함께 써야 하다`). 메모도 `--timing`을 `--table-out`과 짝으로 명령한다(메모 119·224·737행). F64 보고서의 c6도 `--table-out`을 붙여 돌렸다. 그래서 가장 보수적인 쪽으로 메모 형태 그대로 `--table-out cache_impl.json`을 붙여 실행했다: exit 0, 표 열 `position`·`mode`·`n`·`median`·`max`, 189행(판 `none`·`cat`·`prealloc` × 63행), `n=2`. `--table-out` 없이 지시서 명령 그대로 돌리면 exit 2(인자 오류)이다.
+
+## 넘길 것 (F68)
+
+1. 지시서의 지연 명령에 `--table-out`이 빠져 있다. 설치본(`mie/cli.py` 635행)과 메모(119·224·737행)는 `--timing`에 `--table-out`을 필수로 짝지어 둔다. 다음 티켓부터는 명령에 `--table-out <이름>`을 적는 편이 맞다.
+2. 지시서의 「병합 3」 절 이름은 F64 절이 이미 3·4를 써 두어 5로 이어 매겼다. 보고서 안 두 곳(저자 절, 「병합 5」 제목)에 사유를 적었다.
+
+## 질문 (F68)
+
+없다.
+
+## 속도 기록 (F68)
+
+- 시작: 2026-12-15 약 06:00 UTC(지시서 읽기), 끝: 이 보고서 커밋 시각(`git log`의 끝 커밋 시각을 따른다).
+- 끊긴 턴: 0회.
+- 컨테이너 실측 19회(이미지 빌드 1회 포함) 전부 exit 0.
