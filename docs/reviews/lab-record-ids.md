@@ -311,3 +311,62 @@ computed 9」로 고쳤다. illustrative 2는 그대로이고 합계는 33이다
 `tests/test_records.py`(수정), `tests/fixtures/memo_record_tables.md`(신규),
 `docs/reviews/lab-record-ids.md`(이 보고서). 다른 브랜치가 이 경로를
 건드리지 않는 한 겹치지 않는다.
+
+## 독립 확인 r2
+
+수정 1을 다른 사본에서 다시 측정했다. 확인은 HEAD b6b8343의 새 사본
+($HOME/tmp/ 아래 사본)과 컨테이너에서 돌렸고, 저자 트리는 바꾸지 않았다.
+기준 f356b79..b6b8343의 변경 파일은 `docs/reviews/lab-record-ids.md`,
+`tests/fixtures/memo_record_tables.md`, `tests/test_records.py` 세 개로 허용
+경로 밖 변경은 0이다.
+
+### 고정 파일과 새 시험
+
+- 고정 파일의 표 행을 메모 출처(연재 01 문서 `7ef534e`, 설계 메모 `1fa050b`)와
+  대조했다. series 01 문서 표 4개(30행)와 6.6절 ch04 표(11행)는 글자 그대로
+  같고, 나머지 3행은 kind를 주지 않는 id 목록이다. 표 행 41개가 원문과 일치한다.
+- `_parse_memo_fixture`가 읽은 값: kind 30개, columns 12개(스칼라 4개, 표 8개),
+  no_kind 3개, 레코드 33개다. kind 30 + no_kind 3 = 레코드 33으로 빠짐·남음이 없다.
+- 새 시험 3개는 kind와 열 이름을 고정 파일에서 읽는다. 새 시험 안에 메모 값을
+  손으로 옮긴 부분은 없다. computed이고 `--table-out`이 있는 레코드는 4개
+  (`ch01-fwd-flops`, `ch04-kv-bytes` 3개)이고, 시험이 그 4개를 실제로 돌려
+  출력 열 이름을 표의 columns와 대조한다.
+- 고정 파일 출처의 커밋 두 개와 파일 이름이 머리에 적혀 있다.
+
+### 컨테이너 시험
+
+이미지 `mie:lab-F69-check-2`를 HEAD b6b8343으로 빌드했다(exit 0).
+HF 캐시는 호스트 것을 컨테이너에 마운트했다.
+
+- 전체 시험 1회: `uv run pytest -m "not gpu" -q` → exit 0,
+  `595 passed, 2 deselected in 91.81s`.
+- 전체 시험 2회: 같은 명령 → exit 0, `595 passed, 2 deselected in 90.64s`.
+- `uv run python sim/make_vectors.py --check` → exit 0, 출력 없음.
+- 보고서를 고친 뒤 전체 시험을 한 번 더 돌려 exit 0, `595 passed, 2 deselected`를
+  확인했다(아래 「보고서 커밋」).
+
+### 뮤턴트
+
+이미지 /app 소스 위에 고친 `bench/records.toml`을 덮어마운트로 넣고
+`uv run pytest tests/test_records.py -q`를 돌렸다. 5개 중 4개는 시험이 죽였고
+1개는 살았다.
+
+| 뮤턴트 | 결과 | 죽인 시험·이유 |
+|---|---|---|
+| kind computed→measured (`ch01-fwd-flops`) | 죽음(exit 1) | `test_kinds_match_memo` — 표 kind 'measured' != 메모 kind 'computed' |
+| 인자 `--max-new-tokens` 64→128 (`ch01-step-latency`) | 생존(exit 0) | 7 passed. 이 레코드는 measured여서 computed 실행 시험 대상이 아니고, 새 시험은 kind와 열만 대조한다. measured 명령 인자를 보는 시험은 없다(지시서 수정 1 #4가 예상한 경우) |
+| 열 p95→max (`ch01-step-latency`) | 죽음(exit 1) | `test_columns_match_memo` — 열 'max' != 메모 'p95' |
+| 다른 레코드 kind computed→measured (`ch04-kv-bytes-smollm2-135m-bf16-model`) | 죽음(exit 1) | `test_kinds_match_memo` — 표 kind 'measured' != 메모 kind 'computed' |
+| 열 하나 더하기 (`ch04-kv-bytes-qwen3-8b-bf16-model`에 `extra`) | 죽음(exit 1) | `test_columns_match_memo`와 `test_computed_table_commands_emit_table_columns` 2개 실패 |
+
+### 지적
+
+- 새 지적은 없다. 높음·중간·낮음 모두 0이다. 인자 뮤턴트 생존은 지시서 수정 1
+  #4가 허용한 measured 레코드 범위이고 보고서에 이유가 적혀 있어 결함으로 보지
+  않는다. 따라서 기준 안이다.
+
+### 보고서 커밋
+
+이 절을 더한 보고서만 경로를 지정해 새 커밋으로 올렸다. 커밋 뒤 같은 이미지
+소스에 보고서를 덮어마운트해 `tests/test_public_docs.py`를 포함한 전체 시험을
+다시 돌렸고 exit 0, `595 passed, 2 deselected`였다.
