@@ -491,3 +491,100 @@ $HOME/tmp/kb-F73-run/kbthread.py를 $HOME/tmp/kb-F73-fix1-work/plugins/에 복�
 - 끊긴 턴 수: 0(백그라운드 스캔·컨테이너 시험은 1~2분 간격 로그 직접 확인으로 이어 감)
 - 오래 걸린 곳: 스캔 24측정(스레드 1이 행당 약 17초)과 컨테이너 pytest 세 실행
   (각 2분 남짓).
+
+## 독립 확인 r2
+
+기준 커밋 d8163c5d5d5559c020a1eb158662cd5b36c22690(작성자 트리, clean)을
+$HOME/tmp/ 아래 새 사본에 옮기고 컨테이너 mie:lab-tol-check2(이미지 안 /app,
+저장소 마운트 없음, torch 2.15.0+cpu, 논리 코어 64)에서 확인했다. 작성자 트리는
+이 절 추가 전까지 고치지 않았다.
+
+### 범위와 동작 대조
+
+- base bfafff3 대비 바뀐 파일은 tests/test_ch02_cli.py,
+  tests/test_ch04_kv_equivalence.py, docs/reviews/lab-tol.md 3개뿐이다.
+  mie/·sim/ 변경 줄 수는 0이고 추적 밖 새 파일은 없다.
+- 메모 6.3절의 시험 이름 7개(test_cached_logits_match_nocache_fp32,
+  test_teacher_forced_positions, test_teacher_forcing_survives_divergence,
+  test_cached_greedy_tokens_identical, test_cached_matches_hf_use_cache,
+  test_attention_cached_mask_offset, test_cache_append_shapes)와 4.3절 시험
+  이름이 모두 있고 단언 흐름도 메모와 일치한다.
+- 수정 1 지적 1~3은 모두 해결됐다고 실측으로 확인했다.
+  1. (중간) 1절 표가 스레드 1·2·4·32 × mkldnn 켜짐·꺼짐으로 다시 잰 값과 일치하고,
+     LOCAL_SCAN_WORST=6.389617919921875e-05, 시험 파일 머리 주석의 분포·계산
+     (14.4×eps×scale, 30레이어 상한은 그 값의 약 2.1배)도 새 표와 맞다.
+  2. (낮음) 「CI 실패 값은 로컬 분포 안」·「로짓 크기는 설정별로 다름」 서술이
+     새 표(최댓값 6.389617919921875e-05, 스레드 1이 최솟값 5.245208740234375e-05,
+     스레드별 max |logit| 37.33180236816406·37.331783294677734·37.33180618286133)와
+     일치한다.
+  3. (낮음) 규칙 시험 두 개(test_cache_logit_tol_follows_f73_rule,
+     test_hf_attn_tol_follows_f73_rule)에 == max(a, b) 단언이 있고, 계수와 모듈
+     고정 단언을 함께 바꾼 뮤턴트 m9b·m10b에서 두 시험이 죽는다(아래 표).
+
+### 컨테이너 전체 시험
+
+| 실행 | 결과 |
+|---|---|
+| uv run pytest -m "not gpu", threads=1 | 598 passed, 2 deselected in 143.52s (exit 0) |
+| uv run pytest -m "not gpu", threads=32 | 598 passed, 2 deselected in 95.77s (exit 0) |
+
+`uv run python sim/make_vectors.py --check`는 exit 0이고 출력이 없었다.
+두 실행 모두 시험 파일과 저장소를 고치지 않은 d8163c5 상태에서 돌렸다.
+
+### 독립 재스캔: 캐시 로짓 분포
+
+시험과 같은 흐름(FIXED_PROMPT, N_TOKENS=64)으로 스레드 1·2·4·32를 직접 쟀다.
+스레드마다 default 백엔드 2회, mkldnn-off 백엔드 1회를 돌렸고 설정별로 값이 모두
+같았다.
+
+| threads | max_abs | max \|logit\| |
+|---|---|---|
+| 1 | 5.245208740234375e-05 | 37.33180236816406 |
+| 2 | 5.4836273193359375e-05 | 37.331783294677734 |
+| 4 | 5.4836273193359375e-05 | 37.33180618286133 |
+| 32(torch 기본 = 장비 전체) | 6.389617919921875e-05 | 37.33180618286133 |
+
+- 최악은 6.389617919921875e-05로 LOCAL_SCAN_WORST와 정확히 같고, 보고서 1절 표·
+  서술·시험 파일 머리 주석과 어긋나지 않는다.
+- CI 실패 값 5.626678466796875e-05는 [5.245208740234375e-05, 6.389617919921875e-05]
+  안에 들고 로컬 최악의 약 0.88배다. 규칙 (b) = 2 × 6.389617919921875e-05 =
+  1.277923583984375e-04 < (a) = 1.3350894278119085e-04라 규칙 값과
+  CACHE_LOGIT_TOL은 그대로다.
+
+### 뮤턴트
+
+새 사본에서 저장소 파일을 바꿔 컨테이너에서 직접 돌렸다. 시험 파일 단위로
+마운트를 바꿔 원본 트리는 건드리지 않았다.
+
+| 뮤턴트 | 바꾼 곳·결함 | 결과 |
+|---|---|---|
+| m1 | mie/kv/contiguous.py, view가 마지막 위치 K 하나를 0으로 | test_cached_logits_match_nocache_fp32 FAIL, max_abs 4.170722484588623 |
+| m2 | mie/model/transformer.py, 캐시 판에서 K만 RoPE 위치 +1 | 같은 시험 FAIL, max_abs 2.617e+01 |
+| m3 | mie/kv/contiguous.py, 캐시 쓰기를 한 칸 늦게 | 같은 시험 FAIL, max_abs 1.041e+01 |
+| m4 | sim/attention_matrix.py, 인과 마스크 한 칸 밀기 | test_causal_mask_zeroes_future FAIL; test_cli_attn_dump_matches_hf_attentions FAIL, max_abs 0.40359915879997194 > 3.5762786865234375e-06 |
+| m5 | mie/model/attention.py, 캐시 마스크 경계 >를 >=로 | test_attention_cached_mask_offset FAIL(불일치) |
+| m6 | sim/attention_matrix.py, 제곱근 제거 | test_scale_uses_head_dim FAIL, 1.5718540794861433 > 1e-12; HF 어텐션 시험 FAIL, max_abs 0.16963504926291068 |
+| m7 | mie/model/layers.py apply_rope, 부호 뒤집기 | test_rope_matches_hf FAIL |
+| m9a | tests/test_ch04_kv_equivalence.py, CACHE_LOGIT_TOL 계수만 ×1000 | 모듈 수집 단계 단언 FAIL: 0.06389617919921875 == 0.00013350894278119085, exit 4 |
+| m9b | 위 m9a에 더해 모듈 고정 단언까지 고침 | test_cache_logit_tol_follows_f73_rule FAIL, 「허용 오차 0.06389617919921875가 규칙 값 max(a, b) 0.00013350894278119085과 다름」, exit 1 |
+| m10a | tests/test_ch02_cli.py, HF_ATTN_TOL 계수만 ×1000 | 모듈 수집 단계 단언 FAIL: 0.0001665770787973031 == 3.5762786865234375e-06, exit 4 |
+| m10b | 위 m10a에 더해 모듈 고정 단언까지 고침 | test_hf_attn_tol_follows_f73_rule FAIL, 「HF_ATTN_TOL 0.0001665770787973031가 규칙 값 max(a, b) 3.5762786865234375e-06과 다름」, exit 1 |
+
+지정 뮤턴트(m1·m2·m3)와 규칙 시험 양방향 뮤턴트(m9a·m9b·m10a·m10b)가 모두
+죽었다. m2는 r1과 같은 방식(K만 위치 +1)으로 다시 만들었고 max_abs가 r1의
+26.17276954650879와 같은 자릿수다.
+
+### 지적
+
+1. (낮음) 보고서 3절의 (a) 근거 문단(84~92줄)은 수정 1 이전 실측 최악
+   5.4836273193359375e-05 기준의 「12.3×eps×scale」「약 2.4배」를 그대로 두고
+   있다. 바로 아래 괄호에 「수정 1 이전 기준」이라고 밝혔고 수정 1 지시서는 1절만
+   요구했지만, 같은 문단의 「실측 최악(5.4836e-5)」은 새 표의 최악
+   6.389617919921875e-05와 대조하면 어긋나고 시험 파일 머리 주석(14.4×·2.1배)과
+   다르다. 규칙 값 max(a, b)와 CACHE_LOGIT_TOL에는 영향이 없다.
+
+### 안 한 것
+
+- HF_ATTN_TOL 분포와 0.0 상수 세 쌍은 수정 1에서 바뀌지 않아 이번에 다시 재지
+  않았다(독립 확인 r1에서 스레드 1·2·4·32 × 2회 측정).
+- 1절 표의 threads=64 참고값과 CI 재실행(티켓 금지)은 확인하지 않았다.
