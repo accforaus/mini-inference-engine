@@ -2,15 +2,18 @@
 
 - mie/cli.py: generate의 --engine mie|hf 선택, attn-dump 하위 명령.
 - 메모 4.3절 시험 중 이 범위의 것: test_generate_engine_mie_matches_ch01,
-  test_cli_attn_dump_rows_sum_to_one.
+  test_cli_attn_dump_rows_sum_to_one, test_cli_attn_dump_matches_hf_attentions.
 
 모델을 받는 시험은 SmolLM2-135M(models.toml 고정 revision, 토큰 없이 내려받는다)을 쓴다.
 CPU 조건: 스레드 4(CPU_THREADS), fp32.
 """
 
 import pytest
+import torch
 
 import mie.cli as cli
+from mie.models import snapshot
+from mie.tokenizer import Tokenizer
 
 
 def _generate_ids(capsys, engine):
@@ -56,6 +59,70 @@ def test_cli_attn_dump_rows_sum_to_one(capsys):
         assert len(values) == seq
         assert all(v == 0.0 for v in values[pos + 1:])
         assert abs(sum(values) - 1.0) <= 1e-9
+
+
+# attn-dump 값과 HF 어텐션 확률의 대조 허용 오차. 결정 Q6 방식(첫 실측을 상수로 고정하고
+# 손으로 상한을 먼저 두지 않는다)을 따른다. 첫 실측(2026-12-15, 컨테이너 mie:lab-ch02-cli,
+# fp32, transformers 5.25.0 eager, 스레드 4, 프롬프트 "KV caching speeds up decoding"):
+# 세 쌍의 최대 절대 오차 중 최댓값 1.175437e-07. 상세가 바뀌면 보고서에 새 실측을 적고 다시 승인받는다.
+HF_ATTN_TOL = 1.175437e-07
+
+# 대조할 (layer, head) 쌍. SmolLM2-135M은 q 헤드 9개, kv 헤드 3개(그룹 크기 3)라
+# 헤드 0·1은 kv 헤드 0을 공유하고, 헤드 5는 kv 헤드 1을 본다.
+ATTN_DUMP_PROMPT = "KV caching speeds up decoding"
+ATTN_DUMP_PAIRS = [(0, 0), (0, 1), (17, 5)]
+
+
+def _run_attn_dump(capsys, layer, head):
+    """attn-dump을 돌려받고 표준 출력의 확률 행렬을 float64 텐서로 받는다."""
+    rc = cli.main(["attn-dump", "--layer", str(layer), "--head", str(head),
+                   "--prompt", ATTN_DUMP_PROMPT])
+    assert rc == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0].split("\t") == ["layer", str(layer), "head", str(head)]
+    rows = [line.split("\t") for line in lines[1:]]
+    assert rows
+    seq = len(rows)
+    matrix = []
+    for pos, row in enumerate(rows):
+        assert int(row[0]) == pos
+        values = [float(v) for v in row[1].split()]
+        assert len(values) == seq
+        matrix.append(values)
+    return torch.tensor(matrix, dtype=torch.float64)
+
+
+@pytest.fixture(scope="module")
+def hf_attention_model():
+    path = snapshot("smollm2-135m")
+    from transformers import AutoModelForCausalLM
+
+    return AutoModelForCausalLM.from_pretrained(path, attn_implementation="eager").float().eval()
+
+
+def test_cli_attn_dump_matches_hf_attentions(capsys, hf_attention_model):
+    # attn-dump이 요청한 층·헤드의 확률 행렬이 HF eager 모델의 attentions[L][0, H]와
+    # 같은 입력에서 허용 오차 안에서 같다. 행 합만 보는 시험은 층·헤드를 미는 구현도
+    # 통과하므로, 요청한 값인지 근원(HF)까지 대조한다. (0, 0)과 (0, 1)은 같은 kv
+    # 그룹(헤드 0·1 → kv 헤드 0) 안의 다른 q 헤드이고, (17, 5)는 다른 kv 그룹(헤드 5
+    # → kv 헤드 1)이라 kv 헤드가 틀리면 값이 어긋난다.
+    path = snapshot("smollm2-135m")
+    tokenizer = Tokenizer.from_pretrained(path)
+    ids = torch.tensor([tokenizer.encode(ATTN_DUMP_PROMPT)])
+    with torch.no_grad():
+        attentions = hf_attention_model(ids, output_attentions=True).attentions
+    matrices = {}
+    for layer, head in ATTN_DUMP_PAIRS:
+        got = _run_attn_dump(capsys, layer, head)
+        want = attentions[layer][0, head].double()
+        assert want.shape == got.shape
+        diff = float((want - got).abs().max())
+        assert diff <= HF_ATTN_TOL, f"layer {layer} head {head}: max_abs={diff} > {HF_ATTN_TOL}"
+        matrices[(layer, head)] = got
+    # 같은 kv 그룹 안의 헤드 0·1도 q 투영이 달라 분포가 다르다. 두 행렬이 우연히 같으면
+    # 헤드를 미는 구현을 이 시험이 잡지 못하므로, 값이 실제로 갈린다는 것을 함께 고정한다.
+    same_group_diff = float((matrices[(0, 0)] - matrices[(0, 1)]).abs().max())
+    assert same_group_diff > 1e-3, f"헤드 0·1의 행렬이 너무 비슷하다: {same_group_diff}"
 
 
 def test_generate_engine_rejects_unknown_choice(capsys):
