@@ -71,3 +71,44 @@ CI 시간 제한: 메모에 4단계용 수치 시간 제한은 없다. 메모 5.
 - `.github/workflows/ci.yml`(4단계 영역): 4단계에 명령을 더하는 다른 lab 브랜치와 겹칠 수 있다.
 - `tests/test_ci_and_docs.py`(파일 끝 영역).
 - `docs/reviews/lab-ci-practice.md`(신규): 다른 브랜치가 이 경로를 건드리지 않는 한 겹치지 않는다.
+
+## 독립 확인 r1
+
+- 대상: 브랜치 `lab-ci-practice`, 끝 커밋 `099f3cb`, 기준 `07cfc5a`. 새 사본을 「$HOME/tmp/ 아래 사본」에 만들어 검사했고 저자 작업 트리는 읽기만 했다.
+- 메모 대조: 메모 3.6절의 ch01 실습 3단계와 5.6절의 ch03 실습 명령은 티켓 F61 목록과 같다. 새 시험 2개 이름(`test_ci_step4_runs_ch01_exercises`, `test_ci_step4_runs_ch03_exercises`)과 단언(gen 3회 이상, diff, ch01 시험 두 파일 한 줄, `--engine`·`attn-dump` 부재, `mie env`, bandwidth 한 줄과 `--quick`, gemm 한 줄과 `--sweep --size-mode llc --quick`, `--quick` 없는 bench 부재)이 실제 구현과 일치한다. 메모 5.6절의 ch03 시험 줄은 티켓 명령 목록에 없어 4단계에 넣지 않았고 2단계 `pytest -m "not gpu"`가 이미 돌린다. 지적 아님.
+- 허용 경로: `07cfc5a..099f3cb`의 변경 파일은 `.github/workflows/ci.yml`, `tests/test_ci_and_docs.py`, `docs/reviews/lab-ci-practice.md` 3개뿐이고 `mie/`, `bench/`, `sim/`, README는 바뀌지 않았다. RED `c7d58ac`는 시험 파일만, GREEN `85e0ab5`는 ci.yml만 바꾼다.
+- 컨테이너 전체 시험(이미지 `mie:lab-ci-practice-review`, README 서식):
+  - 1회차 `uv run pytest -m "not gpu"` exit 0, `550 passed, 1 deselected in 54.22s`
+  - 2회차 같은 명령 exit 0, `550 passed, 1 deselected in 57.91s`
+  - `uv run python sim/make_vectors.py --check` exit 0, 출력 없음
+- CI 4단계 추가 명령 실측(같은 이미지, CI `run()`과 같은 `--user`, `HOME=/tmp`, `HF_HOME=/hf`, HF 캐시 마운트):
+
+| 명령 | exit | 걸린 초 |
+|---|---|---|
+| `mie generate --temperature 0 --seed 0 --show-ids` | 0 | 10 |
+| generate 2회 + stdout `diff` | 0 | 20 |
+| `pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py` | 0 | 32 (`29 passed in 29.68s`) |
+| `mie env` | 0 | 1 |
+| `mie bench bandwidth --quick` | 0 | 1 |
+| `mie bench gemm --sweep --size-mode llc --quick` | 0 | 1 |
+
+  합 약 65초이고 한 명령도 2분을 넘지 않는다.
+- 뮤턴트: 새 사본의 `ci.yml`을 바꾼 파일을 이미지 안 `/app/.github/workflows/ci.yml`에 읽기 전용으로 마운트하고 `uv run pytest tests/test_ci_and_docs.py -q`를 돌렸다. 12개 중 11개가 시험을 죽였다.
+
+| 뮤턴트 | 결과 | exit |
+|---|---|---|
+| m01 ch01 generate 1회차 줄 제거 | 죽음 | 1 |
+| m02 generate 2회 + diff 줄 제거 | 죽음 | 1 |
+| m03 ch01 시험 두 파일 줄 제거 | 죽음 | 1 |
+| m04 bench bandwidth 줄 제거 | 죽음 | 1 |
+| m05 bench gemm 줄 제거 | 죽음 | 1 |
+| m06 `mie env` 줄 제거 | 죽음 | 1 |
+| m07 기존 `mie kv-bytes` 줄 제거 | 생존 | 0 |
+| m08 bandwidth `--quick` 제거 | 죽음 | 1 |
+| m09 gemm `--size-mode llc`를 `--size-mode dram`으로 | 죽음 | 1 |
+| m10 diff 명령을 `true`로 | 죽음 | 1 |
+| m11 `--engine` 줄 추가 | 죽음 | 1 |
+| m12 generate `--seed 0`을 `--seed 1`로 | 죽음 | 1 |
+
+  명령 하나를 빼는 뮤턴트(gen 1회차, gen 2회+diff, ch01 시험, bandwidth, gemm, env)는 6개 모두 시험이 죽었다. 스스로 고른 m07(기존 `mie kv-bytes` 줄 제거)만 살아남았다. 이 줄은 티켓이 더하라고 한 목록 밖의 기존 줄이라 영향은 낮다.
+- 판정: 통과(변경 요청 없음). 높음·중간 지적 0건.
