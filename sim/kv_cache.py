@@ -2,7 +2,7 @@
 
 from fractions import Fraction
 
-# 사이트의 TS 구현(number)이 정확히 표현하는 최대 정수. 두 구현의 정의역을 맞춘다.
+# 브라우저 계산기(JavaScript number)가 정확히 표현하는 최대 정수. 두 구현의 정의역을 맞춘다.
 MAX_SAFE_INTEGER = 2**53 - 1
 
 # int4는 원소당 0.5바이트라서 Fraction으로 정확히 계산한다.

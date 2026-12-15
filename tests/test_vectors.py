@@ -116,7 +116,7 @@ def test_kv_vectors_cover_boundaries_and_dtypes():
     assert {i["dtype"] for i in inputs} == {"fp32", "bf16", "fp16", "fp8", "int4"}
     assert any(i["seq"] == 0 for i in inputs)
     values = [c["expected"]["bytes"] for c in doc["cases"] if c.get("func", "kv_breakdown") == "kv_breakdown"]
-    # 사이트(TS number)에서 정확히 표현되는 범위로 제한한다.
+    # 브라우저 계산기(JavaScript number)에서 정확히 표현되는 범위로 제한한다.
     assert max(values) == 2**53 - 1
     assert any(v > 2**32 for v in values)
 

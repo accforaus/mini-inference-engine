@@ -199,4 +199,5 @@ def test_detector_limits_are_documented():
     for word in ("eval", "ONBUILD", "xargs", "셸 함수", "env -S", "stdbuf", "ionice", "nohup", "pkgs/x.deb",
                  "${I:-install}", "Don't apt-get install here"):
         assert word in header, word
-        assert word in readme, word
+    # README 는 목록을 되풀이하지 않고 그 파일의 머리 주석을 가리킨다.
+    assert "tests/_dockerfile.py" in readme and "머리 주석" in readme

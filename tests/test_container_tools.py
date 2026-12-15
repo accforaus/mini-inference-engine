@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-# evidence run은 컨테이너 안에서 git rev-parse, git status로 lab 커밋과 작업 트리를 읽는다.
+# 증거 수집 도구는 컨테이너 안에서 git rev-parse, git status로 lab 커밋과 작업 트리를 읽는다.
 
 
 def git(*args, cwd):

@@ -1,4 +1,4 @@
-"""mulberry32. 사이트 src/sim/prng.ts와 같은 수열을 내는 기준 구현."""
+"""mulberry32. kclee.dev 글의 브라우저 계산기(TypeScript)와 같은 수열을 내는 기준 구현."""
 
 MASK = 0xFFFFFFFF
 

@@ -11,7 +11,7 @@ ENV UV_PYTHON_DOWNLOADS=0 \
     UV_LINK_MODE=copy \
     PYTHONDONTWRITEBYTECODE=1
 
-# evidence run이 컨테이너 안에서 git으로 lab 커밋과 작업 트리 상태를 읽는다.
+# 증거 수집 도구가 컨테이너 안에서 git으로 lab 커밋과 작업 트리 상태를 읽는다.
 # apt 버전은 고정하지 않는다. Debian 미러는 현재 버전만 제공해 고정하면 옛 태그를 다시 빌드할 수 없다.
 # 대신 설치 목록(dpkg-query -W)을 이미지에 남기고 mie env가 그 sha256을 출력한다.
 # safe.directory는 실제로 쓰는 경로만 연다: /app(이미지 소스), /workspace(dev container 작업 경로).
