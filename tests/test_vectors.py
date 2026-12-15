@@ -46,24 +46,32 @@ BLAS_KERNEL_ENVS = (("Prescott", "1"), ("Prescott", "4"))
 
 
 def _recomputed_attention_under_kernel(env):
-    """지정한 커널 환경에서 어텐션 기대값을 서브프로세스로 다시 계산해 돌려 준다.
+    """수정 전(bc21e32) BLAS 행렬곱 공식 사본으로 어텐션 기대값을 다시 계산해 돌려 준다.
 
-    OPENBLAS_CORETYPE은 numpy를 가져올 때 반영되므로 프로세스 안에서 os.environ을
-    바꿔도 이미 import된 numpy에는 영향을 주지 않는다. 그래서 자식 프로세스에서 돈다.
+    이 공식의 결과(np.repeat + @)는 OpenBLAS 커널에 따라 마지막 비트가 달라진다.
+    그래서 커널별로 계산한 값이 기본 커널의 값과 다른지가 목록 판별의 기준이 된다.
+    지금 트리 구현(math.fsum)은 커널과 무관해서 항상 기본값과 같다. 그 상태로는
+    "목록에 결과를 바꾸는 커널이 있는가"를 확인할 수 없으므로 공식 사본을 쓴다.
+    OPENBLAS_CORETYPE은 numpy를 가져올 때 반영되므로 자식 프로세스에서 돈다.
     """
     script = (
         "import json\n"
         "from pathlib import Path\n"
         "import numpy as np\n"
-        "from sim.attention_matrix import apply_causal_mask, attention_output, scaled_dot_scores, softmax_rows\n"
         "doc = json.loads(Path('vectors/attention_matrix.json').read_text())\n"
         "out = []\n"
         "for case in doc['cases']:\n"
         "    q = np.asarray(case['input']['q'], dtype=np.float64)\n"
         "    k = np.asarray(case['input']['k'], dtype=np.float64)\n"
         "    v = np.asarray(case['input']['v'], dtype=np.float64)\n"
-        "    probs = softmax_rows(apply_causal_mask(scaled_dot_scores(q, k)))\n"
-        "    out.append({'probs': probs.tolist(), 'output': attention_output(probs, v).tolist()})\n"
+        "    group = q.shape[0] // k.shape[0]\n"
+        "    scores = q @ np.repeat(k, group, axis=0).transpose(0, 2, 1) / np.sqrt(np.float64(q.shape[2]))\n"
+        "    seq = scores.shape[-1]\n"
+        "    scores[..., np.triu(np.ones((seq, seq), dtype=bool), k=1)] = -np.inf\n"
+        "    shifted = scores - scores.max(axis=-1, keepdims=True)\n"
+        "    exp = np.exp(shifted)\n"
+        "    probs = exp / exp.sum(axis=-1, keepdims=True)\n"
+        "    out.append({'probs': probs.tolist(), 'output': (probs @ np.repeat(v, group, axis=0)).tolist()})\n"
         "print(json.dumps(out))\n"
     )
     result = subprocess.run(
