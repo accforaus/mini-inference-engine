@@ -23,8 +23,9 @@ from mie.model.transformer import Transformer
 ROOT = Path(__file__).resolve().parent.parent
 QWEN3_8B_FIXTURE = ROOT / "tests" / "fixtures" / "configs" / "qwen3-8b"
 
-# 결정 Q6 첫 실측: fp32 로짓 최대 절대 오차. GREEN 커밋에서 첫 실측 값으로 채운다.
-QWEN3_TINY_LOGITS_TOL = -1.0
+# 결정 Q6 첫 실측: fp32 로짓 최대 절대 오차 0.0(비트 단위 일치, 2026-12-15, transformers 5.25.0 eager).
+# 손으로 정한 상한이 아니라 측정값 그대로다. 상세는 docs/reviews/lab-ch04-qwen.md에 적는다.
+QWEN3_TINY_LOGITS_TOL = 0.0
 
 IDS = torch.tensor([[3, 17, 42, 5, 60, 1]])
 
