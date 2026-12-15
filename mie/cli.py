@@ -215,60 +215,150 @@ def _cmd_tokenize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_generate_modes(args: argparse.Namespace) -> list[str]:
+    """--cache/--no-cache/--cache-impl을 판 목록으로 정리한다. 잘못된 조합은 오류다."""
+    if args.cache and args.no_cache:
+        args.parser.error("--cache와 --no-cache는 함께 쓸 수 없다")
+    if (args.cache or args.no_cache) and args.cache_impl is not None:
+        args.parser.error("--cache/--no-cache와 --cache-impl은 함께 쓸 수 없다")
+    if args.cache_impl is not None:
+        modes = [part.strip() for part in args.cache_impl.split(",")]
+        if not modes or any(part not in ("none", "cat", "prealloc") for part in modes):
+            args.parser.error(
+                f"--cache-impl은 none, cat, prealloc의 쉼표 목록이어야 한다: {args.cache_impl!r}")
+        if len(set(modes)) != len(modes):
+            args.parser.error(f"--cache-impl에 같은 판이 둘 이상 있다: {args.cache_impl!r}")
+    elif args.cache:
+        modes = ["prealloc"]
+    else:
+        modes = ["none"]
+    if len(modes) > 1 and not args.interleave:
+        args.parser.error("--cache-impl에 둘 이상의 값을 주면 --interleave가 필요하다")
+    if args.interleave and not args.timing:
+        args.parser.error("--interleave는 --timing과 함께 써야 하다")
+    if args.seq_list is not None and not args.report_kv:
+        args.parser.error("--seq-list는 --report-kv와 함께 써야 하다")
+    if args.report_kv:
+        if len(modes) != 1:
+            args.parser.error("--report-kv는 판 하나에서만 쓸 수 있다")
+        if modes[0] == "none":
+            args.parser.error("--report-kv에는 캐시 판이 필요하다(--cache 또는 --cache-impl cat/prealloc)")
+    return modes
+
+
+def _load_engine_and_tokenizer(name: str, dtype_name: str):
+    """우리 엔진(Transformer)과 토크나이저를 한 번 읽는다. (모델, config, 토크나이저).
+
+    캐시 판과 --timing은 모든 판이 이 한 객체의 가중치를 쓴다(판마다 다시 읽지 않는다).
+    """
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.model.transformer import Transformer
+    from mie.models import snapshot
+    from mie.tokenizer import Tokenizer
+    from mie.weights import load_weights
+
+    path = snapshot(name)
+    cfg = ModelConfig.from_hf(path)
+    dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype_name]
+    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype)).eval()
+    return model, cfg, Tokenizer.from_pretrained(path)
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
 
-    from mie.generate import CPU_THREADS, generate
+    from mie.generate import CPU_THREADS, generate, run_interleaved
+    from mie.kv.contiguous import ContiguousKVCache
     from mie.report import write_table
     from mie.sampling import SamplingConfig
     from mie.stats import position_table
 
+    modes = _resolve_generate_modes(args)
     torch.set_num_threads(CPU_THREADS)
-    model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype)
-
-    def forward(ids):
-        with torch.no_grad():
-            return model(input_ids=ids).logits
-
     prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
-    prompt_ids = tokenizer.encode(prompt)
     sampling = SamplingConfig(
         temperature=args.temperature, top_k=args.top_k, top_p=args.top_p, seed=args.seed
     )
+    torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
 
     if args.timing:
-        # --timing: eos를 무시하고(eos_id=None) 항상 max_new_tokens개를 만든다.
-        # 반복마다 decode 단계 수가 같아야 위치마다 표본 수가 같다.
-        for _ in range(args.warmup):
-            generate(
-                forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-                sampling=sampling, eos_id=None,
-            )
-        runs = [
-            generate(
-                forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-                sampling=sampling, eos_id=None,
-            )
-            for _ in range(args.repeat)
-        ]
-        table = position_table(
-            {"none": [run.step_ns for run in runs]},
-            first_position=len(prompt_ids) + 1,
+        # --timing: 모든 판을 우리 엔진으로 한 프로세스에서 번갈아 돌린다.
+        # eos를 무시하고(eos_id=None) 항상 max_new_tokens개를 만든다.
+        model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        prompt_ids = tokenizer.encode(prompt)
+        samples = run_interleaved(
+            lambda: model, prompt_ids, modes=modes,
+            max_new_tokens=args.max_new_tokens,
+            warmup=args.warmup, repeat=args.repeat,
         )
+        table = position_table(samples, first_position=len(prompt_ids) + 1)
         units = {"position": "token", "n": "count", "median": "ms", "p95": "ms", "max": "ms"}
         columns = [
             {"name": name, **({"unit": units[name]} if name in units else {})}
             for name in table["columns"]
         ]
         write_table(args.table_out, columns, table["rows"])
-        print(tokenizer.decode(runs[-1].new_ids))
         return 0
 
-    # --timing이 없으면 eos에서 멈춘다.
-    result = generate(
-        forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-        sampling=sampling, eos_id=tokenizer.eos_id,
-    )
+    if args.report_kv:
+        # --report-kv: 캐시 판 하나로 생성하며 지정한 길이에 도달할 때마다 nbytes를 남긴다.
+        # 터미널 출력(실습 2단계)은 독자용이라 공식값 줄도 낸다. 표 출력에는 실측만 쓴다.
+        from mie.cost.memory import KV_REPORT_SEQS, kv_bytes_for
+
+        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        prompt_ids = tokenizer.encode(prompt)
+        seqs = _parse_seq_list(args.seq_list) if args.seq_list is not None else list(KV_REPORT_SEQS)
+        cache = ContiguousKVCache(
+            cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+            max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+        )
+        result = generate(
+            model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+            sampling=SamplingConfig(temperature=0.0), eos_id=tokenizer.eos_id,
+            mode=modes[0], cache=cache, report_seqs=seqs,
+        )
+        reached = {seq for seq, _ in result.kv_report}
+        missing = [seq for seq in seqs if seq not in reached]
+        if missing:
+            print(f"오류: seq {missing}에 도달하지 못했다(생성 중 캐시 길이가 닿지 않는다)", file=sys.stderr)
+            return 1
+        for seq, nbytes in result.kv_report:
+            formula = kv_bytes_for(cfg, seq=seq, batch=1, dtype=args.dtype)
+            print(f"formula seq={seq} bytes={formula}")
+            print(f"nbytes seq={seq} bytes={nbytes}")
+        if args.table_out:
+            write_table(args.table_out,
+                        [{"name": "seq", "unit": "token"}, {"name": "nbytes", "unit": "B"}],
+                        [[seq, nbytes] for seq, nbytes in result.kv_report])
+        return 0
+
+    if modes == ["none"]:
+        # ch01 경로 그대로: 순전파는 HF 모델, eos에서 멈춘다.
+        model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype)
+
+        def forward(ids):
+            with torch.no_grad():
+                return model(input_ids=ids).logits
+
+        prompt_ids = tokenizer.encode(prompt)
+        result = generate(
+            forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+            sampling=sampling, eos_id=tokenizer.eos_id,
+        )
+    else:
+        # 캐시 판: 우리 엔진으로 생성한다.
+        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        prompt_ids = tokenizer.encode(prompt)
+        cache = ContiguousKVCache(
+            cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+            max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+        )
+        result = generate(
+            model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+            sampling=sampling, eos_id=tokenizer.eos_id, mode=modes[0], cache=cache,
+        )
     if args.show_ids:
         for token_id, text in zip(result.new_ids, tokenizer.token_strings(result.new_ids)):
             print(f"{token_id}\t{text!r}")
@@ -382,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-ids", action="store_true", help="토큰마다 id와 문자열을 더 출력한다")
     p.set_defaults(func=_cmd_tokenize, parser=p)
 
-    p = sub.add_parser("generate", help="캐시 없는 토큰 생성(ch01: 순전파는 HF 모델)")
+    p = sub.add_parser("generate", help="토큰 생성. --cache/--cache-impl로 KV 캐시 판을 고른다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--prompt", default=None, help=f"기본값은 FIXED_PROMPT: {FIXED_PROMPT!r}")
     p.add_argument("--max-new-tokens", type=int, default=64)
@@ -391,8 +481,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-p", type=float, default=None)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
-    p.add_argument("--cache-impl", choices=["none"], default="none",
-                   help="ch01에는 캐시가 없으므로 none만 받는다")
+    p.add_argument("--cache", action="store_true", help="--cache-impl prealloc과 같다(실습 명령용)")
+    p.add_argument("--no-cache", action="store_true", help="--cache-impl none과 같다(실습 명령용)")
+    p.add_argument("--cache-impl", default=None,
+                   help="쉼표 목록(none, cat, prealloc 중 하나 이상). 둘 이상이면 --interleave가 필요하다")
+    p.add_argument("--interleave", action="store_true",
+                   help="--timing에서 반복마다 판을 번갈아 돌린다")
+    p.add_argument("--report-kv", action="store_true",
+                   help="생성 중 지정한 seq 길이에 도달할 때마다 nbytes를 기록한다")
+    p.add_argument("--seq-list", default=None,
+                   help="--report-kv의 seq 목록(쉼표). 기본값은 KV_REPORT_SEQS")
     p.add_argument("--timing", action="store_true",
                    help="eos를 무시하고 반복 측정한 뒤 위치별 지연 표를 --table-out에 쓴다")
     p.add_argument("--warmup", type=int, default=3)
