@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,20 @@ def test_script_exit_code_via_subprocess(tmp_path):
     (tmp_path / "prng.json").write_text("{}\n")
     bad = subprocess.run([sys.executable, str(script), "--check", "--dir", str(tmp_path)], cwd=ROOT)
     assert bad.returncode == 1
+
+
+def test_check_survives_blas_kernel_env():
+    # 벡터 기대값은 BLAS 커널(러너 CPU)에 의존하면 안 된다. OpenBLAS의 Prescott 커널은
+    # FMA 없이 계산해 어텐션 내적의 합산 순서가 바뀌고 마지막 비트가 달라진다(로컬 컨테이너에서
+    # 실측: attention_matrix.json 158개 성분, 최대 차이 2.2e-16). GitHub Actions 러너가
+    # 커널을 다르게 골라 --check가 깨지던 실패를 고정한다.
+    for coretype, threads in (("Prescott", "1"), ("Prescott", "4")):
+        env = dict(os.environ, OPENBLAS_CORETYPE=coretype, OPENBLAS_NUM_THREADS=threads)
+        ok = subprocess.run(
+            [sys.executable, str(ROOT / "sim" / "make_vectors.py"), "--check"],
+            cwd=ROOT, env=env,
+        )
+        assert ok.returncode == 0, f"OPENBLAS_CORETYPE={coretype}, OPENBLAS_NUM_THREADS={threads}에서 --check 실패"
 
 
 def check_tolerance(tol):
