@@ -65,3 +65,26 @@ def kv_breakdown(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: 
         "per_token_bytes": _exact("per_token_bytes", 2 * layers * kv_heads * head_dim * per_elem),
         "per_layer_bytes": _exact("per_layer_bytes", 2 * kv_heads * head_dim * seq * batch * per_elem),
     }
+
+
+def kv_bytes_per_token(*, layers: int, kv_heads: int, head_dim: int, dtype: str) -> int | float:
+    """토큰 1개(한 시퀀스, 전 레이어)의 K+V 바이트. 2*L*H_kv*d*bytes. 배치는 곱하지 않는다."""
+    per_elem = _check(layers, kv_heads, head_dim, 1, 1, dtype)
+    return _exact("토큰당 바이트 수", 2 * layers * kv_heads * head_dim * per_elem)
+
+
+def max_context_for_budget(*, layers: int, kv_heads: int, head_dim: int, batch: int, dtype: str,
+                           budget_bytes: int, weight_bytes: int) -> int:
+    """예산에서 가중치 바이트를 뺀 뒤 토큰당(전 배치) 바이트로 나눈 몫.
+
+    floor((budget - weight) / (per_token * batch))이고, 가중치가 예산보다 크거나 같으면 0이다.
+    활성값·오버헤드는 무시한다(설계 기준).
+    """
+    _check_int("budget_bytes", budget_bytes, 0)
+    _check_int("weight_bytes", weight_bytes, 0)
+    per_elem = _check(layers, kv_heads, head_dim, 1, batch, dtype)
+    available = budget_bytes - weight_bytes
+    if available <= 0:
+        return 0
+    per_token_batch = Fraction(2) * layers * kv_heads * head_dim * per_elem * batch
+    return available // per_token_batch

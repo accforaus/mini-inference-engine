@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from sim.kv_cache import kv_breakdown
+from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.prng import Mulberry32
 
 GENERATOR = "sim/make_vectors.py"
@@ -25,6 +25,7 @@ KV_CASES = [
     ("smollm2-135m-bf16-seq2048", dict(layers=30, kv_heads=3, head_dim=64, seq=2048, batch=1, dtype="bf16")),
     ("smollm2-135m-bf16-seq0", dict(layers=30, kv_heads=3, head_dim=64, seq=0, batch=1, dtype="bf16")),
     ("smollm2-135m-fp16-seq1", dict(layers=30, kv_heads=3, head_dim=64, seq=1, batch=1, dtype="fp16")),
+    ("smollm2-135m-fp32-seq2048", dict(layers=30, kv_heads=3, head_dim=64, seq=2048, batch=1, dtype="fp32")),
     ("all-ones-fp32", dict(layers=1, kv_heads=1, head_dim=1, seq=1, batch=1, dtype="fp32")),
     ("all-ones-int4", dict(layers=1, kv_heads=1, head_dim=1, seq=1, batch=1, dtype="int4")),
     ("mha-12x12-fp32-batch4", dict(layers=12, kv_heads=12, head_dim=64, seq=1024, batch=4, dtype="fp32")),
@@ -33,6 +34,31 @@ KV_CASES = [
     ("gqa-8kv-bf16-large-batch", dict(layers=36, kv_heads=8, head_dim=128, seq=131072, batch=64, dtype="bf16")),
     # 결과가 정확히 2^53-1(허용 최대값). 6361 * 69431 * 20394401 = 2^53-1.
     ("max-safe-integer-int4", dict(layers=6361, kv_heads=69431, head_dim=20394401, seq=1, batch=1, dtype="int4")),
+    # Qwen3-8B: L=36, KV 헤드 8, head_dim 128. seq 40960은 max_position_embeddings다.
+    ("qwen3-8b-bf16-seq40960", dict(layers=36, kv_heads=8, head_dim=128, seq=40960, batch=1, dtype="bf16")),
+    ("qwen3-8b-bf16-seq0", dict(layers=36, kv_heads=8, head_dim=128, seq=0, batch=1, dtype="bf16")),
+    ("qwen3-8b-bf16-seq1", dict(layers=36, kv_heads=8, head_dim=128, seq=1, batch=1, dtype="bf16")),
+    # Qwen3-0.6B: head_dim 128을 명시한다(hidden_size // heads = 64와 다름).
+    ("qwen3-0.6b-bf16-seq2048-explicit-head-dim", dict(layers=28, kv_heads=8, head_dim=128, seq=2048, batch=1, dtype="bf16")),
+]
+
+# 토큰당 바이트(배치 없음) case. func가 없어 kv_breakdown으로 읽는 옛 case와 구분한다.
+PER_TOKEN_CASES = [
+    ("smollm2-135m-bf16-per-token", dict(layers=30, kv_heads=3, head_dim=64, dtype="bf16")),
+    ("smollm2-135m-fp32-per-token", dict(layers=30, kv_heads=3, head_dim=64, dtype="fp32")),
+    ("qwen3-8b-bf16-per-token", dict(layers=36, kv_heads=8, head_dim=128, dtype="bf16")),
+    ("qwen3-0.6b-bf16-per-token-explicit-head-dim", dict(layers=28, kv_heads=8, head_dim=128, dtype="bf16")),
+]
+
+# 예산 경계 case. 토큰당 바이트는 2*36*8*128*2 = 147456(bf16)이므로
+# weight 1_000_000에 7토큰을 더한 예산은 정확히 경계(7), 1 부족한 예산은 6을 낸다.
+MAX_CONTEXT_CASES = [
+    ("max-context-budget-below-weight", dict(layers=36, kv_heads=8, head_dim=128, batch=1, dtype="bf16",
+                                             budget_bytes=1_000, weight_bytes=2_000)),
+    ("max-context-budget-exact-boundary", dict(layers=36, kv_heads=8, head_dim=128, batch=1, dtype="bf16",
+                                               budget_bytes=1_000_000 + 7 * 147_456, weight_bytes=1_000_000)),
+    ("max-context-budget-one-short", dict(layers=36, kv_heads=8, head_dim=128, batch=1, dtype="bf16",
+                                          budget_bytes=1_000_000 + 7 * 147_456 - 1, weight_bytes=1_000_000)),
 ]
 
 
@@ -59,6 +85,16 @@ def build() -> dict[str, str]:
     kv_cases = [
         {"name": name, "input": inp, "expected": kv_breakdown(**inp)}
         for name, inp in KV_CASES
+    ]
+    kv_cases += [
+        {"name": name, "input": inp, "func": "kv_bytes_per_token",
+         "expected": kv_bytes_per_token(**inp)}
+        for name, inp in PER_TOKEN_CASES
+    ]
+    kv_cases += [
+        {"name": name, "input": inp, "func": "max_context_for_budget",
+         "expected": max_context_for_budget(**inp)}
+        for name, inp in MAX_CONTEXT_CASES
     ]
     return {
         "prng.json": _dump(_doc(prng_cases)),

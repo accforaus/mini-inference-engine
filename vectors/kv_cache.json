@@ -61,6 +61,24 @@
       }
     },
     {
+      "name": "smollm2-135m-fp32-seq2048",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "seq": 2048,
+        "batch": 1,
+        "dtype": "fp32"
+      },
+      "expected": {
+        "bytes": 94371840,
+        "k_bytes": 47185920,
+        "v_bytes": 47185920,
+        "per_token_bytes": 46080,
+        "per_layer_bytes": 3145728
+      }
+    },
+    {
       "name": "all-ones-fp32",
       "input": {
         "layers": 1,
@@ -185,6 +203,164 @@
         "per_token_bytes": 9007199254740991,
         "per_layer_bytes": 1416003655831
       }
+    },
+    {
+      "name": "qwen3-8b-bf16-seq40960",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 40960,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 6039797760,
+        "k_bytes": 3019898880,
+        "v_bytes": 3019898880,
+        "per_token_bytes": 147456,
+        "per_layer_bytes": 167772160
+      }
+    },
+    {
+      "name": "qwen3-8b-bf16-seq0",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 0,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 0,
+        "k_bytes": 0,
+        "v_bytes": 0,
+        "per_token_bytes": 147456,
+        "per_layer_bytes": 0
+      }
+    },
+    {
+      "name": "qwen3-8b-bf16-seq1",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 1,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 147456,
+        "k_bytes": 73728,
+        "v_bytes": 73728,
+        "per_token_bytes": 147456,
+        "per_layer_bytes": 4096
+      }
+    },
+    {
+      "name": "qwen3-0.6b-bf16-seq2048-explicit-head-dim",
+      "input": {
+        "layers": 28,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "seq": 2048,
+        "batch": 1,
+        "dtype": "bf16"
+      },
+      "expected": {
+        "bytes": 234881024,
+        "k_bytes": 117440512,
+        "v_bytes": 117440512,
+        "per_token_bytes": 114688,
+        "per_layer_bytes": 8388608
+      }
+    },
+    {
+      "name": "smollm2-135m-bf16-per-token",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "dtype": "bf16"
+      },
+      "func": "kv_bytes_per_token",
+      "expected": 23040
+    },
+    {
+      "name": "smollm2-135m-fp32-per-token",
+      "input": {
+        "layers": 30,
+        "kv_heads": 3,
+        "head_dim": 64,
+        "dtype": "fp32"
+      },
+      "func": "kv_bytes_per_token",
+      "expected": 46080
+    },
+    {
+      "name": "qwen3-8b-bf16-per-token",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "dtype": "bf16"
+      },
+      "func": "kv_bytes_per_token",
+      "expected": 147456
+    },
+    {
+      "name": "qwen3-0.6b-bf16-per-token-explicit-head-dim",
+      "input": {
+        "layers": 28,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "dtype": "bf16"
+      },
+      "func": "kv_bytes_per_token",
+      "expected": 114688
+    },
+    {
+      "name": "max-context-budget-below-weight",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "batch": 1,
+        "dtype": "bf16",
+        "budget_bytes": 1000,
+        "weight_bytes": 2000
+      },
+      "func": "max_context_for_budget",
+      "expected": 0
+    },
+    {
+      "name": "max-context-budget-exact-boundary",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "batch": 1,
+        "dtype": "bf16",
+        "budget_bytes": 2032192,
+        "weight_bytes": 1000000
+      },
+      "func": "max_context_for_budget",
+      "expected": 7
+    },
+    {
+      "name": "max-context-budget-one-short",
+      "input": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "batch": 1,
+        "dtype": "bf16",
+        "budget_bytes": 2032191,
+        "weight_bytes": 1000000
+      },
+      "func": "max_context_for_budget",
+      "expected": 6
     }
   ]
 }
