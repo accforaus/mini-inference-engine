@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sim.kv_cache import kv_breakdown
 from sim.prng import Mulberry32
+from sim.roofline import attainable_flops, operational_intensity, ridge_point
 
 GENERATOR = "sim/make_vectors.py"
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "vectors"
@@ -35,6 +36,22 @@ KV_CASES = [
     ("max-safe-integer-int4", dict(layers=6361, kv_heads=69431, head_dim=20394401, seq=1, batch=1, dtype="int4")),
 ]
 
+# Roofline 결과는 float이라 상대 오차로 대조한다(정수 벡터와 달리 언어 간 정확 일치를 전제하지 않는다).
+ROOFLINE_TOL = {"abs": 0, "rel": 1e-12}
+
+# (이름, flops, bytes, peak_flops, bandwidth).
+# 경계: I=0, 능선점 아래, I=I*(능선점), 능선점 위, 그리고 M=1(GEMV) 두 개.
+# gemv case는 M=1, elem_bytes=2(bf16)·4(fp32)라 강도가 2/elem_bytes에 가깝다.
+ROOFLINE_CASES = [
+    ("zero-flops-intensity", 0, 8192, 1024.0, 64.0),
+    ("below-ridge-stream", 512, 4096, 1024.0, 64.0),
+    ("at-ridge-point", 65536, 4096, 1024.0, 64.0),
+    ("above-ridge-compute-bound", 2**24, 4096, 1024.0, 64.0),
+    ("gemv-m1-bf16-k4096", 2 * 4096 * 4096, (4096 + 4096 * 4096 + 4096) * 2, 1024.0, 64.0),
+    ("gemv-m1-fp32-k2048", 2 * 2048 * 2048, (2048 + 2048 * 2048 + 2048) * 4, 1024.0, 64.0),
+    ("large-powers-of-two", 2**40, 1024, 2.0**40, 2.0**27),
+]
+
 
 def _dump(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
@@ -43,6 +60,11 @@ def _dump(doc: dict) -> str:
 def _doc(cases: list[dict]) -> dict:
     # 생성 커밋은 넣지 않는다. 넣으면 --check가 커밋마다 실패한다.
     return {"version": 1, "generator": GENERATOR, "tolerance": EXACT, "cases": cases}
+
+
+def _roofline_doc(cases: list[dict]) -> dict:
+    # roofline만 float 결과라서 tolerance가 다르다.
+    return {"version": 1, "generator": GENERATOR, "tolerance": ROOFLINE_TOL, "cases": cases}
 
 
 def build() -> dict[str, str]:
@@ -60,9 +82,22 @@ def build() -> dict[str, str]:
         {"name": name, "input": inp, "expected": kv_breakdown(**inp)}
         for name, inp in KV_CASES
     ]
+    roofline_cases = []
+    for name, flops, bytes_, peak_flops, bandwidth in ROOFLINE_CASES:
+        intensity = operational_intensity(flops, bytes_)
+        roofline_cases.append({
+            "name": name,
+            "input": {"flops": flops, "bytes": bytes_, "peak_flops": peak_flops, "bandwidth": bandwidth},
+            "expected": {
+                "intensity": intensity,
+                "attainable_flops": attainable_flops(intensity, peak_flops, bandwidth),
+                "ridge_point": ridge_point(peak_flops, bandwidth),
+            },
+        })
     return {
         "prng.json": _dump(_doc(prng_cases)),
         "kv_cache.json": _dump(_doc(kv_cases)),
+        "roofline.json": _dump(_roofline_doc(roofline_cases)),
     }
 
 
