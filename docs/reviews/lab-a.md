@@ -106,3 +106,88 @@ uv run pytest -m "not gpu": rc=0, "238 passed in 10.78s"
 - 시작: 2026-12-15 02:35 UTC 경(가장 이른 작업 산물인 PyPI 조회 파일이 02:37 UTC).
 - 끝: 2026-12-15 02:44 UTC 경, 보고서 커밋 직전. 하트비트는 커밋 뒤에 한 번 쓴다.
 - 끊긴 턴 수: 0.
+
+## 리뷰 r1 (적대적 리뷰)
+
+- 리뷰어: 모델 Ornith 1.5 122B. 기준 `d010423` → 끝 `03732c1`. 새 clone은 `$HOME/tmp/kb-F42-review-1`에서 만들고 저자 트리는 읽기만 했다. 시험과 뮤턴트는 모두 컨테이너 `mie:lab-a`에서 돌렸다.
+- 판정: **APPROVE**. HIGH 없음, 기준 안 MEDIUM 없음. 아래 LOW/INFO는 지적이 아니라 기록이다.
+
+### (1) 메모 2.2절 RED 시험 7개 — 단언 대조 (통과)
+
+7개 모두 메모 2.2절 표의 이름과 단언대로 존재하고, GREEN 이미지에서 전부 통과한다.
+
+| 시험 | 메모 단언 | 구현 확인 |
+|---|---|---|
+| test_resolve_accepts_key_and_repo | 키와 repo 이름이 같은 ModelSpec을 돌려준다 | by_key==by_repo와 key·repo·revision·config_only를 단언 (test_models.py:25) |
+| test_snapshot_uses_pinned_revision | huggingface_hub 호출에 models.toml revision이 그대로 넘어간다 | snapshot_download를 가짜로 바꿔 calls[0]["revision"]을 단언 (:35) |
+| test_unknown_model_is_error | 목록에 없는 모델은 내려받지 않고 실패한다 | resolve·snapshot 모두 ValueError, download 시도를 AssertionError로 잡음 (:51) |
+| test_write_table_has_only_columns_and_rows | 쓴 JSON의 키가 {"columns","rows"}뿐 | set(doc)=={"columns","rows"} (test_report.py:30) |
+| test_table_path_uses_evidence_table_dir | EVIDENCE_TABLE_DIR 아래 이름 그대로 쓴다 | table_path==tmp_path/이름 (:14) |
+| test_table_path_rejects_separator_or_missing_env | 이름에 /가 있거나 환경 변수가 없으면 오류 | "a/b.json"·"../a.json"·env 제거 (:19) |
+| test_ci_downloads_pinned_model | ci.yml에 내려받기 단계가 있고 models.toml revision을 쓴다 | snapshot import·revision 미하드코딩·hashFiles('models.toml')·pytest보다 앞 (:63) |
+
+RED 커밋 `394216f`는 시험 파일 두 개만 추가했고(구현 미추가라 수집 오류), GREEN 커밋 `4ca947f`가 mie/models.py·mie/report.py와 ci.yml·pyproject.toml·uv.lock을 더해 통과시켰다. RED→GREEN 순서가 맞다. 실측으로 `uv run pytest tests/test_models.py tests/test_report.py -v`를 돌려 7개 모두 PASSED를 확인했다.
+
+### (2) 뮤턴트 5종 — 전부 죽는다 (rc=1)
+
+각 뮤턴트를 이미지 파일 위에 마운트해 대상 시험만 돌렸다. 다섯 모두 죽는다.
+
+| 뮤턴트 | 변경 | 대상 시험 | 실패 사유 |
+|---|---|---|---|
+| M1 | snapshot이 revision을 넘기지 않음 | test_snapshot_uses_pinned_revision | KeyError: 'revision' |
+| M2 | resolve가 raise하지 않아 모르는 모델도 내려받음 | test_unknown_model_is_error | DID NOT RAISE ValueError |
+| M3 | write_table이 다른 키(schema)를 더 씀 | test_write_table_has_only_columns_and_rows | {'columns','rows','schema'} != {'columns','rows'} |
+| M4 | table_path가 구분자를 허용함 | test_table_path_rejects_separator_or_missing_env | DID NOT RAISE ValueError |
+| M5 | ci.yml 내려받기 단계(1d)를 지움 | test_ci_downloads_pinned_model | 'from mie.models import snapshot' not in ci |
+
+실측은 명시적 리터럴 마운트로만 신뢰할 수 있었다. 셸 함수로 `-v "$host:$ctpath:ro"`를 연결하면 zsh가 `$ctpath` 뒤의 `.py:ro`를 망가뜨려(마운트 목적경로가 `/app/mie/modelso`가 됨) 원본으로 돌아간 것처럼 "passed"가 나왔다. 리터럴 경로로 다시 돌리니 다섯 모두 rc=1로 죽었다. 시험 자체는 뮤턴트를 잡는다.
+
+### (3) 이미지 import + torch CPU 휠 — 통과
+
+`docker run mie:lab-a uv run python -c "import torch, transformers, tokenizers, safetensors, huggingface_hub"`은 rc=0으로 메모 7.1 A 완료 기준을 충족한다. torch는 `2.15.0+cpu`이고 `torch.version.cuda`는 `None`이라 CPU 휠임を確認했다. transformers 5.25.0과 huggingface_hub 2.5.0도 이미지에서 설치되어 import에 성공한다.
+
+### (4) 결정 Q3 — transformers dev 그룹 (기준 안에서 다룸, 지적 아님)
+
+transformers는 pyproject.toml:27에서 dev 그룹에 있다. 메모 2.1절은 ch01 태그에서는 본 의존성이어야 한다고 하고, 이것은 결정 Q3·ch01 티켓의 사안이라 F42 범위(메모 2절) 밖이다. 저자 보고서「넘릴 것」에도 정확히 적혀 있다. dev 그룹은 `uv sync`가 기본으로 설치하므로 이미지 import 검사에 지장이 없다((3)에서 확인). 그러므로 F42 시점의 dev 그룹 배치는 메모 권장안대로고 기준 안이다.
+
+### (5) 고정 버전의 PyPI 게시 경과 — 전부 2주 이상, 그리고 적격 중 최신
+
+PyPI JSON API로 2026-12-15에 다시 확인했다. 저자는 각 패키지마다 게시 2주 이상 남은 최신 비프리릴스를 골랐다.
+
+| 패키지 | 고정 | 게시일 | 경과 | 비고 |
+|---|---|---|---|---|
+| torch | 2.15.0 | 2026-10-28 | 48일 | 메모와 같음, cpu 색인 |
+| transformers | 5.25.0 | 2026-12-01 | 14일 | 5.25.1(12-02, 13일)은 2주 미만이므로 제외 — 적격 중 최신 |
+| tokenizers | 0.23.3 | 2026-10-09 | 67일 | 1.0.0rc5는 프리릴스라 제외 |
+| safetensors | 0.8.0 | 2026-06-09 | 189일 | 0.9.0rc1은 프리릴스라 제외 |
+| huggingface-hub | 2.5.0 | 2026-11-26 | 19일 | 2.6.0(12-04, 11일)은 2주 미만이므로 제외 — 적격 중 최신 |
+
+메모와 설치본의 버전 차이(티켓 규칙대로 기록): 메모 2.1은 transformers 5.27.1·huggingface-hub 2.7.0을 권장했으나, 둘 다 게시 2주 미만(5.27.1은 12-11, 2.7.0은 12-10)이라 티켓 기준을 어긴다. 설치본(pyproject.toml:27·:16)의 5.25.0·2.5.0이 더 보수적이고 티켓 기준을 맞춘다. 그래서 설치본이 옳고 지적 대상이 아니다. 네 고정 버전이 transformers 요구 범위(tokenizers<0.24,>=0.23.1·safetensors>=0.8.0·huggingface-hub>=2.4.0) 안에 있음도 확인했다.
+
+### (6) pytest 2회 + make_vectors --check — 통과
+
+이미지 `mie:lab-a`, README 재현 서식(`--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf`):
+
+- `uv run pytest -m "not gpu"` 1회차: rc=0, 238 passed (10.53s)
+- `uv run pytest -m "not gpu"` 2회차: rc=0, 238 passed (10.85s)
+- `uv run python sim/make_vectors.py --check`: rc=0
+- 전체 238개 중 7개가 이 티켓의 신규 시험이다.
+
+### LOW / INFO (지적 아님, 기록)
+
+- INFO: transformers 5.25.0은 경과가 정확히 14일(2주)로 기준의 경계선에 있다. 기준은 충족하고 가장 빠른 적격판이라 적절하다.
+- INFO: 저자 보고서「질문」의 메모 버전표 갱신 여부는 PL 결정 사안이지 코드 결함이 아니다.
+
+### 넘릴 것
+
+- ch01 태그에서 transformers를 본 의존성으로 옮길지(메모 Q3), `--table-out`에 write_table을 연결할지, config_only 처리는 ch04 Qwen 항목용 — 모두 저자 보고서와 같다.
+
+### merge 시 겹칠 파일
+
+- docs/reviews/lab-a.md: 이 리뷰 r1 절을 더해 커밋한다(여기서만).
+- 그 밖의 변경 파일(ci.yml, mie/models.py, mie/report.py, pyproject.toml, uv.lock, tests/test_models.py, tests/test_report.py)은 F42 범위라 ch01 등 다른 창과 겹치지 않는다.
+
+### 안 한 것 / 검증하지 못한 것
+
+- CI를 실제로 실행하지 못했다(push 금지). ci.yml은 test_ci_downloads_pinned_model(정적)과 M5 뮤턴트로만 확인했다. actions/cache·checkout의 SHA 고정 유효성은 태그 대조 보고서를 신뢰했다.
+- arm64/aarch64 CPU 휠은 색인 존재만 확인하고 설치·실행하지 않았다. macOS 해석은 lock 기록만 확인했다.
