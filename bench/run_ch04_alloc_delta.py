@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seq", type=int, required=True, help="생성할 토큰 수(프롬프트 길이)")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=30)
-    parser.add_argument("--json", action="store_true", help="마지막 줄에 record JSON 한 줄을 낸다(evidence run)")
+    parser.add_argument("--json", action="store_true", help="마지막 줄에 record JSON 한 줄을 낸다(증거 수집 도구가 읽는다)")
     args = parser.parse_args(argv)
 
     import torch
