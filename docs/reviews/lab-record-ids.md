@@ -90,8 +90,8 @@
 | ch04-kv-alloc-delta-qwen3-8b-gpu | measured | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json` | 이름만 붙임(미실행). `--seq <n>`은 메모 자리표시자 그대로 |
 | ch04-step-latency-qwen3-8b-cache-gpu | measured | 없음 | 명령 없음. 메모 명령의 `--device`가 설치본 CLI에 없음(메모와 설치본 차이 2) |
 
-합계: 33행 = 명령 있음 24 + 「없음」 9. kind: measured 24, computed 7,
-illustrative 2. computed 중 명령이 있는 6개를 컨테이너에서 모두 exit 0으로
+합계: 33행 = 명령 있음 24 + 「없음」 9. kind: measured 22, computed 9,
+   illustrative 2. computed 중 명령이 있는 6개를 컨테이너에서 모두 exit 0으로
 돌렸다(명령 없는 computed 3개는 돌릴 것이 없다).
 
 표에서 정한 것(메모가 고치지 않은 자리, 표의 note 열에도 적었다):
@@ -223,3 +223,91 @@ illustrative 2. computed 중 명령이 있는 6개를 컨테이너에서 모두 
 - 낮음 1: 보고서 93행 산문이 "kind: measured 24, computed 7"이라고 쓰지만,
   실제 데이터(33행 표와 `bench/records.toml`)는 measured 22, computed 9이다.
   보고서 안의 모순이다. 표와 시험은 맞고 산문 숫자만 잘못됐다.
+
+## 수정 1
+
+지시서: F69 수정 1. 독립 확인 r1에서 살아남은 뮤턴트 3개와 낮은 지적 1개를
+다루는 티켓이다. 브랜치 lab-record-ids에서 f356b79 위로 새 커밋만 올렸다.
+
+### 만든 것
+
+1. `tests/fixtures/memo_record_tables.md`(신규): 메모 표를 그대로 옮긴 고정
+   파일이다. series 01 문서의 ch01~ch04 레코드 표 4개(30행)와 메모 6.6절
+   ch04 표(11행)를 글자 그대로 옮겼고, 출처 파일 이름과 40자 커밋을 머리에
+   적었다. 메모 파일이 lab 저장소에 없으므로 고정 파일을 두는 것은 지시서
+   1번 항목이 정한 방식이다. 메모가 kind를 주지 않는 id 3개(책 확장안 신규)는
+   별도 목록으로 적었다.
+2. `tests/test_records.py`에 시험 3개를 더했다(4개 → 7개):
+   - `test_kinds_match_memo`: 고정 파일을 읽어 레코드마다 kind가 메모와 같은지
+     본다. id 대조(빠짐·남음 0)도 함께 본다.
+   - `test_columns_match_memo`: 메모가 열 이름을 정한 레코드 12개(ch04 11개 +
+     ch01-step-latency)의 열 이름과 개수를 본다. 형식이 스칼라인 레코드는 열이
+     빈 목록임을 본다. 「p95 또는 max」처럼 둘 중 하나인 열은 대체 목록으로 본다.
+   - `test_computed_table_commands_emit_table_columns`: computed이고
+     --table-out이 있는 명령 4개를 실제로 돌려 낸 뒤, 낸 표의 열 이름이 표의
+     columns와 같은지 본다. --json 스칼라 명령 2개는 비교할 표가 없다.
+
+커밋: `dd95f79`(RED, 시험만 추가), `71ceb55`(GREEN, 고정 파일 추가 + 파서
+보정). 새 커밋만 올리고 경로를 지정해 add했다. RED는 컨테이너에서 확인했다:
+RED 버전 시험 파일과 고정 파일 없이 돌리면 `2 failed, 5 passed`(exit 1,
+FileNotFoundError). 파서 보정 2곳은 RED를 만드는 과정에서 로컬 시험으로 잡아
+고쳤다: 「토큰열 일치」 같은 낱말 속 「열 」에 걸리지 않게 백틱 시작을 요구했고,
+「위 지연 표와 같은 열」이 앞의 스칼라 행 열을 물려받지 않게 목록 행만 앞 행으로
+추적하게 했다.
+
+### 컨테이너 시험
+
+이미지 `mie:lab-record-ids-fix1`을 이 브랜치 HEAD 71ceb55로 빌드했다(exit 0).
+HF 캐시는 호스트 것을 컨테이너에 마운트했다.
+
+- 시험 1회(전체): `uv run pytest -m "not gpu" -q` → exit 0,
+  `595 passed, 2 deselected in 95.47s`.
+- 시험 2회(전체): 같은 명령 → exit 0,
+  `595 passed, 2 deselected in 95.61s`.
+- `uv run python sim/make_vectors.py --check` → exit 0, 출력 없음.
+- 595 = 592(기존) + 3(새로 추가한 시험).
+
+### 뮤턴트 (독립 확인 r1의 살아남은 것 3개)
+
+이미지 /app 소스 위에 고친 `bench/records.toml`을 덮어마운트로 넣고
+`uv run pytest tests/test_records.py -q`를 돌렸다.
+
+1. kind computed→measured(ch01-fwd-flops): 죽었다. exit 1,
+   `test_kinds_match_memo` — `표 kind 'measured' != 메모 kind 'computed'`.
+2. 인자 --max-new-tokens 64→128(ch01-step-latency): 살았다. exit 0,
+   `7 passed`. 이유는 이 레코드가 measured이기 때문이다. 새 시험은 kind와 열만
+   메모와 대조하고, 명령을 실제로 돌리는 시험은 computed만 돌린다. measured
+   명령의 인자를 보는 시험은 없다. measured 명령은 run-experiment 절차에서
+   실제로 돌려 레코드를 만들 때 인자 오류가 드러난다(지시서 4번 항목이 예상한
+   경우).
+3. 열 p95→max(ch01-step-latency): 죽었다. exit 1,
+   `test_columns_match_memo` — `열 'max' != 메모 'p95'`.
+
+### 낮은 지적 1
+
+93행 산문 「kind: measured 24, computed 7」을 실제 표와 맞게 「measured 22,
+computed 9」로 고쳤다. illustrative 2는 그대로이고 합계는 33이다.
+
+### 메모가 정하지 않은 자리 (대조에서 빠진 것)
+
+- kind: 책 확장안 신규 id 3개(ch01-sampling-dist-test-cpu,
+  ch02-gqa-equivalence-cpu, ch03-warmup-effect-cpu)는 어떤 메모 표에도 kind가
+  없어서 대조에서 빠진다. 고정 파일에 목록으로 적었다. 이 3개의 kind 뮤턴트는
+  잡지 못한다.
+- 열: 메모가 열 이름을 정한 것은 ch04 11개와 ch01-step-latency 1개뿐이다.
+  ch01~ch03의 나머지 레코드는 메모가 열을 정하지 않았으므로(위 「넘길 것」 3)
+  열 대조 대상이 아니다.
+- computed 스칼라 명령 2개(--json)는 표를 내지 않아 열을 비교할 것이 없다.
+
+### 안 한 것
+
+- `mie/` 동작은 바꾸지 않았다. 표와 메모가 실제로 다른 곳은 없었고 따라서
+  멈출 조건에 걸리지 않았다.
+- `--device`는 만들지 않았다(PL 결정 2대로 「없음」 유지).
+- measured 명령은 돌리지 않았다(이름만 붙인 상태).
+
+### 수정 1에서 겹칠 파일
+
+`tests/test_records.py`(수정), `tests/fixtures/memo_record_tables.md`(신규),
+`docs/reviews/lab-record-ids.md`(이 보고서). 다른 브랜치가 이 경로를
+건드리지 않는 한 겹치지 않는다.
