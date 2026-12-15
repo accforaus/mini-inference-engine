@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 1e-12,
+    "rel": 1e-12
+  },
+  "cases": [
+    {
+      "name": "apply-temperature-0.5",
+      "case": "apply_temperature",
+      "input": {
+        "logits": [
+          1.5,
+          -2.0,
+          0.25,
+          3.0
+        ],
+        "temperature": 0.5
+      },
+      "expected": {
+        "logits": [
+          3.0,
+          -4.0,
+          0.5,
+          6.0
+        ]
+      }
+    },
+    {
+      "name": "apply-temperature-2.0",
+      "case": "apply_temperature",
+      "input": {
+        "logits": [
+          1.5,
+          -2.0,
+          0.25,
+          3.0
+        ],
+        "temperature": 2.0
+      },
+      "expected": {
+        "logits": [
+          0.75,
+          -1.0,
+          0.125,
+          1.5
+        ]
+      }
+    },
+    {
+      "name": "top-k-2",
+      "case": "top_k_filter",
+      "input": {
+        "logits": [
+          0.5,
+          3.0,
+          1.0,
+          2.0
+        ],
+        "k": 2
+      },
+      "expected": {
+        "logits": [
+          null,
+          3.0,
+          null,
+          2.0
+        ]
+      }
+    },
+    {
+      "name": "top-k-1-tie",
+      "case": "top_k_filter",
+      "input": {
+        "logits": [
+          2.0,
+          2.0,
+          1.0
+        ],
+        "k": 1
+      },
+      "expected": {
+        "logits": [
+          2.0,
+          2.0,
+          null
+        ]
+      }
+    },
+    {
+      "name": "top-k-all",
+      "case": "top_k_filter",
+      "input": {
+        "logits": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "k": 3
+      },
+      "expected": {
+        "logits": [
+          1.0,
+          2.0,
+          3.0
+        ]
+      }
+    },
+    {
+      "name": "top-p-half-uniform",
+      "case": "top_p_filter",
+      "input": {
+        "logits": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "p": 0.5
+      },
+      "expected": {
+        "logits": [
+          null,
+          null,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "top-p-0.9",
+      "case": "top_p_filter",
+      "input": {
+        "logits": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "p": 0.9
+      },
+      "expected": {
+        "logits": [
+          null,
+          1.0,
+          2.0,
+          3.0
+        ]
+      }
+    },
+    {
+      "name": "top-p-tiny",
+      "case": "top_p_filter",
+      "input": {
+        "logits": [
+          0.5,
+          3.0,
+          1.0,
+          2.0
+        ],
+        "p": 1e-09
+      },
+      "expected": {
+        "logits": [
+          null,
+          3.0,
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "name": "sample-index-u-0.0",
+      "case": "sample_index",
+      "input": {
+        "probs": [
+          0.2,
+          0.3,
+          0.4,
+          0.1
+        ],
+        "u": 0.0
+      },
+      "expected": {
+        "index": 0
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    },
+    {
+      "name": "sample-index-u-0.35",
+      "case": "sample_index",
+      "input": {
+        "probs": [
+          0.2,
+          0.3,
+          0.4,
+          0.1
+        ],
+        "u": 0.35
+      },
+      "expected": {
+        "index": 1
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    },
+    {
+      "name": "sample-index-u-0.9",
+      "case": "sample_index",
+      "input": {
+        "probs": [
+          0.2,
+          0.3,
+          0.4,
+          0.1
+        ],
+        "u": 0.9
+      },
+      "expected": {
+        "index": 3
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    },
+    {
+      "name": "sample-seed-0",
+      "case": "sample",
+      "input": {
+        "logits": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "temperature": 1.0,
+        "top_k": null,
+        "top_p": null,
+        "seed": 0
+      },
+      "expected": {
+        "index": 2
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    },
+    {
+      "name": "sample-seed-42-top-k-2",
+      "case": "sample",
+      "input": {
+        "logits": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "temperature": 1.0,
+        "top_k": 2,
+        "top_p": null,
+        "seed": 42
+      },
+      "expected": {
+        "index": 3
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    },
+    {
+      "name": "sample-seed-7-top-p-0.8",
+      "case": "sample",
+      "input": {
+        "logits": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "temperature": 0.8,
+        "top_k": null,
+        "top_p": 0.8,
+        "seed": 7
+      },
+      "expected": {
+        "index": 2
+      },
+      "tolerance": {
+        "abs": 0,
+        "rel": 0
+      }
+    }
+  ]
+}
