@@ -41,8 +41,8 @@ def test_median_even_n():
     # 짝수 n에서 가운데 두 값의 평균. 정렬 후 5번째·6번째는 5와 6이다.
     s = summarize([100, 1, 2, 3, 4, 5, 6, 7, 8, 9])
     assert s.median == 5.5
-    # 정렬하면 가운데 두 값은 15와 16
-    s2 = summarize(list(range(1, 16)) + [100])
+    # 16개 표본에서 가운데 두 값(8번째·9번째)은 15와 16이다.
+    s2 = summarize([20, 30, 40, 50, 60, 70, 80, 15, 16, 1, 2, 3, 4, 5, 6, 7])
     assert s2.median == 15.5
 
 
@@ -110,22 +110,27 @@ def _repeats(repeat_count: int, steps: int, base_ns: int = 1000):
 
 
 def test_position_table_columns_and_order():
-    # n=30이면 열이 position, mode, n, median, p95다.
+    # 모든 행의 n이 30 이상이면 열이 position, mode, n, median, p95다.
     t30 = position_table(
-        {"a": _repeats(30, 3), "b": _repeats(12, 3)},
+        {"a": _repeats(30, 3), "b": _repeats(30, 3)},
         first_position=10,
     )
     assert t30["columns"] == ["position", "mode", "n", "median", "p95"]
     rows = t30["rows"]
     # 행 순서는 position 오름차순, 그 안에서 mode를 준 순서다.
-    assert [row[0] for row in rows] == [10, 11, 12, 10, 11, 12]
+    assert [row[0] for row in rows] == [10, 10, 11, 11, 12, 12]
     assert [row[1] for row in rows] == ["a", "b", "a", "b", "a", "b"]
     # n 열은 그 행의 mode 반복 수다.
-    assert rows[0][2] == 30 and rows[1][2] == 12
+    assert all(row[2] == 30 for row in rows)
     # 값은 ms다. mode "a"의 position 10 단계 표본은 (r*3+0)*1000+500 ns 이다.
     a_col = [(r * 3 + 0) * 1000 + 500 for r in range(30)]
     assert rows[0][3] == pytest.approx(statistics.median(a_col) / 1e6)
-    assert rows[0][4] == pytest.approx(sorted(a_col)[28] / 1e6)  # r=29
+    assert rows[0][4] == pytest.approx(sorted(a_col)[28] / 1e6)  # nearest-rank r=29
+    # 행 하나라도 n이 30 미만이면(n=12) 마지막 열이 max다.
+    tmix = position_table({"a": _repeats(30, 2), "b": _repeats(12, 2)}, first_position=1)
+    assert tmix["columns"][-1] == "max"
+    b_col = [(r * 2 + 0) * 1000 + 500 for r in range(12)]  # step 0, mode b
+    assert tmix["rows"][1][4] == pytest.approx(max(b_col) / 1e6)
     # n=10이면 마지막 열이 max다.
     t10 = position_table({"a": _repeats(10, 2)}, first_position=1)
     assert t10["columns"] == ["position", "mode", "n", "median", "max"]
