@@ -70,3 +70,35 @@
 - GitHub Actions 실제 실행은 못 돌렸다(로컬 컨테이너에서 같은 서식으로 대체). 4단계는 태그 push에서만 도므로 태그 검증은 태그 때다.
 - GPU 시험은 추가·변경하지 않았고 `-m gpu` 시험은 실행하지 않았다(전수는 `-m "not gpu"`로 돌려 2개가 deselected로 빠진다).
 - 뮤턴트는 티켓이 지정한 두 개만 돌렸다.
+
+## 독립 확인 r1
+
+이 절은 지시서 F82에 따라 별개 사본에서 실측과 뮤턴트로 확인한 결과다. 확인은 `$HOME/tmp/` 아래 새 사본(끝 커밋 `542b59a`)과 새로 빌드한 컨테이너 이미지에서 했고, 저자 트리는 이 절을 더하기 전까지 읽기만 했다.
+
+**범위.** `git diff --name-only 04a2464 542b59a`는 네 파일(`.github/workflows/ci.yml`, `docs/reviews/lab-tok.md`, `tests/test_ci_and_docs.py`, `tests/test_readme_chapter_table.py`)이다. 허용 경로 밖 변경은 없다. 커밋은 `3e74d2a`(RED), `9d56e0f`(GREEN), `542b59a`(보고서) 세 개다.
+
+**메모 대조.** 메모 3.6절의 「실습 명령 3단계(책 확장안의 `mie tokenize`)가 CI 4단계에서 종료 코드 0」과 설치본 `mie/cli.py`의 파서(`tokenize`, `--text` 필수, `--model` 기본 `smollm2-135m`, `--show-ids`)가 일치한다. F82는 새 Python 함수나 시그니처를 만들지 않는다. CI 4단계의 tokenize 줄을 정규화한 값 `mie tokenize --text "<예문>"`은 README ch01 행의 같은 명령과 같고 `README_ONLY`에는 tokenize가 없다. 새 시험 `test_ci_step4_runs_ch01_tokenize`는 주석이 아닌 tokenize 줄이 하나이며 `--text`를 포함하는지 단언한다.
+
+**컨테이너 전수.** 끝 커밋 `542b59a`에서 `uv run pytest -m "not gpu" -q`를 두 번 돌렸다. 두 번 모두 `1 failed, 630 passed, 2 deselected`(exit 1, 107.93s/102.72s)였다. 실패는 `tests/test_public_docs.py::test_no_private_document_references` 하나이고, 이 보고서 11행과 17행의 비공개 문서 표기가 공개 문서 금지 표기에 걸린다. `uv run python sim/make_vectors.py --check`는 exit 0이다.
+
+**CI 4단계.** 4단계 명령 14개(새 tokenize 포함)를 CI와 같은 서식(`--user`, `HOME=/tmp`, `HF_HOME=/hf`, HF 캐시 마운트)으로 컨테이너 이미지에서 처음부터 끝까지 한 번 돌려 전체 exit 0을 확인했다. tokenize는 `n_tokens: 8`을 출력했고, ch01 pytest는 `29 passed`, ch04 pytest는 `53 passed, 580 deselected`였다.
+
+**뮤턴트.** 새 사본에서 뮤턴트 8개(지정 2개와 확인 중 고른 6개)를 넣고 `tests/test_ci_and_docs.py`와 `tests/test_readme_chapter_table.py`(17시험)로 각각 돌렸다. 8개 모두 죽었다.
+
+| 뮤턴트 | 변경 | 결과 |
+|---|---|---|
+| A(지정) | ci.yml 4단계 tokenize run 줄 삭제 | 3 failed, 14 passed |
+| B(지정) | README ch01 행 `--text` → `--sentence` | 3 failed, 14 passed |
+| C | ci.yml tokenize `--text` → `--sentence` | 3 failed, 14 passed |
+| D | ci.yml tokenize 줄을 ch01 pytest 뒤로 이동 | 2 failed, 15 passed |
+| E | ci.yml tokenize 줄 중복 | 3 failed, 14 passed |
+| F | ci.yml tokenize run 줄 주석 처리 | 3 failed, 14 passed |
+| G | README ch01 행 tokenize 명령 삭제 | 2 failed, 15 passed |
+| H | ci.yml tokenize 예문 자리표시자 변경 | 2 failed, 15 passed |
+
+**지적.**
+
+- 높음 1: 끝 커밋에서 전수 시험이 실패한다(`1 failed, 630 passed`, exit 1). `docs/reviews/lab-tok.md` 11행과 17행의 비공개 문서 표기가 `tests/test_public_docs.py`의 공개 문서 금지 표기에 걸린다. 저자 보고서의 「631 passed」는 보고서 커밋 전에 잰 값이라 끝 커밋 상태와 다르다. 해당 두 줄을 허용 표현으로 고치고 보고서 커밋 뒤 전수 시험을 다시 잰다.
+- 낮음 1: 이 보고서 3행과 25행 등에 내부 절차 낱말과 저장소 밖 임시 경로가 남아 있다. 자동 시험은 잡지 않지만 공개 문서에 사내 절차와 도구 이름을 남기지 않는 규율에 맞춰, 새로 쓸 때는 `$HOME/tmp/ 아래 사본`처럼 적는다.
+
+**결론.** CHANGES. 지정 뮤턴트 2개와 추가 6개는 모두 죽고, CI 4단계 전체 실행과 벡터 대조는 exit 0이며 허용 경로 밖 변경은 없지만, 끝 커밋의 전수 시험이 공개 문서 금지 표기 때문에 실패한다. 이 절을 더한 뒤 커밋에서도 같은 실패가 유지되는지 확인한다.
