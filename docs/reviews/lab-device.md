@@ -83,3 +83,51 @@
 
 - `mie/cli.py`, `mie/generate.py`, `mie/kv/contiguous.py`, `mie/model/layers.py`, `mie/model/transformer.py`, `mie/weights.py`, `bench/run_ch04_alloc_delta.py`, `bench/records.toml`, `README.md`, `tests/test_ch04_cache_impl.py`, `tests/test_ch04_qwen3_min.py`, `tests/test_ch04_device.py`(신규), `docs/reviews/lab-device.md`(신규).
 - `mie/generate.py`의 시각 측정 순서와 `mie/cli.py`의 generate 해석기는 ch05 이후 장치 티켓(`mie bench --device`)과 붙을 일이 많은 파일이다.
+## 독립 확인 r1
+
+- 확인한 끝 SHA는 `9378775`이고, 새 사본을 `$HOME/tmp/` 아래에 만들어 확인했다. 대상 작업 트리는 이 보고서를 커밋하기 전까지 고치지 않았다.
+- 시작 `a0e8912`부터 끝 `9378775`까지 바뀐 파일은 13개이며 모두 티켓이 다루라고 한 파일이다. `Dockerfile`, `Dockerfile.gpu`, `pyproject.toml`, `uv.lock`, CI 파일은 바뀌지 않았다(0개).
+- 기존 CPU 시험의 허용 오차와 기대값은 바뀌지 않았다(`tests/test_ch04_cache_impl.py`는 적재 함수 가짜 인자와 `device` 속성만 더했고, `tests/test_ch04_qwen3_min.py`는 티켓이 시킨 GPU 단언만 바꿨다).
+- RED 재현: `a0e8912`에 RED 커밋 `4837319`의 `tests/test_ch04_device.py`만 얹어 컨테이너에서 돌린 결과 `20 failed, 3 passed, 3 deselected`로 저자 기록과 같았다.
+- 배경 A 재현: meta로 올린 가중치로 만든 모델에 `.to("cpu")`를 불러도 `embed_weight`와 `blocks[0].q_weight`가 meta 그대로이고 `named_parameters()`·`named_buffers()`가 모두 0개였다. 배경 B 재현: `rope_cos_sin(torch.arange(4, device="meta"), 8, 10000.0, ...)`가 장치 불일치 오류(`RuntimeError`)를 냈다. 배경 C 확인: 기준 `bench/run_ch04_alloc_delta.py`의 `run()`이 캐시 없이 `model(ids)`만 부르고 결과를 버리는 것을 diff로 확인했다.
+- CPU 이미지(Dockerfile로 새로 빌드): `pytest -m "not gpu"`를 `OMP_NUM_THREADS=1`로 `661 passed, 5 deselected`(exit 0, 144초), `OMP_NUM_THREADS=4`로 `661 passed, 5 deselected`(exit 0, 123초) 확인했다. `python sim/make_vectors.py --check`는 exit 0이었다.
+- GPU 이미지(Dockerfile.gpu로 새로 빌드, `--device nvidia.com/gpu=2`만 사용, 모델 캐시 `-e HF_HOME=/hf -v $HOME/tmp/kb-hf:/hf`): 실행 전후 2번 사용량이 모두 0 MiB였고 0·1·3번 사용량은 전후 그대로였다.
+  - `pytest -m gpu tests/test_ch03_gpu.py tests/test_ch04_device.py -v`: `4 passed, 23 deselected`(exit 0). CPU fp32와 prefill argmax가 일치했고 decode 8토큰 출력도 일치했다. 할당 증가량 중앙값은 1474560 B, KV 공식값은 1474560 B, 비는 1.000이었다.
+  - `--device` 없이 `pytest -m gpu tests/test_ch04_device.py`: `3 skipped, 23 deselected`(exit 0)로 skipped였다.
+  - GPU 이미지에서 `mie generate --model smollm2-135m --device cuda --cache --max-new-tokens 8`은 exit 0이었다. CPU 이미지에서 같은 명령은 exit 1과 stderr 한 줄「cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)」을 냈다.
+- 기존 Qwen3-8B GPU 시험(`test_alloc_delta_close_to_formula_gpu`)은 티켓 지시대로 실행하지 않았다.
+
+### 지정 뮤턴트 8개
+
+새 사본에 직접 넣고 컨테이너에서 돌린 뒤 매번 되돌렸다. 8개 모두 죽었다.
+
+| # | 뮤턴트 | 결과 |
+|---|---|---|
+| 1 | `load_weights`가 `device`를 무시(`.to(device)` 제거) | 죽음 — `test_load_weights_moves_to_meta_and_shares_tied_embedding` 실패, `1 failed, 22 passed, 3 deselected` |
+| 2 | `rope_cos_sin`에서 `inv_freq.to(positions.device)` 제거 | 죽음 — `test_rope_cos_sin_follows_positions_device` 실패, `1 failed, 22 passed, 3 deselected` |
+| 3 | prealloc 저장소의 `device=self._device` 제거 | 죽음 — `test_prealloc_cache_on_meta` 실패, `1 failed, 22 passed, 3 deselected` |
+| 4 | cuda 불가일 때 CPU로 바꿔 계속 | 죽음 — cuda 불가 시험 8조합 실패, `8 failed, 15 passed, 3 deselected` |
+| 5 | 시작 시각 앞 동기화 삭제 | 죽음 — 동기화 순서 시험 2개 실패, `2 failed, 21 passed, 3 deselected` |
+| 6 | 사용 가능 검사를 모델 적재 뒤로 이동 | 죽음 — 적재 미호출·이유 한 줄 단언 실패(`test_cli_generate_device_cuda_unavailable_errors` 8조합), `8 failed, 15 passed, 3 deselected` |
+| 7 | 할당 측정 `run()`에서 캐시를 빼고 `model(ids)`만 부름 | 죽음 — GPU 시험 실패, `할당 증가량 0.0 B < KV 공식값 1474560 B` |
+| 8 | 묶인 임베딩을 `.clone()`으로 따로 올림 | 죽음 — `test_load_weights_moves_to_meta_and_shares_tied_embedding`·`test_load_weights_default_device_cpu` 실패, `2 failed, 21 passed, 3 deselected` |
+
+### 자체 뮤턴트 6개
+
+| # | 뮤턴트 | 결과 |
+|---|---|---|
+| 9 | `decode_step`이 `cache.device` 대신 cpu 사용 | 죽음 — `test_decode_step_uses_cache_device` 실패, `1 failed` |
+| 10 | `run_interleaved`가 `model.device` 대신 cpu 사용 | 죽음 — `test_run_interleaved_uses_model_device` 실패, `1 failed` |
+| 11 | `teacher_forced_logits`가 `model.device` 대신 cpu 사용 | 죽음 — `test_teacher_forced_logits_uses_model_device` 실패, `1 failed` |
+| 12 | `append`의 장치 불일치 검사 삭제 | 죽음 — `test_cache_append_device_mismatch_errors` 실패, `1 failed` |
+| 13 | 끝 시각 앞 동기화 삭제 | 죽음 — 동기화 순서 시험 2개 실패, `2 failed` |
+| 14 | CLI `--device` 기본값을 cuda로 | 죽음 — `test_cli_generate_device_default_cpu` 실패, `1 failed` |
+
+### 고칠 점
+
+- 높음: 없음.
+- 중간: 없음.
+- 낮음:
+  1. 메모 6.3절은 `test_cli_generate_device_default_cpu`와 `test_cli_generate_device_cuda_unavailable_errors`를 `tests/test_ch04_qwen3_min.py`에 두도록 적었는데 저자는 새 `tests/test_ch04_device.py`에 두었다. 시험 이름과 단언은 메모와 같고 기존 `test_alloc_delta_cuda_unavailable_errors`도 그대로 있으므로 동작 영향은 없다.
+  2. 저자 보고의 「넘길 것」에 있던 뮤턴트 7 해석은 실측으로 정리됐다. 「로짓을 놓은 뒤」를 로짓 참조를 놓는 뜻으로 구현했고, 그 상태에서 뮤턴트 7은 `0.0 B`로 죽었다. 이 해석을 그대로 두면 된다.
+- 「넘길 것」의 나머지 항목(GREEN 커밋 메시지의 일본어 «までに» 오타, README `--device` 위치, `--engine hf` cuda 경로 시험 범위, Qwen3-8B GPU 시험 미실행, `append`의 k·v 모두 검사, 메모 6.2절의 `device` 인자 추가)은 티켓 범위 안의 처리로 확인했다.
