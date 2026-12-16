@@ -134,11 +134,13 @@ README_ROW_COMMANDS = {
 }
 
 CI_STEP4_COMMANDS = [
-    # ch01: 1단계 생성, 2단계 온도 0 두 실행의 stdout 비교, 3단계 pytest 두 파일.
+    # ch01: 1단계 생성, 2단계 온도 0 두 실행의 stdout 비교,
+    # 3단계 책 확장안 tokenize(메모 3.6절, F82)와 pytest 두 파일.
     "mie generate --temperature 0 --seed 0 --show-ids",
     "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt",
     "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt",
     "diff /tmp/gen-a.txt /tmp/gen-b.txt",
+    'mie tokenize --text "<예문>"',
     "pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py",
     # ch02: 2단계 mie 생성, 3단계 어텐션 표.
     "mie generate --engine mie --temperature 0",
@@ -157,9 +159,8 @@ CI_STEP4_COMMANDS = [
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.
 README_ONLY = [
-    # CI 4단계에 없다: tokenize는 메모 3.6절 해석 차이(lab-readme 보고서 LOW 6),
-    # 두 pytest 행은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
-    'mie tokenize --text "<예문>"',
+    # CI 4단계에 없다: 두 pytest 행은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
+    # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
 ]

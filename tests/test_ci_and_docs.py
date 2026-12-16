@@ -76,6 +76,15 @@ def test_ci_step4_runs_ch01_exercises():
     # ch02 실습 2·3단계는 이제 4단계에 있다(티켓 F71). 부재 단언은 test_ci_step4_runs_ch02_exercises가 대체한다.
 
 
+def test_ci_step4_runs_ch01_tokenize():
+    # 메모 3.6절(티켓 F82): ch01 실습 명령에는 책 확장안의 `mie tokenize`가 포함되고
+    # CI 4단계도 이를 실행한다. README ch01 행의 `mie tokenize --text "<예문>"`와 같은 서식.
+    lines = _ci_step4_section()
+    tok = [ln for ln in lines if "mie tokenize" in ln and not ln.lstrip().startswith("#")]
+    assert len(tok) == 1, tok
+    assert "--text" in tok[0], tok[0]
+
+
 def test_ci_step4_runs_ch02_exercises():
     # 실습 표(series 01-llm-inference.md, ch02 실습 절차): 2단계 mie generate --engine mie, 3단계 mie attn-dump.
     # 1단계(ch02 HF 대조 pytest)는 2단계 pytest -m "not gpu"가 이미 돌린다(tests/test_ch02_model_vs_hf.py는 gpu 아님).
