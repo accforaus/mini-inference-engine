@@ -1,6 +1,6 @@
 # F82 보고서: lab CI 4단계에 ch01 `mie tokenize` 실습 명령 추가 (lab-tok 브랜치)
 
-티켓: F82. 시작 커밋 `04a2464`(lab main, F81 병합). 이 브랜치에서 RED→GREEN 커밋으로 완료했다. 리뷰는 PL이 다른 창에 맡긴다.
+티켓: F82. 시작 커밋 `04a2464`(lab main, F81 병합). 이 브랜치에서 RED→GREEN 커밋으로 완료했다. 리뷰는 별도 리뷰 창에서 맡긴다.
 
 ## 저자 절
 
@@ -8,13 +8,13 @@
 
 | # | 할 일 | 내용 | 커밋 |
 |---|---|---|---|
-| 1 | CI 4단계에 tokenize 추가 | `.github/workflows/ci.yml` 4단계의 ch01 블록 안, 2단계(diff)와 3단계(pytest) 사이에 `run uv run mie tokenize --text "<예문>"`를 넣었다. 주석은 「ch01 실습 3단계(책 확장안, 메모 3.6절)」로 적었다. 근거: 메모 3.6절 「실습 명령 3단계(설계서 ch01 실습 표 + 책 확장안의 `mie tokenize`)가 CI 4단계에서 종료 코드 0」, README ch01 행의 명령 순서(generate→tokenize→pytest)와 같은 위치 | 9d56e0f |
+| 1 | CI 4단계에 tokenize 추가 | `.github/workflows/ci.yml` 4단계의 ch01 블록 안, 2단계(diff)와 3단계(pytest) 사이에 `run uv run mie tokenize --text "<예문>"`를 넣었다. 주석은 「ch01 실습 3단계(책 확장안, 메모 3.6절)」로 적었다. 근거: 메모 3.6절 「실습 명령 3단계(설계 메모 ch01 실습 표 + 책 확장안의 `mie tokenize`)가 CI 4단계에서 종료 코드 0」, README ch01 행의 명령 순서(generate→tokenize→pytest)와 같은 위치 | 9d56e0f |
 | 2 | RED 시험 | `tests/test_ci_and_docs.py`에 `test_ci_step4_runs_ch01_tokenize`를 추가했다: 4단계 섹션에서 주석이 아닌 `mie tokenize` run 줄이 정확히 한 개 있고 `--text`를 포함하는지 단언 | 3e74d2a(시험), 9d56e0f(GREEN에서 통과) |
 | 3 | F81 기준 목록 갱신 | `tests/test_readme_chapter_table.py`의 `CI_STEP4_COMMANDS`에 `'mie tokenize --text "<예문>"'`(diff 뒤, pytest 앞)을 추가하고, `README_ONLY`에서 tokenize 항목을 뺐다. 예외 목록의 나머지 두 pytest 행(ch02 HF 대조, ch03 pytest)은 CI 2단계 전체 pytest가 덮으므로 그대로 둔다 | 9d56e0f |
 
 ### 단계 번호 해석
 
-주석 번호를 「3단계」로 적은 이유: 메모 3.6절이 tokenize를 「실습 명령 3단계(설계서 ch01 실습 표 + 책 확장안의 `mie tokenize`)」에 묶었고, 설계서(series/01-llm-inference.md) ch01 실습 절차 표에는 tokenize가 없는 별개 명령(책 확장안 01-1 행)이라 기존 1·2단계 번호와 겹치지 않는 3단계로 두었다. 기존 pytest 줄의 「ch01 실습 3단계」 주석은 그대로 두어, 3단계 주석이 둘로 보인다. 이 번호 선택은 티켓의 「주석으로 「ch01 실습 N단계」」 조항 안에서의 해석이며, 다른 번호를 원하면 주석만 고치면 된다(명령과 기준 목록은 바뀌지 않는다).
+주석 번호를 「3단계」로 적은 이유: 메모 3.6절이 tokenize를 「실습 명령 3단계(설계 메모 ch01 실습 표 + 책 확장안의 `mie tokenize`)」에 묶었고, 설계 메모(series/01-llm-inference.md) ch01 실습 절차 표에는 tokenize가 없는 별개 명령(책 확장안 01-1 행)이라 기존 1·2단계 번호와 겹치지 않는 3단계로 두었다. 기존 pytest 줄의 「ch01 실습 3단계」 주석은 그대로 두어, 3단계 주석이 둘로 보인다. 이 번호 선택은 티켓의 「주석으로 「ch01 실습 N단계」」 조항 안에서의 해석이며, 다른 번호를 원하면 주석만 고치면 된다(명령과 기준 목록은 바뀌지 않는다).
 
 ### 메모와 설치본이 다른 곳
 
@@ -22,23 +22,24 @@
 
 ## 뮤턴트 표 (지정 뮤턴트 2개)
 
-사본은 저장소 밖 `$HOME/tmp/kb-F82-mut/`에 두었다. 시험 범위는 `tests/test_ci_and_docs.py` + `tests/test_readme_chapter_table.py`(17시험)이고, 컨테이너 `mie-lab-tok-mutA`·`mie-lab-tok-mutB`에서 돌렸다.
+사본은 `$HOME/tmp/` 아래 임시 디렉터리에 두었다. 시험 범위는 `tests/test_ci_and_docs.py` + `tests/test_readme_chapter_table.py`(17시험)이고, 컨테이너 `mie-lab-tok-mutA`·`mie-lab-tok-mutB`에서 돌렸다.
 
 | 뮤턴트 | 변경 | 결과 |
 |---|---|---|
 | A | ci.yml 4단계에서 `run uv run mie tokenize --text "<예문>"` 줄 삭제 | 죽음: 3 failed(`test_ci_step4_runs_ch01_tokenize`, `test_ci_step4_commands_are_pinned`, `test_readme_and_ci_share_the_same_exercise_sequence`), 14 passed, exit 1 |
 | B | README ch01 행에서 `mie tokenize --text` → `--sentence` | 죽음: 3 failed(`test_exercise_commands_match_the_cli`, `test_readme_row_commands_are_pinned`, `test_readme_and_ci_share_the_same_exercise_sequence`), 14 passed, exit 1 |
 
-뮤턴트 B에서 `--sentence`가 잡히는 경로 두 가지: README 행 고정 목록과 실제 CLI 파서 대조(`allow_abbrev=False`라 `--sentence`는 SystemExit). 로그: `$HOME/tmp/kb-F82-mut/mutA.log`·`mutB.log`(저장소 밖).
+뮤턴트 B에서 `--sentence`가 잡히는 경로 두 가지: README 행 고정 목록과 실제 CLI 파서 대조(`allow_abbrev=False`라 `--sentence`는 SystemExit). 로그: 뮤턴트 사본의 `mutA.log`·`mutB.log`(저장소 밖, `$HOME/tmp/` 아래).
 
 ## 시험 출력 줄
 
-컨테이너 이미지는 `docker build -t mie:lab-tok -f Dockerfile .`(rc=0)으로 만들었고, 시험은 컨테이너 안에서 돌렸다. 긴 로그는 저장소 밖 `$HOME/tmp/kb-F82-ci/`에 두었다(`build.log`·`red.log`·`green_scope.log`·`verify.log`·`ci4.log`).
+컨테이너 이미지는 `docker build -t mie:lab-tok -f Dockerfile .`(rc=0)으로 만들었고, 시험은 컨테이너 안에서 돌렸다. 긴 로그는 `$HOME/tmp/` 아래에 두었다(`build.log`·`red.log`·`green_scope.log`·`verify.log`·`ci4.log`).
 
 - RED(3e74d2a, ci.yml 수정 전): `1 failed, 9 deselected`(exit 1) — 실패는 `test_ci_step4_runs_ch01_tokenize`뿐(`AssertionError: []`).
 - GREEN 범위(`tests/test_ci_and_docs.py` + `tests/test_readme_chapter_table.py`): `17 passed`(exit 0).
 - 전수 1회(컨테이너 `mie-lab-tok-test1`): `uv run pytest -m "not gpu" -q` → `631 passed, 2 deselected in 104.37s`(exit 0).
 - 전수 2회(컨테이너 `mie-lab-tok-test2`): `631 passed, 2 deselected in 111.10s`(exit 0). F81의 `630 passed`에서 +1은 이 티켓의 새 시험이다.
+- 위 두 전수 값(`631 passed`)은 보고서 커밋 전에 잰 값이다. 보고서 커밋 `542b59a`가 이 파일을 더하면서 `tests/test_public_docs.py`의 공개 문서 금지 표기에 걸려, 커밋 뒤 전수는 `1 failed, 630 passed`(독립 확인 r1에서 확인)가 되었다. F82-fix1에서 해당 표기를 허용 표현으로 고친 뒤 전수 시험을 다시 잰다.
 - 벡터 대조: `uv run python sim/make_vectors.py --check` → exit 0.
 - CI 4단계 명령 전체 로컬 실행(CI와 같은 서식: `--user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf` + HF 캐시 마운트, 컨테이너 `mie-lab-tok`): ch01~ch04 명령 14개(새 tokenize 포함) 모두 exit 0, 스크립트 전체 exit 0(`ci4 exit=0`, `CI4 ALL OK`). 주요 출력: tokenize `n_tokens: 8`, ch01 pytest `29 passed in 28.10s`, ch04 pytest `53 passed, 580 deselected in 23.61s`.
 
