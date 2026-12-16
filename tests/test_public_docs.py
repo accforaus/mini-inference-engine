@@ -164,7 +164,7 @@ def test_no_private_document_references():
 def test_scan_includes_this_file_and_dockerfile_variants():
     scanned = {str(rel) for rel, _ in _text_files()}
     assert str(Path(__file__).resolve().relative_to(ROOT)) in scanned
-    for name in ("Dockerfile", "Dockerfile.rec"):
+    for name in ("Dockerfile", "Dockerfile.rec", "Dockerfile.gpu"):
         if (ROOT / name).exists():
             assert name in scanned, name
 

@@ -49,7 +49,7 @@ def test_apt_packages_not_version_pinned_but_recorded():
     # apt 버전은 고정하지 않고 dpkg-query -W 목록을 기록한다.
     from _dockerfile import apt_pins
 
-    for name in ("Dockerfile", "Dockerfile.rec"):
+    for name in ("Dockerfile", "Dockerfile.rec", "Dockerfile.gpu"):
         assert apt_pins((ROOT / name).read_text()) == [], name
     assert "dpkg-query -W > /etc/mie/apt-manifest.txt" in (ROOT / "Dockerfile").read_text()
 
