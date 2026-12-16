@@ -275,12 +275,12 @@ kind = "measured"
 command = "python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json"
 unit = "B"
 columns = []
-note = "실측(GPU). 스칼라+stats. --seq <n>은 메모 6.6절 자리표시자 그대로다."
+note = "실측(GPU). 스칼라+stats. --seq <n>은 메모 6.6절 자리표시자 그대로다. prealloc KV 캐시를 둔 채 prefill 전후의 할당 증가를 잰다(F86에서 캐시 포함으로 바뀌었다)."
 
 [[record]]
 id = "ch04-step-latency-qwen3-8b-cache-gpu"
 kind = "measured"
-command = "없음"
+command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json"
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
-note = "명령 없음. 메모 6.6절 명령은 mie generate --device cuda를 쓰는데 설치본 mie/cli.py의 generate 해석기에 --device 옵션이 없다."
+note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."

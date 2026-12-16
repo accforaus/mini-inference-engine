@@ -222,7 +222,10 @@ def test_alloc_delta_close_to_formula_gpu():
     )
     assert proc.returncode == 0, proc.stderr
     record = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert record["value"] >= 0
-    assert record["stats"]["n"] == 30
     formula = kv_bytes(layers=36, kv_heads=8, head_dim=128, seq=1024, batch=1, dtype="bf16")
+    # F86: 할당 측정에는 prealloc KV 캐시가 포함된다. 증가량은 KV 공식값 이상이다.
+    # 공식과의 비는 출력만 하고 상한은 정하지 않는다(첫 GPU 실측 뒤에 정한다).
+    assert record["value"] >= formula, (
+        f"할당 증가량 {record['value']} B < KV 공식값 {formula} B")
+    assert record["stats"]["n"] == 30
     print(f"alloc delta median={record['value']} B, KV formula={formula} B, ratio={record['value'] / formula:.3f}")

@@ -95,6 +95,10 @@ class RecordingModel:
     def dtype(self):
         return torch.float32
 
+    @property
+    def device(self):
+        return torch.device("cpu")
+
     def forward(self, ids, *, cache=None, start_pos=0, return_hidden=False):
         self.calls.append("none" if cache is None else cache.impl)
         logits = torch.zeros(1, ids.shape[1], self.cfg.vocab_size, dtype=torch.float32)
@@ -168,7 +172,7 @@ def test_interleave_shares_model(monkeypatch, tmp_path):
     calls = []
     model = tiny_model()
 
-    def fake_loader(name, dtype_name):
+    def fake_loader(name, dtype_name, device="cpu"):
         calls.append(name)
         return model, model.cfg, FakeTokenizer()
 
@@ -185,7 +189,7 @@ def _timing_table(tmp_path, monkeypatch, extra, name="t.json"):
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     model = tiny_model()
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
-                        lambda name, dtype: (model, model.cfg, FakeTokenizer()))
+                        lambda name, dtype, device="cpu": (model, model.cfg, FakeTokenizer()))
     rc = cli.main(["generate", "--timing", "--interleave", "--warmup", "0",
                    "--repeat", "2", "--max-new-tokens", "3", "--table-out", name] + extra)
     assert rc == 0
@@ -230,7 +234,7 @@ def test_cli_report_kv_two_lines_equal(monkeypatch, capsys):
     # 터미널 출력(실습 2단계)에서 공식값 줄과 nbytes 줄의 수가 같고 값도 같다.
     model = tiny_model()
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
-                        lambda name, dtype: (model, model.cfg, FakeTokenizer()))
+                        lambda name, dtype, device="cpu": (model, model.cfg, FakeTokenizer()))
     rc = cli.main(["generate", "--cache", "--max-new-tokens", "8",
                    "--report-kv", "--seq-list", "6,7"])
     assert rc == 0
@@ -247,7 +251,7 @@ def test_cli_report_kv_table_measured_only(monkeypatch, tmp_path):
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     model = tiny_model()
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
-                        lambda name, dtype: (model, model.cfg, FakeTokenizer()))
+                        lambda name, dtype, device="cpu": (model, model.cfg, FakeTokenizer()))
     rc = cli.main(["generate", "--cache", "--max-new-tokens", "8",
                    "--report-kv", "--seq-list", "6,7", "--table-out", "kv_actual.json"])
     assert rc == 0
@@ -283,7 +287,7 @@ def test_report_kv_errors_if_seq_not_reached(monkeypatch, tmp_path):
             return logits
 
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
-                        lambda name, dtype: (EosModel(), tiny_cfg(), FakeTokenizer([1, 2, 3])))
+                        lambda name, dtype, device="cpu": (EosModel(), tiny_cfg(), FakeTokenizer([1, 2, 3])))
     rc = cli.main(["generate", "--cache", "--max-new-tokens", "8",
                    "--report-kv", "--seq-list", "10", "--table-out", "kv_short.json"])
     assert rc != 0
