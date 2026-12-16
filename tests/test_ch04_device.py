@@ -500,7 +500,7 @@ def test_alloc_delta_ge_formula_gpu(smollm2_gpu):
     proc = subprocess.run(
         [sys.executable, str(ROOT / "bench" / "run_ch04_alloc_delta.py"),
          "--model", "smollm2-135m", "--device", "cuda", "--dtype", "bf16",
-         "--seq", str(seq), "--warmup", "0", "--repeat", "3", "--json"],
+         "--seq", str(seq), "--warmup", "0", "--repeat", "10", "--json"],
         capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -508,5 +508,6 @@ def test_alloc_delta_ge_formula_gpu(smollm2_gpu):
     formula = kv_bytes(layers=30, kv_heads=3, head_dim=64, seq=seq, batch=1, dtype="bf16")
     assert record["value"] >= formula, (
         f"할당 증가량 {record['value']} B < KV 공식값 {formula} B")
+    assert record["stats"]["n"] == 10
     print(f"alloc delta median={record['value']} B, KV formula={formula} B, "
           f"ratio={record['value'] / formula:.3f}")
