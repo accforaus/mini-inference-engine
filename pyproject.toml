@@ -9,8 +9,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy==2.5.5",
     # ch01부터 엔진과 도구. 버전은 PyPI에서 게시 2주 이상 지난 것을 2026-12-15에 다시 확인하고 고정한다.
-    # torch는 CPU 휠만 받는다(아래 tool.uv.index pytorch-cpu, uv 공식 안내 방식).
-    "torch==2.15.0",
+    # torch는 여기에 없다: CPU 휠과 CUDA 휠은 아래 cpu·gpu 의존성 그룹이 같은 버전(2.15.0)으로 나눈다.
     "tokenizers==0.23.3",
     "safetensors==0.8.0",
     "huggingface-hub==2.5.0",
@@ -26,6 +25,15 @@ mie = "mie.cli:main"
 dev = [
     "pytest==9.2.0",
 ]
+# torch CPU 휠(CPU 이미지, 기본 환경)과 CUDA 휠(GPU 이미지)은 같은 버전 2.15.0의 다른 색인 변형이다.
+# 한 환경에 둘 다 넣을 수 없으므로 충돌 그룹으로 선언하고 default-groups가 cpu를 고른다.
+# GPU 이미지는 `uv sync --locked --no-default-groups --group dev --group gpu`로 받는다(Dockerfile.gpu, README 「GPU 이미지」 절).
+cpu = [
+    "torch==2.15.0",
+]
+gpu = [
+    "torch==2.15.0",
+]
 
 # torch CPU 휠 색인. uv 공식 안내(https://docs.astral.sh/uv/guides/integration/pytorch/)에서 옮긴 형태.
 # explicit = true라 다른 패키지는 이 색인에서 받지 않는다.
@@ -34,9 +42,27 @@ name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+# CUDA 휠 색인. 호스트 드라이버가 CUDA 13.2를 보고하므로 cu132를 고른다.
+# 이 색인에 torch-2.15.0+cu132의 cp312 linux(x86_64·aarch64)·win 휠이 있는 것을 2026-12-16에 확인했다.
+# explicit = true라 torch와 torch 관련 패키지만 이 색인에서 받는다.
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv]
+# 기본 그룹은 dev(시험 도구)와 cpu(CPU 휠)다. 그래서 기존 Dockerfile의 `uv sync --locked`가
+# 수정 전과 같은 환경을 만든다(CPU 이미지의 패키지 목록은 그대로).
+default-groups = ["dev", "cpu"]
+# cpu와 gpu는 같은 torch 패키지의 다른 변형이라 함께 설치할 수 없다. 충돌 선언이 없으면 해석이 실패한다.
+conflicts = [
+    [{ group = "cpu" }, { group = "gpu" }],
+]
+
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cpu" },
+  { index = "pytorch-cpu", group = "cpu" },
+  { index = "pytorch-cu132", group = "gpu" },
 ]
 
 [build-system]
