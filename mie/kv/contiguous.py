@@ -44,7 +44,12 @@ class ContiguousKVCache:
         self.batch = batch
         self.dtype = dtype
         self.impl = impl
-        self._device = torch.device(device)
+        dev = torch.device(device)
+        if dev.type == "cuda" and dev.index is None:
+            # "cuda"는 할당하면 cuda:0에 잡히는데 장치 비교는 cuda != cuda:0이다.
+            # 실제 장치 번호로 박아 append의 장치 검사가 깨지지 않게 한다.
+            dev = torch.device("cuda", torch.cuda.current_device())
+        self._device = dev
         layers = cfg.num_hidden_layers
         self._max_seq = max_seq
         if impl == "prealloc":
