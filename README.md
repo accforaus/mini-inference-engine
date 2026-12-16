@@ -63,6 +63,22 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/lab" -w /lab m
 docker run --rm -v "$PWD:/workspace:ro" -w /workspace mie:dev git status
 ```
 
+## GPU 이미지
+
+GPU 시험(`@pytest.mark.gpu`)은 CUDA가 있어야 돌므로 CPU 이미지에서는 선택하지 않습니다. GPU 이미지는 CPU 이미지와 같은 torch 2.15.0을 쓰되 PyTorch 색인에서 CUDA 휠(cu132)을 받습니다. 베이스와 uv는 CPU 이미지와 같은 digest로 고정합니다.
+
+```bash
+docker build -t mie:gpu -f Dockerfile.gpu .
+
+# GPU 번호는 N으로 씁니다. N번 GPU 하나만 컨테이너에 넣습니다.
+docker run --rm --device nvidia.com/gpu=N mie:gpu \
+  uv run pytest tests/test_ch03_gpu.py -m gpu
+```
+
+GPU 없이 같은 이미지를 띄우면 GPU 시험은 통과가 아니라 skipped로 끝납니다. 시험이 조용히 통과한 것으로 보이지 않습니다.
+
+CPU 이미지와 CI는 항상 `Dockerfile`만 빌드합니다. torch는 `cpu`·`gpu` 의존성 그룹으로 나뉘고 기본 그룹은 `cpu`이므로, CPU 이미지의 패키지는 이 절의 변경 전과 같습니다.
+
 ## 태그 규칙
 
 | 규칙 | 내용 |
@@ -74,7 +90,7 @@ docker run --rm -v "$PWD:/workspace:ro" -w /workspace mie:dev git status
 
 ## 시험
 
-- `@pytest.mark.gpu`가 붙은 시험은 기본 선택(`-m "not gpu"`)에서 빠집니다. GPU 시험은 아직 없습니다.
+- `@pytest.mark.gpu`가 붙은 시험은 기본 선택(`-m "not gpu"`)에서 빠집니다. GPU 이미지에서 돌리며 명령은 「GPU 이미지」 절에 적었습니다.
 
 ## 녹화
 
