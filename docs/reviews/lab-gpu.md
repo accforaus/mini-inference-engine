@@ -82,3 +82,52 @@
 
 - `pyproject.toml`, `uv.lock`, `README.md`, `tests/test_devcontainer.py`, `tests/test_public_docs.py`, `tests/test_gpu_image.py`(신규), `Dockerfile.gpu`(신규), `docs/reviews/lab-gpu.md`(신규).
 - 다른 브랜치가 의존성 버전이나 README 「시험」·「재현」 절을 만졌다면 충돌 후보이다. `uv.lock`은 그룹 충돌 재생성이라 줄 단위로 크게 바뀐다.
+
+## 독립 확인 r1
+
+대상 커밋: `2a88e19`(기준 `04a2464`). 새 사본은 `$HOME/tmp/ 아래 사본`에 만들었고 저자 트리는 이 절을 더한 커밋 말고는 읽기만 했다.
+
+판정: APPROVE. 지적은 높음 0, 중간 0, 낮음 1이다.
+
+### 허용 경로와 메모 대조
+
+- 기준에서 끝까지 바뀐 파일은 `Dockerfile.gpu`(신규), `README.md`, `docs/reviews/lab-gpu.md`, `pyproject.toml`, `tests/test_devcontainer.py`, `tests/test_gpu_image.py`(신규), `tests/test_public_docs.py`, `uv.lock` 8개다. `mie/`, `sim/`, `bench/`, `.github/workflows/ci.yml`, `Dockerfile`, `Dockerfile.rec`는 바뀌지 않았다(경로 밖 변경 0).
+- 메모에는 GPU 이미지 전용 절이 없다. 그래서 티켓의 목표 5개와 기존 시험 이름(`tests/test_ch03_gpu.py`, `tests/test_public_docs.py`)을 기준으로 맞췄다. `tests/test_gpu_image.py`는 단언 7개, `test_ch03_gpu.py`는 손대지 않았다.
+
+### 뮤턴트 (5개 모두 사망)
+
+새 사본에서 `mie:lab-gpu-check-1-cpu` 이미지에 사본을 `/work`로 마운트하고 `/app/.venv/bin/python -m pytest tests/test_gpu_image.py -q`를 돌렸다. 기준 상태는 `7 passed`(exit 0)다.
+
+| 뮤턴트 | 넣은 곳 | 결과 |
+|---|---|---|
+| GPU 그룹 색인을 cpu로 바꿈 (`pytorch-cu132` → `pytorch-cpu`) | `pyproject.toml` | `1 failed, 6 passed` (exit 1) |
+| 기본 그룹에서 `cpu`를 뺌 (`["dev", "cpu"]` → `["dev"]`) | `pyproject.toml` | `1 failed, 6 passed` (exit 1) |
+| `Dockerfile.gpu` 베이스 digest를 뺌 | `Dockerfile.gpu` | `1 failed, 6 passed` (exit 1) |
+| gpu 그룹 torch 버전을 어긋나게 함 (`2.15.0` → `2.14.0`) | `pyproject.toml` | `1 failed, 6 passed` (exit 1) |
+| README GPU 명령에서 `--device`를 뺌 | `README.md` | `1 failed, 6 passed` (exit 1) |
+
+각 뮤턴트 뒤에 바뀐 파일은 `git show HEAD:<path>`로 되돌렸고, 끝에 사본 상태는 깨끗했다.
+
+### 컨테이너 실측
+
+- 새 사본에서 `Dockerfile`로 CPU 이미지를 만들어 `uv run pytest -m "not gpu"`를 2회 돌렸다: `637 passed, 2 deselected`(exit 0, 111.19초), `637 passed, 2 deselected`(exit 0, 106.95초).
+- 같은 이미지에서 `uv run python sim/make_vectors.py --check`: exit 0.
+- 수정 전 트리(`04a2464`)의 CPU 이미지와 새 사본의 CPU 이미지에서 `uv pip list`를 받아 비교했다: 양쪽 46행, 차이 0줄, `torch 2.15.0+cpu`.
+- 새 사본을 `/work`에 두고 기본 옵션 없이 `uv sync --locked`를 돌렸다: exit 0, `uv run python -c "import torch; print(torch.__version__, torch.version.cuda)"`는 `2.15.0+cpu None`.
+- `Dockerfile.gpu`를 새 사본에서 `docker build --no-cache`로 다시 만들었다: 성공(exit 0, 1183.9초, 이미지 18.2GB). 베이스와 uv digest는 CPU `Dockerfile`과 같은 값이다.
+- `uv.lock`의 cu132 항목은 `2.15.0+cu132`이고, x86_64·aarch64 휠 sha256이 PyTorch 색인 목록과 같다(x86_64 `84936484…`, aarch64 `b72cf81b…`). CUDA 색인 출처와 고른 이유는 저자 절에 있다.
+- 빌드한 GPU 이미지에서 `torch.__version__`은 `2.15.0+cu132`, `torch.version.cuda`는 `13.2`였다.
+- GPU 2번만 `--device nvidia.com/gpu=2`로 넣고 실행하기 전후의 `nvidia-smi` 2번 사용량을 확인했다(전후 0 MiB / 0%, 0·1·3번 값도 전후 같음). CUDA 확인은 `cuda_available: True`, matmul 성공(exit 0), `uv run pytest tests/test_ch03_gpu.py -m gpu`는 `1 passed`(exit 0)였다.
+- 같은 명령을 `--device` 없이 돌리면 `1 skipped`(`CUDA 장치 없음`, exit 0)로 끝나 통과로 세지 않는다.
+- README 명령은 같은 이미지를 `mie:gpu` 태그로 두고 `N`을 2로 바꿔 `docker run --rm --device nvidia.com/gpu=2 mie:gpu uv run pytest tests/test_ch03_gpu.py -m gpu`를 돌려 통과했다(exit 0). 빌드 명령은 같은 인자에 `--no-cache`와 다른 태그만 더해 확인했다.
+- 공개 파일(README, `Dockerfile.gpu`, `docs/reviews/lab-gpu.md`, 새 시험, `pyproject.toml`)에서 GPU UUID, 서버 이름, 다른 서비스 이름, 호스트 홈 경로를 찾지 못했다. `tests/test_public_docs.py`를 포함한 637개 시험이 통과했다.
+
+### 지적
+
+- 낮음 1: `Dockerfile.gpu`와 `tests/test_gpu_image.py`의 파일 끝에 개행이 없다. 기존 `Dockerfile`·`Dockerfile.rec`에는 있다. 동작과 시험에는 영향이 없다.
+
+### 넘길 것과 안 한 것
+
+- Qwen3-8B 가중치 시험(`tests/test_ch04_qwen3_min.py`의 GPU 표시 시험)은 저자와 같이 실행하지 않았다.
+- aarch64 이미지 빌드는 하지 않았다. 색인에 휠이 있는 것과 sha256 일치만 확인했다.
+- 원본 트리에서는 이 절을 더한 커밋만 만들었다.
