@@ -32,9 +32,11 @@ def rope_cos_sin(positions: Tensor, head_dim: int, theta: float, *, dtype: torch
     """HF LlamaRotaryEmbedding의 cos/sin. inv_freq = 1/(theta^(arange(0,d,2)/d)), 주파수는 float32로 계산한다.
 
     theta는 config에서 읽는다(코드에 10000을 기본값으로 두지 않는다).
+    inv_freq는 항상 CPU float32로 계산한 뒤 positions.device로 옮긴다(CPU 결과는 비트 그대로다).
     cos·sin은 [S, d]로 반환하고 [B, H, S, d] 입력에 브로드캐스트된다.
     """
     inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+    inv_freq = inv_freq.to(positions.device)
     freqs = positions.to(torch.float32)[..., None] * inv_freq
     emb = torch.cat((freqs, freqs), dim=-1)
     return emb.cos().to(dtype), emb.sin().to(dtype)

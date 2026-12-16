@@ -1,14 +1,15 @@
-"""ch04 GPU 할당 증가량 진입점(메모 6.1, 6.2, 티켓 F55).
+"""ch04 GPU 할당 증가량 진입점(메모 6.1, 6.2, 티켓 F55, F86).
 
 GPU 전용이다. --device에는 기본값이 없고 cuda만 받는다.
 torch.cuda.is_available()이 거짓이면 모델을 읽기 전에 0이 아닌 종료 코드와
 이유 한 줄로 끝낸다. 조용히 CPU에서 잰 값이 GPU 레코드가 되지 않게 하려는 것이다.
 
-반복마다 생성 전후의 torch.cuda.memory_allocated 차이를 재고
-(torch.cuda.synchronize를 앞뒤로 부른다). stdout의 마지막 줄은
-alloc_delta_record(deltas)가 만든 {"value": 중앙값(B), "stats": …} 한 줄이다
-(단위 B, scale 1). 캐시 mie/kv는 F53에서 더하므로 지금은 forward 한 번
-(프롬프트 seq 토큰)의 할당 증가를 잰다.
+반복마다 prealloc KV 캐시를 만들어(seq 토큰 prefill) 생성 전후의
+torch.cuda.memory_allocated 차이를 잰다. 로짓은 동기화 전에 놓고, 캐시는
+after를 읽을 때까지 살아 있게 둔다(다음 반복의 before 전에는 놓는다).
+torch.cuda.synchronize를 before 앞과 after 앞에 부른다.
+stdout의 마지막 줄은 alloc_delta_record(deltas)가 만든
+{"value": 중앙값(B), "stats": …} 한 줄이다(단위 B, scale 1).
 """
 
 import argparse
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     from mie.config import ModelConfig
+    from mie.kv.contiguous import ContiguousKVCache
     from mie.model.transformer import Transformer
     from mie.models import snapshot
     from mie.weights import load_weights
@@ -56,12 +58,18 @@ def main(argv: list[str] | None = None) -> int:
     path = snapshot(args.model)
     cfg = ModelConfig.from_hf(path)
     dtype = {"bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
-    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype)).to("cuda").eval()
+    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device="cuda")).eval()
     ids = torch.randint(0, cfg.vocab_size, (1, args.seq), device="cuda")
 
     def run():
+        # prealloc 캐시를 만들어 seq 토큰을 prefill한다. 로짓은 여기서 놓고,
+        # 캐시만 돌려준다(호출자가 after를 읽을 때까지 살린다).
         with torch.no_grad():
-            return model(ids)
+            cache = ContiguousKVCache(cfg, batch=1, dtype=dtype, impl="prealloc",
+                                      max_seq=args.seq, device="cuda")
+            logits = model(ids, cache=cache, start_pos=0)
+            del logits
+        return cache
 
     for _ in range(args.warmup):
         run()
@@ -70,10 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     for _ in range(args.repeat):
         torch.cuda.synchronize()
         before = torch.cuda.memory_allocated()
-        run()
+        cache = run()
         torch.cuda.synchronize()
         after = torch.cuda.memory_allocated()
         deltas.append(after - before)
+        del cache  # 다음 반복의 before 전에 저장소를 놓는다
 
     record = alloc_delta_record(deltas)
     if not args.json:

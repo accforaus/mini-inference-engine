@@ -39,11 +39,13 @@ def _safetensors_files(path: Path) -> list[Path]:
     return [path]
 
 
-def load_weights(path: Path, cfg: ModelConfig, *, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+def load_weights(path: Path, cfg: ModelConfig, *, dtype: torch.dtype,
+                 device: str | torch.device = "cpu") -> dict[str, torch.Tensor]:
     """safetensors를 읽어 {HF 이름: dtype 텐서} 사전을 만든다.
 
     토큰을 쓰지 않는다(모델은 mie.models.snapshot이 고정 revision으로 받아 둔다).
     묶인 임베딩이면 lm_head.weight를 임베딩과 같은 저장소로 채워 넣는다.
+    device를 주면 모든 텐서를 그 장치에 올린다(묶인 임베딩은 올린 뒤에도 같은 객체를 공유한다).
     """
     weights: dict[str, torch.Tensor] = {}
     for f in _safetensors_files(Path(path)):
@@ -51,10 +53,10 @@ def load_weights(path: Path, cfg: ModelConfig, *, dtype: torch.dtype) -> dict[st
             for key in handle.keys():
                 if key in IGNORED_WEIGHT_KEYS:
                     continue
-                weights[key] = handle.get_tensor(key).to(dtype)
+                weights[key] = handle.get_tensor(key).to(dtype).to(device)
     if "model.embed_tokens.weight" not in weights:
         raise KeyError("model.embed_tokens.weight가 safetensors에 없다")
     if cfg.tie_word_embeddings and "lm_head.weight" not in weights:
-        # 같은 저장소(같은 객체)를 그대로 공유한다. dtype 변환 뒤에도 공유가 유지된다.
+        # 같은 저장소(같은 객체)를 그대로 공유한다. dtype·장치 변환 뒤에도 공유가 유지된다.
         weights["lm_head.weight"] = weights["model.embed_tokens.weight"]
     return weights

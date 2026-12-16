@@ -293,10 +293,11 @@ def _cmd_sampling_example(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_model_and_tokenizer(name: str, dtype_name: str):
+def _load_model_and_tokenizer(name: str, dtype_name: str, device: str = "cpu"):
     """models.toml의 고정 revision으로 모델을 내려받고 (모델, 토크나이저)를 돌려준다.
 
     dtype은 fp32·bf16 중 하나다. attn_implementation은 "eager"로 고정한다(ch02와 같은 조건).
+    device를 주면 모델을 그 장치에 올린다(메모 6.2 「장치 선택」).
     """
     import torch
     from transformers import AutoModelForCausalLM
@@ -307,6 +308,7 @@ def _load_model_and_tokenizer(name: str, dtype_name: str):
     path = snapshot(name)
     dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype_name]
     model = AutoModelForCausalLM.from_pretrained(path, dtype=dtype, attn_implementation="eager")
+    model.to(device)
     model.eval()
     return model, Tokenizer.from_pretrained(path)
 
@@ -356,10 +358,11 @@ def _resolve_generate_modes(args: argparse.Namespace) -> list[str]:
     return modes
 
 
-def _load_engine_and_tokenizer(name: str, dtype_name: str):
+def _load_engine_and_tokenizer(name: str, dtype_name: str, device: str = "cpu"):
     """우리 엔진(Transformer)과 토크나이저를 한 번 읽는다. (모델, config, 토크나이저).
 
     캐시 판과 --timing은 모든 판이 이 한 객체의 가중치를 쓴다(판마다 다시 읽지 않는다).
+    device를 주면 가중치를 그 장치에 올린다(메모 6.2 「장치 선택」).
     """
     import torch
 
@@ -372,7 +375,7 @@ def _load_engine_and_tokenizer(name: str, dtype_name: str):
     path = snapshot(name)
     cfg = ModelConfig.from_hf(path)
     dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype_name]
-    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype)).eval()
+    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device=device)).eval()
     return model, cfg, Tokenizer.from_pretrained(path)
 
 
@@ -385,6 +388,11 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     from mie.sampling import SamplingConfig
     from mie.stats import position_table
 
+    if args.device == "cuda" and not torch.cuda.is_available():
+        # 조용히 CPU에서 잰 값이 GPU 레코드가 되지 않게 한다: CPU로 바꾸지 않고 끝낸다.
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
     modes = _resolve_generate_modes(args)
     if args.engine == "hf" and (args.timing or args.report_kv or modes != ["none"]):
         # --timing·--report-kv·캐시 판은 우리 엔진(Transformer)만 쓴다. HF 모델에는 cfg가 없다.
@@ -401,7 +409,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     if args.timing:
         # --timing: 모든 판을 우리 엔진으로 한 프로세스에서 번갈아 돌린다.
         # eos를 무시하고(eos_id=None) 항상 max_new_tokens개를 만든다.
-        model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
         prompt_ids = tokenizer.encode(prompt)
         samples = run_interleaved(
             lambda: model, prompt_ids, modes=modes,
@@ -422,17 +430,18 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         # 터미널 출력(실습 2단계)은 독자용이라 공식값 줄도 낸다. 표 출력에는 실측만 쓴다.
         from mie.cost.memory import KV_REPORT_SEQS, kv_bytes_for
 
-        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
         prompt_ids = tokenizer.encode(prompt)
         seqs = _parse_seq_list(args.seq_list) if args.seq_list is not None else list(KV_REPORT_SEQS)
         cache = ContiguousKVCache(
             cfg, batch=1, dtype=torch_dtype, impl=modes[0],
             max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+            device=args.device,
         )
         result = generate(
             model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
             sampling=SamplingConfig(temperature=0.0), eos_id=tokenizer.eos_id,
-            mode=modes[0], cache=cache, report_seqs=seqs,
+            mode=modes[0], cache=cache, report_seqs=seqs, device=args.device,
         )
         reached = {seq for seq, _ in result.kv_report}
         missing = [seq for seq in seqs if seq not in reached]
@@ -452,14 +461,14 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     if modes == ["none"]:
         if args.engine == "mie":
             # 우리 엔진(ch02), 캐시 없음: 매 단계 전체 문맥을 다시 순전파한다.
-            model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+            model, _cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
 
             def forward(ids):
                 with torch.no_grad():
                     return model(ids)
         else:
             # ch01 경로 그대로: 순전파는 HF 모델, eos에서 멈춘다. 기본값(--engine 미지정)도 여기 탄다.
-            model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype)
+            model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype, args.device)
 
             def forward(ids):
                 with torch.no_grad():
@@ -468,19 +477,21 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         prompt_ids = tokenizer.encode(prompt)
         result = generate(
             forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-            sampling=sampling, eos_id=tokenizer.eos_id,
+            sampling=sampling, eos_id=tokenizer.eos_id, device=args.device,
         )
     else:
         # 캐시 판: 우리 엔진으로 생성한다.
-        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype)
+        model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
         prompt_ids = tokenizer.encode(prompt)
         cache = ContiguousKVCache(
             cfg, batch=1, dtype=torch_dtype, impl=modes[0],
             max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+            device=args.device,
         )
         result = generate(
             model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
             sampling=sampling, eos_id=tokenizer.eos_id, mode=modes[0], cache=cache,
+            device=args.device,
         )
     if args.show_ids:
         for token_id, text in zip(result.new_ids, tokenizer.token_strings(result.new_ids)):
@@ -690,6 +701,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-p", type=float, default=None)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
+                   help="모델·캐시·입력 텐서의 장치. cuda인데 CUDA를 못 쓰면 모델을 읽기 전에 "
+                        "이유 한 줄과 0이 아닌 종료 코드로 끝낸다(CPU로 바꾸지 않는다)")
     p.add_argument("--cache", action="store_true", help="--cache-impl prealloc과 같다(실습 명령용)")
     p.add_argument("--no-cache", action="store_true", help="--cache-impl none과 같다(실습 명령용)")
     p.add_argument("--cache-impl", default=None,

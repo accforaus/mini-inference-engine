@@ -59,6 +59,11 @@ class Transformer(nn.Module):
         """가중치 dtype. 캐시를 같은 dtype으로 만들 때 쓴다."""
         return self.embed_weight.dtype
 
+    @property
+    def device(self) -> torch.device:
+        """가중치가 올라간 장치. 캐시·입력 텐서를 같은 장치에 만들 때 쓴다."""
+        return self.embed_weight.device
+
 
 class _Block(nn.Module):
     """디코더 블록 하나: attention 서브층과 SwiGLU 서브층, 각각 residual이 있다."""

@@ -34,7 +34,8 @@ class ContiguousKVCache:
     """
 
     def __init__(self, cfg: ModelConfig, *, batch: int = 1, dtype: torch.dtype,
-                 impl: CacheImpl = "prealloc", max_seq: int | None = None):
+                 impl: CacheImpl = "prealloc", max_seq: int | None = None,
+                 device: str | torch.device = "cpu"):
         if impl not in ("cat", "prealloc"):
             raise ValueError(f"impl은 cat 또는 prealloc이어야 한다: {impl!r}")
         if batch < 1:
@@ -43,6 +44,12 @@ class ContiguousKVCache:
         self.batch = batch
         self.dtype = dtype
         self.impl = impl
+        dev = torch.device(device)
+        if dev.type == "cuda" and dev.index is None:
+            # "cuda"는 할당하면 cuda:0에 잡히는데 장치 비교는 cuda != cuda:0이다.
+            # 실제 장치 번호로 박아 append의 장치 검사가 깨지지 않게 한다.
+            dev = torch.device("cuda", torch.cuda.current_device())
+        self._device = dev
         layers = cfg.num_hidden_layers
         self._max_seq = max_seq
         if impl == "prealloc":
@@ -51,17 +58,24 @@ class ContiguousKVCache:
             if max_seq < 1:
                 raise ValueError(f"max_seq는 1 이상이어야 한다: {max_seq}")
             self._k: list[Tensor | None] = [
-                torch.empty(batch, cfg.num_key_value_heads, max_seq, cfg.head_dim, dtype=dtype)
+                torch.empty(batch, cfg.num_key_value_heads, max_seq, cfg.head_dim,
+                            dtype=dtype, device=self._device)
                 for _ in range(layers)
             ]
             self._v: list[Tensor | None] = [
-                torch.empty(batch, cfg.num_key_value_heads, max_seq, cfg.head_dim, dtype=dtype)
+                torch.empty(batch, cfg.num_key_value_heads, max_seq, cfg.head_dim,
+                            dtype=dtype, device=self._device)
                 for _ in range(layers)
             ]
         else:
             self._k = [None] * layers
             self._v = [None] * layers
         self._len = 0
+
+    @property
+    def device(self) -> torch.device:
+        """캐시가 잡은 장치. prealloc 저장소의 장치이고, cat은 들어온 K, V의 장치를 따른다."""
+        return self._device
 
     def append(self, layer: int, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
         """k, v: [B, H_kv, s_new, d]. 지금까지의 K, V 뷰 [B, H_kv, S, d]를 돌려준다."""
@@ -74,6 +88,9 @@ class ContiguousKVCache:
             raise ValueError(f"k 모양이 [B, H_kv, s_new, d] 규약과 다르다: {tuple(k.shape)}")
         if k.dtype != self.dtype:
             raise ValueError(f"k dtype 불일치: {k.dtype} vs {self.dtype}")
+        if k.device != self._device or v.device != self._device:
+            raise ValueError(
+                f"k·v device 불일치: {k.device}·{v.device} vs {self._device}")
         s_new = k.shape[2]
         if self.impl == "cat":
             prev_k, prev_v = self._k[layer], self._v[layer]

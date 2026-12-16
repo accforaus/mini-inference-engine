@@ -45,8 +45,9 @@ class GenerateResult:
     # cache 판에서 report_seqs의 길이에 도달할 때마다 (seq, nbytes). 공식값은 넣지 않는다.
 
 
-def _synchronize_if_cuda(tensor: Tensor) -> None:
-    if tensor.device.type == "cuda":
+def _sync_if_cuda(device) -> None:
+    """cuda 장치면 시계를 읽기 직전에 부르는 동기화다(ch03 하네스의 sync와 같다)."""
+    if torch.device(device).type == "cuda":
         torch.cuda.synchronize()
 
 
@@ -57,7 +58,7 @@ def prefill(model, ids: Tensor, cache: ContiguousKVCache) -> Tensor:
 
 def decode_step(model, token: int, cache: ContiguousKVCache) -> Tensor:
     """새 토큰 하나만 넣고 마지막 위치 로짓을 돌려준다. K, V는 cache에 붙는다."""
-    ids = torch.tensor([[token]])
+    ids = torch.tensor([[token]], device=cache.device)
     return model(ids, cache=cache, start_pos=cache.seq_len)
 
 
@@ -71,6 +72,7 @@ def generate(
     mode: Mode = "none",
     cache: ContiguousKVCache | None = None,
     report_seqs: list[int] | None = None,
+    device: str | torch.device = "cpu",
 ) -> GenerateResult:
     """생성한다. mode가 "none"이면 캐시 없이 매 단계 전체 문맥을 다시 순전파한다.
 
@@ -82,6 +84,8 @@ def generate(
     뽑은 eos를 그대로 다음 입력으로 넣어 계속하고, 로짓은 바꾸지 않는다.
 
     report_seqs를 주면 cache 길이가 그 값에 도달할 때마다 (seq, nbytes)를 kv_report에 넣는다.
+    device는 입력 id 텐서를 만들 장치다(모델 장치와 같아야 한다). cuda면 잴 때마다
+    시작 시각과 끝 시각을 읽기 직전에 각각 torch.cuda.synchronize()를 부른다.
     """
     if max_new_tokens < 1:
         raise ValueError(f"max_new_tokens는 1 이상이어야 하다(받은 것: {max_new_tokens})")
@@ -89,14 +93,14 @@ def generate(
         if cache is not None:
             raise ValueError("mode가 none이면 cache를 주지 않는다")
         return _generate_nocache(forward, prompt_ids, max_new_tokens=max_new_tokens,
-                                 sampling=sampling, eos_id=eos_id)
+                                 sampling=sampling, eos_id=eos_id, device=device)
     if mode not in ("cat", "prealloc"):
         raise ValueError(f"mode는 none, cat, prealloc 중 하나여야 하다: {mode!r}")
     if cache is None:
         raise ValueError(f"mode가 {mode!r}이면 cache가 필요하다")
     return _generate_cached(forward, prompt_ids, max_new_tokens=max_new_tokens,
                             sampling=sampling, eos_id=eos_id, cache=cache,
-                            report_seqs=report_seqs)
+                            report_seqs=report_seqs, device=device)
 
 
 def _generate_nocache(
@@ -106,27 +110,30 @@ def _generate_nocache(
     max_new_tokens: int,
     sampling: SamplingConfig,
     eos_id: int | None,
+    device,
 ) -> GenerateResult:
     rng = Mulberry32(sampling.seed)
 
-    ids = torch.tensor([list(prompt_ids)], dtype=torch.long)
+    ids = torch.tensor([list(prompt_ids)], dtype=torch.long, device=device)
+    _sync_if_cuda(device)
     start = time.perf_counter_ns()
     logits = forward(ids)
-    first = sample(logits[0, -1], sampling, rng)
-    _synchronize_if_cuda(logits)
+    _sync_if_cuda(device)
     prefill_ns = time.perf_counter_ns() - start
+    first = sample(logits[0, -1], sampling, rng)
 
     new_ids = [first]
     step_ns: list[int] = []
     while len(new_ids) < max_new_tokens:
         if eos_id is not None and new_ids[-1] == eos_id:
             break
-        ids = torch.tensor([list(prompt_ids) + new_ids], dtype=torch.long)
+        ids = torch.tensor([list(prompt_ids) + new_ids], dtype=torch.long, device=device)
+        _sync_if_cuda(device)
         start = time.perf_counter_ns()
         logits = forward(ids)
-        token = sample(logits[0, -1], sampling, rng)
-        _synchronize_if_cuda(logits)
+        _sync_if_cuda(device)
         end = time.perf_counter_ns()
+        token = sample(logits[0, -1], sampling, rng)
         new_ids.append(token)
         step_ns.append(end - start)
 
@@ -147,6 +154,7 @@ def _generate_cached(
     eos_id: int | None,
     cache: ContiguousKVCache,
     report_seqs: list[int] | None,
+    device,
 ) -> GenerateResult:
     rng = Mulberry32(sampling.seed)
     targets = set(report_seqs or ())
@@ -157,13 +165,14 @@ def _generate_cached(
         if seq_len in targets:
             kv_report.append((seq_len, cache.nbytes))
 
-    ids = torch.tensor([list(prompt_ids)], dtype=torch.long)
+    ids = torch.tensor([list(prompt_ids)], dtype=torch.long, device=device)
+    _sync_if_cuda(device)
     start = time.perf_counter_ns()
     logits = prefill(forward, ids, cache)
-    first = sample(logits[0, -1], sampling, rng)
-    _synchronize_if_cuda(logits)
+    _sync_if_cuda(device)
     end = time.perf_counter_ns()
     prefill_ns = end - start
+    first = sample(logits[0, -1], sampling, rng)
     record()
 
     new_ids = [first]
@@ -171,11 +180,12 @@ def _generate_cached(
     while len(new_ids) < max_new_tokens:
         if eos_id is not None and new_ids[-1] == eos_id:
             break
+        _sync_if_cuda(device)
         start = time.perf_counter_ns()
         logits = decode_step(forward, new_ids[-1], cache)
-        token = sample(logits[0, -1], sampling, rng)
-        _synchronize_if_cuda(logits)
+        _sync_if_cuda(device)
         end = time.perf_counter_ns()
+        token = sample(logits[0, -1], sampling, rng)
         new_ids.append(token)
         step_ns.append(end - start)
         record()
@@ -212,7 +222,8 @@ def run_interleaved(
 
     make_forward는 인자 없는 함수로, 모델을 한 번 만들어 돌려준다. 모든 판이 같은
     가중치 객체를 쓴다(판마다 모델을 다시 읽지 않는다). 모델은 cfg(ModelConfig)와
-    dtype 속성을 갖고, forward는 cache/start_pos 인자를 받아야 한다.
+    dtype, device 속성을 갖고, forward는 cache/start_pos 인자를 받아야 한다.
+    캐시와 입력 텐서는 model.device에 만든다.
 
     돌려주는 값: 판마다 [반복][decode 단계] 단계 시간(ns).
     """
@@ -228,6 +239,7 @@ def run_interleaved(
     model = make_forward()
     cfg = model.cfg
     dtype = model.dtype
+    device = model.device
     greedy = SamplingConfig(temperature=0.0)
     samples: dict[Mode, list[list[int]]] = {m: [] for m in modes}
     for r in range(warmup + repeat):
@@ -237,10 +249,11 @@ def run_interleaved(
                 cache = ContiguousKVCache(
                     cfg, batch=1, dtype=dtype, impl=m,
                     max_seq=len(prompt_ids) + max_new_tokens if m == "prealloc" else None,
+                    device=device,
                 )
             result = generate(
                 model.forward, prompt_ids, max_new_tokens=max_new_tokens,
-                sampling=greedy, eos_id=None, mode=m, cache=cache,
+                sampling=greedy, eos_id=None, mode=m, cache=cache, device=device,
             )
             if r >= warmup:
                 samples[m].append(result.step_ns)
@@ -262,11 +275,12 @@ def teacher_forced_logits(model, ids: list[int], *, prompt_len: int, mode: Mode)
     fixed = len(ids) - prompt_len
     if fixed < 1:
         raise ValueError(f"고정 토큰이 없다: ids {len(ids)}개, prompt_len {prompt_len}")
+    device = model.device
     if mode == "none":
         rows = []
         with torch.no_grad():
             for t in range(fixed):
-                ctx = torch.tensor([ids[:prompt_len + t]])
+                ctx = torch.tensor([ids[:prompt_len + t]], device=device)
                 rows.append(model(ctx)[0, -1])
         return torch.stack(rows)
     if mode not in ("cat", "prealloc"):
@@ -274,10 +288,11 @@ def teacher_forced_logits(model, ids: list[int], *, prompt_len: int, mode: Mode)
     cache = ContiguousKVCache(
         model.cfg, batch=1, dtype=model.dtype, impl=mode,
         max_seq=len(ids) if mode == "prealloc" else None,
+        device=device,
     )
     rows = []
     with torch.no_grad():
-        logits = prefill(model, torch.tensor([ids[:prompt_len]]), cache)
+        logits = prefill(model, torch.tensor([ids[:prompt_len]], device=device), cache)
         rows.append(logits[0, -1])
         for t in range(1, fixed):
             rows.append(decode_step(model, ids[prompt_len + t - 1], cache)[0, -1])
