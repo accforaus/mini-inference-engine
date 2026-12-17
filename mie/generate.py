@@ -52,12 +52,12 @@ def _sync_if_cuda(device) -> None:
 
 
 def prefill(model, ids: Tensor, cache: ContiguousKVCache) -> Tensor:
-    """프롬프트 전체를 한 번에 넣고 마지막 위치 로짓을 돌려준다. K, V는 cache에 붙는다."""
+    """프롬프트 전체를 한 번에 넣고 넣은 위치 전부의 로짓 [1, S, V]을 돌려준다. K, V는 cache에 붙는다."""
     return model(ids, cache=cache, start_pos=0)
 
 
 def decode_step(model, token: int, cache: ContiguousKVCache) -> Tensor:
-    """새 토큰 하나만 넣고 마지막 위치 로짓을 돌려준다. K, V는 cache에 붙는다."""
+    """새 토큰 하나만 넣고 그 한 위치의 로짓 [1, 1, V]을 돌려준다. K, V는 cache에 붙는다."""
     ids = torch.tensor([[token]], device=cache.device)
     return model(ids, cache=cache, start_pos=cache.seq_len)
 
