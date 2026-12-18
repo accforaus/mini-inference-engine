@@ -76,3 +76,62 @@
 ## 질문
 
 - 없음.
+
+## 독립 확인 r1
+
+- 다른 모델 창이 맡은 적대적 확인이다. 대상 커밋 `7a57baf`(기준 `191c3a3`), `$HOME/tmp/` 아래 새 사본에서 실측했다. 작업 트리는 읽기만 했다.
+- 변경 범위: `git diff --name-only 191c3a3..7a57baf` → `mie/generate.py`, `tests/test_ch04_generate_shape.py`, `docs/reviews/lab-doc-logits.md` 셋뿐이다. 허용 경로 밖 변경 0. 커밋별로도 RED 시험 파일 1개, 수정 1파일, 보고서 1파일이다.
+
+### 메모와 실제 대조
+
+- 시그니처: `prefill(model, ids, cache) -> Tensor`, `decode_step(model, token, cache) -> Tensor`. 매개변수 이름·순서·반환형은 메모 6.2와 같다. 메모의 타입 표기(`model: Transformer`)는 실제 코드에 없으나 기준 커밋부터 같고 이 티켓이 바꾸지 않았다.
+- 메모 6.2의 `prefill` 주석 「마지막 위치 로짓」은 고친 독스트링과 어긋난다. 다만 그 메모는 공개 lab 저장소 밖 문서라 이 티켓의 고칠 수 있는 경로 밖이다(넘길 것 2).
+- 메모 6.3의 ch04 시험 이름 47개 중 `test_cache_nbytes_equals_formula`, `test_prealloc_allocated_vs_used` 둘은 저장소에 없다. 기준 커밋 `191c3a3`에서도 같으므로 이 티켓과 무관하다(넘길 것 3).
+- 새 시험 이름 3개는 메모에 없다(새 시험이라 당연). 단언은 실제 반환 모양과 맞다.
+
+### 독스트링과 실제 반환 모양
+
+작은 실제 모델(`tests/test_ch04_cache_impl.py`의 `tiny_model`, 어휘 16, 프롬프트 5토큰)로 컨테이너에서 직접 확인했다.
+
+```
+whole (1, 5, 16)
+prefill (1, 5, 16) all_positions_equal_to_whole True
+decode_step (1, 1, 16) seq_len 6
+```
+
+- `prefill` 독스트링 「넣은 위치 전부의 로짓 [1, S, V]」은 실제 `(1, 5, 16)`과 맞고 캐시 없는 순전파와 값이 같다.
+- `decode_step` 독스트링 「그 한 위치의 로짓 [1, 1, V]」은 실제 `(1, 1, 16)`과 맞다.
+
+### 뮤턴트 6개
+
+모두 새 사본에서 실행하고 `git show HEAD:mie/generate.py > mie/generate.py`로 되돌렸다(작업 트리 깨끗). 명령은 컨테이너 안에서 `PYTHONPATH=/work python -m pytest -q tests/test_ch04_generate_shape.py`.
+
+| 뮤턴트 | 바꾼 곳 | 결과 | 잡은 시험 |
+|---|---|---|---|
+| M1(지정) | `prefill`이 `model(...)[0, -1]`만 돌려준다 | 1 failed, 2 passed (rc=1) | `test_prefill_returns_logits_of_all_positions` |
+| M2 | `decode_step`이 `model(...)[0, -1]`만 돌려준다 | 1 failed, 2 passed (rc=1) | `test_decode_step_returns_logits_of_all_positions` |
+| M3 | `prefill` 독스트링을 옛 「마지막 위치 로짓」으로 되돌림 | 1 failed, 2 passed (rc=1) | `test_docstrings_match_actual_return_shapes` |
+| M4 | `decode_step` 독스트링을 옛 문구로 되돌림 | 1 failed, 2 passed (rc=1) | `test_docstrings_match_actual_return_shapes` |
+| M5 | `prefill`의 `start_pos=0` → `start_pos=1` | 1 failed, 2 passed (rc=1) | `test_prefill_returns_logits_of_all_positions` |
+| M6 | `decode_step`의 `start_pos=cache.seq_len` → `start_pos=0` | 새 시험 파일은 3 passed (rc=0)로 살아남음. 관련 파일 `tests/test_ch04_cache_impl.py`·`tests/test_ch04_kv_equivalence.py`에서 4 failed, 18 passed (rc=1)로 죽음 | `test_cached_logits_match_nocache_fp32` 등 4개 |
+
+- 지정 뮤턴트 M1은 새 시험 중 prefill 모양 시험이 잡는다. M2는 decode 모양 시험이 잡는다.
+- M6이 새 시험만으로는 안 죽는 이유: `test_decode_step_returns_logits_of_all_positions`의 `assert seen == [((1, 1), 0)]`은 빈 캐시(`cache.seq_len == 0`)라 `start_pos=0`과 `start_pos=cache.seq_len`을 구분하지 못한다. 기존 동치 시험들이 잡으므로 회귀는 막힌다(낮음 1).
+
+### 컨테이너 시험 (새 사본에서 새로 빌드한 이미지)
+
+- `docker build -t mie:review-f115 -f Dockerfile .` → exit 0.
+- `uv run pytest -m "not gpu"` 1회차: `664 passed, 5 deselected in 135.23s` (rc=0)
+- 2회차: `664 passed, 5 deselected in 130.99s` (rc=0)
+- `uv run python sim/make_vectors.py --check`: rc=0, 출력 없음.
+- 새 사본 `git status --short`: 비어 있다(뮤턴트 복원 확인).
+
+### 넘길 것
+
+1. (낮음) 새 decode 모양 시험의 `start_pos` 단언이 빈 캐시 때문에 항상 0이라 `decode_step`의 `start_pos=cache.seq_len`을 구분하지 못한다. 기존 시험이 잡아 주므로 수용 기준에는 영향이 없다.
+2. (낮음) 공개 lab 저장소 밖 메모 6.2의 `prefill` 주석 「마지막 위치 로짓」이 실제 반환과 어긋난 채 남아 있다. 이 티켓의 고치는 경로 밖이다.
+3. (낮음) 메모 6.3의 ch04 시험 이름 둘이 저장소에 없다(기준 커밋부터).
+
+### 판정
+
+높음 0건, 중간 0건, 낮음 3건. 판정: 승인.
