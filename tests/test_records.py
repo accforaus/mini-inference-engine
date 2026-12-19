@@ -31,7 +31,7 @@ NO_COMMAND = "없음"
 
 # 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
 # ch05 6개, ch06 레코드 표 7개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개, ch13 8개,
-# 시리즈 문서 ch14 레코드 표 4개. MEMO_IDS 총 75개, F149_IDS 2개.
+# 시리즈 문서 ch14 레코드 표 4개, ch16 레코드 표 3개. MEMO_IDS 총 78개, F149_IDS 2개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -109,6 +109,9 @@ MEMO_IDS = [
     "ch14-index-build-time-smollm2-135m-cpu",
     "ch14-json-valid-rate-smollm2-135m-cpu",
     "ch14-tpot-overhead-smollm2-135m-cpu",
+    "ch16-metrics-vs-log-smollm2-135m-cpu",
+    "ch16-metrics-overhead-smollm2-135m-cpu",
+    "ch16-saturation-sweep-smollm2-135m-cpu",
 ]
 
 # F149 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.
@@ -210,7 +213,7 @@ def _parse_memo_fixture():
             section = line[3:].strip()
             prev_columns = None
             continue
-        # 행의 첫 칸이 레코드 id인 행만 본다. ch10처럼 장 번호가 두 자리인 id도 잡아야 한다.
+        # 행의 첫 칸이 레코드 id인 행만 본다. ch10·ch16처럼 장 번호가 두 자리인 id도 잡아야 한다.
         if not line.startswith("| `ch"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]

@@ -5,6 +5,9 @@
 동등성, ``mie serve``의 실패 경로(새 CLI 실패 경로 시험 요건).
 """
 
+import json
+from contextlib import nullcontext
+
 import pytest
 import torch
 
@@ -355,3 +358,62 @@ def test_serve_smoke_tiny_model(tmp_path, monkeypatch, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "TTFT" in out or "ttft" in out.lower()
+
+
+def test_serve_offline_requires_trace(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_load_engine_and_tokenizer", _no_loader)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["serve", "--offline"])
+    assert exc.value.code == 2
+    assert "--trace" in capsys.readouterr().err
+
+
+def test_serve_offline_passes_threads_to_common_pinning(tmp_path, monkeypatch):
+    cfg = tiny_cfg()
+    model = tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda name, dtype, device="cpu": (model, cfg, FakeTokenizer()),
+    )
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(threads)
+        return nullcontext()
+
+    monkeypatch.setattr(cli, "pinned_threads", fake_pinned_threads)
+    trace = tmp_path / "t.jsonl"
+    write_trace(_tiny_trace(tmp_path), trace)
+    rc = cli.main(_serve_argv("--trace", str(trace), "--kv", "paged", "--threads", "2"))
+    assert rc == 0
+    assert calls == [2]
+
+
+def test_serve_offline_records_common_thread_metadata(tmp_path, monkeypatch, capsys):
+    cfg = tiny_cfg()
+    model = tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda name, dtype, device="cpu": (model, cfg, FakeTokenizer()),
+    )
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(("pinned_threads", threads))
+        return nullcontext()
+
+    def fake_thread_metadata(threads):
+        calls.append(("thread_metadata", threads))
+        return {"requested_threads": threads, "torch_threads": threads}
+
+    monkeypatch.setattr(cli, "pinned_threads", fake_pinned_threads)
+    monkeypatch.setattr(cli, "thread_metadata", fake_thread_metadata)
+    trace = tmp_path / "t.jsonl"
+    write_trace(_tiny_trace(tmp_path), trace)
+
+    rc = cli.main(_serve_argv("--trace", str(trace), "--kv", "paged", "--threads", "2"))
+
+    assert rc == 0
+    assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
+    printed = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert printed == {"meta": {"requested_threads": 2, "torch_threads": 2}}

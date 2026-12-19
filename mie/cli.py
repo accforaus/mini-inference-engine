@@ -1397,13 +1397,22 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    if args.offline == args.http:
+        args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
+    if args.offline:
+        return _cmd_serve_offline(args)
+    return _cmd_serve_http(args)
+
+
+def _cmd_serve_offline(args: argparse.Namespace) -> int:
+    if args.trace is None:
+        args.parser.error("--offline에는 --trace가 필요하다")
+
     import torch
 
     from bench.workload import load_trace
     from mie.engine.paged_serve import (DEFAULT_BLOCK_SIZE, percentile,
                                         serve_offline)
-    from mie.generate import CPU_THREADS
-
     if args.device == "cuda" and not torch.cuda.is_available():
         # 조용히 CPU에서 잰 값이 GPU 레코드가 되지 않게 한다: CPU로 바꾸지 않고 끝낸다.
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
@@ -1428,17 +1437,17 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         args.parser.error(f"--trace를 트레이스로 읽을 수 없다: {exc}")
 
-    if args.device == "cpu":
-        torch.set_num_threads(CPU_THREADS)
-    torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
-    model, cfg, _tokenizer = _load_engine_and_tokenizer(
-        args.model, args.dtype, device=args.device)
+    with pinned_threads(args.threads):
+        torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
+        model, cfg, _tokenizer = _load_engine_and_tokenizer(
+            args.model, args.dtype, device=args.device)
 
-    results = serve_offline(model, cfg, trace,
-                            prefix_cache=args.prefix_cache,
-                            chunked_prefill=args.chunked_prefill,
-                            token_budget=args.token_budget,
-                            dtype=torch_dtype, device=args.device)
+        results = serve_offline(model, cfg, trace,
+                                prefix_cache=args.prefix_cache,
+                                chunked_prefill=args.chunked_prefill,
+                                token_budget=args.token_budget,
+                                dtype=torch_dtype, device=args.device)
+        meta = thread_metadata(args.threads)
 
     for r in results:
         tag = "긴 프롬프트" if r.long else "요청"
@@ -1459,6 +1468,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
               f"{percentile(long_ttft, 50):.3f}s, p95 {percentile(long_ttft, 95):.3f}s")
         if other_itl:
             print(f"요약: 다른 요청 p95 ITL {percentile(other_itl, 95):.3f}s")
+    print(json.dumps({"meta": meta}, ensure_ascii=False))
     return 0
 
 
@@ -1810,11 +1820,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="JSONL 출력 경로(상위 폴더는 만들지 않는다: 없으면 종료 코드 2)")
     p.set_defaults(func=_cmd_trace_make, parser=p)
 
-    p = sub.add_parser("serve", help="트레이스 오프라인 서빙(ch10: prefix cache, chunked prefill)",
+    p = sub.add_parser("serve", help="트레이스 오프라인 서빙(ch10)과 생성 서버(ch16)",
                        allow_abbrev=False)
     p.add_argument("--offline", action="store_true",
-                   help="오프라인 트레이스 재생(HTTP 없음). ch10 라벨은 이 재생만 지원한다")
-    p.add_argument("--trace", required=True, help="JSONL 트레이스 경로")
+                   help="오프라인 트레이스 재생(ch10). --http와 함께 쓸 수 없다")
+    p.add_argument("--http", action="store_true",
+                   help="HTTP 인터페이스(POST /generate, GET /metrics)를 켠다(ch16)")
+    p.add_argument("--metrics", action="store_true",
+                   help="GET /metrics(Prometheus 텍스트)를 켠다")
+    p.add_argument("--host", default="127.0.0.1", help="바인드할 주소(기본 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8000, help="포트(기본 8000)")
+    p.add_argument("--trace", default=None, help="JSONL 트레이스 경로(--offline에 필요)")
     p.add_argument("--kv", choices=["paged", "contiguous"], default="paged",
                    help="KV 캐시 방식. contiguous는 ch09 의존이라 ch10 라벨에서 종료 코드 2로 막는다")
     p.add_argument("--prefix-cache", action="store_true",
@@ -1826,6 +1842,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_serve, parser=p)
 
     p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
@@ -1870,7 +1888,51 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sram", type=int, default=16, help="SRAM 크기(M), 기본값 16")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.set_defaults(func=_cmd_cost_attn_io, parser=p)
+    p = sub.add_parser("loadgen", help="트레이스를 개방 루프로 재생한다(ch16)",
+                       allow_abbrev=False)
+    p.add_argument("--trace", required=True, help="트레이스 파일(bench/traces/*.jsonl)")
+    p.add_argument("--url", required=True, help="서버 주소(http://host:port)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    p.set_defaults(func=_cmd_loadgen, parser=p)
     return parser
+
+
+def _cmd_serve_http(args: argparse.Namespace) -> int:
+    """생성 서버. 모델은 읽기 전에 인자를 먼저 검사한다(실패 경로 시험이 모델 로딩을 기다리지 않게)."""
+    if not args.http:
+        args.parser.error("serve는 --http 없이는 켤 수 없다(HTTP 인터페이스가 ch16의 측정 경로다)")
+    if not 1 <= args.port <= 65535:
+        args.parser.error(f"포트는 1~65535 이어야 한다: {args.port}")
+
+    from mie.engine.api import GenerationEngine, ServingEngine, make_server
+
+    with pinned_threads(args.threads):
+        engine = GenerationEngine(args.model)
+        serving = ServingEngine(engine, metrics_enabled=args.metrics)
+        httpd = make_server(serving, args.host, args.port)
+        host, port = httpd.server_address
+        print(f"serve: http://{host}:{port} (model={args.model}, metrics={args.metrics})",
+              flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            serving.shutdown()
+        meta = thread_metadata(args.threads)
+    print(json.dumps({"meta": meta}, ensure_ascii=False))
+    return 0
+
+
+def _cmd_loadgen(args: argparse.Namespace) -> int:
+    """트레이스 재생. 트레이스·연결 실패는 rc 1."""
+    from bench import loadgen
+
+    return loadgen.main(args.trace, args.url, table_out=args.table_out, threads=args.threads)
 
 
 def main(argv: list[str] | None = None) -> int:

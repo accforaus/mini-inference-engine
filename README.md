@@ -28,6 +28,7 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch13 양자화 | `mie quantize --scheme int8-rtn --group-size 128`<br>`mie generate --weights int8 --timing`<br>`mie eval ppl --weights fp32,bf16,int8`<br>`mie generate --kv-dtype int8 --report-kv` | `recordings/ch13-quant.tape` |
 | 태그 전 | ch13 시험 | `mie eval ppl --kv-dtype int8`<br>`mie plan --kv-dtype int8 --config-only`<br>`pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py` | `recordings/ch13-quant.tape` |
 | 태그 전 | ch14 구조화 출력 | `mie generate --regex "[0-9]+"`<br>`pytest tests/test_ch14_fsm.py`<br>`mie bench structured --trace bench/traces/ch08.jsonl` | `recordings/ch14-structured-output.tape` |
+| 태그 전 | ch16 서빙 관측 | `mie serve --http --metrics --port 8000`<br>`mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json`<br>`pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py` | `recordings/ch16-observe.tape` |
 
 `mie generate --device cpu|cuda`는 모델·캐시·입력 텐서의 장치를 고릅니다(기본 `cpu`). `cuda`인데 CUDA를 못 쓰면 CPU로 바꾸지 않고 이유 한 줄과 0이 아닌 종료 코드로 끝냅니다.
 

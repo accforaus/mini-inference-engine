@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch10", "ch11", "ch13", "ch14")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch10", "ch11", "ch13", "ch14", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -183,6 +183,11 @@ README_ROW_COMMANDS = {
         "pytest tests/test_ch14_fsm.py",
         "mie bench structured --trace bench/traces/ch08.jsonl",
     ],
+    "ch16": [
+        "mie serve --http --metrics --port 8000",
+        "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
+        "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -257,6 +262,12 @@ README_ONLY = [
     # bench 줄에는 --quick만 허용한다는 규칙(test_ci_step4_runs_ch03_exercises)이 있어
     # --quick 없는 이 명령은 CI에 넣지 않는다. README 행에서만 돌린다.
     "mie bench structured --trace bench/traces/ch08.jsonl",
+    # ch16: serve는 끝내지 않는 서버 프로세스라 CI 4단계에 넣을 수 없고,
+    # loadgen은 띄워진 서버가 있어야 돌려진다(로컬 실습 전용). pytest 행은
+    # ch01·ch03과 같은 이유(CI 2단계가 이미 돌린다)로 README에만 둔다.
+    "mie serve --http --metrics --port 8000",
+    "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
+    "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
