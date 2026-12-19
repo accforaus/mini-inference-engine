@@ -148,3 +148,12 @@
 | `ch13-kv-int8-logits-maxabs-smollm2-135m-cpu` | measured | **(신규)** 스칼라. KV int8과 기준 판의 로짓 최대 절대 오차 | CPU |
 | `ch13-ppl-kv-int8-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). KV 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl` | CPU |
 | `ch13-plan-kv-int8-qwen3-8b-24gib-model` | computed | **(신규)** 표 레코드(S14). 24 GiB 예산 preset의 문맥·동시 요청 수. 활성값·오버헤드는 가정값이며 실제 GPU 측정이 아니다. 열 `kv_dtype`, `weights_dtype`, `budget_gib`, `util`, `weight_bytes`, `activation_assumed`, `overhead_assumed`, `available_bytes`, `per_token_bytes`, `max_context`, `max_concurrent_requests` | 계산 |
+
+## series 01 문서 ch14 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch14-regex-valid-rate-smollm2-135m-cpu` | measured | 표 레코드(S14). 정규식 제약 유무별 형식 일치율 | CPU |
+| `ch14-index-build-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 패턴별 어휘 색인 구축 시간 | CPU |
+| `ch14-json-valid-rate-smollm2-135m-cpu` | measured | 표 레코드(S14). 스키마 요청별 JSON 형식 일치율. 변환 규칙 확인 후 측정 | CPU |
+| `ch14-tpot-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 제약 유무별 TPOT | CPU |

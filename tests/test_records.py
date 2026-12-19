@@ -29,8 +29,8 @@ KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
 # 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
-# ch05 6개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개, ch13 8개.
-# MEMO_IDS 총 64개, F149_IDS 2개.
+# ch05 6개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개, ch13 8개,
+# 시리즈 문서 ch14 레코드 표 4개. MEMO_IDS 총 68개, F149_IDS 2개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -96,6 +96,11 @@ MEMO_IDS = [
     "ch13-kv-int8-logits-maxabs-smollm2-135m-cpu",
     "ch13-ppl-kv-int8-smollm2-135m-cpu",
     "ch13-plan-kv-int8-qwen3-8b-24gib-model",
+    # ch14(시리즈 문서 ch14 레코드 표): 구조화 출력.
+    "ch14-regex-valid-rate-smollm2-135m-cpu",
+    "ch14-index-build-time-smollm2-135m-cpu",
+    "ch14-json-valid-rate-smollm2-135m-cpu",
+    "ch14-tpot-overhead-smollm2-135m-cpu",
 ]
 
 # F149 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.

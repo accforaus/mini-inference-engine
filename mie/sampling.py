@@ -90,12 +90,17 @@ def sample_index(probs: Tensor, u: float) -> int:
 
     u는 [0, 1)이다. u=0이면 첫 양수 확률 원소고, u가 누적값 경계 바로 아래면
     그 원소다. 마지막 누적값이 부동소수점 반올림으로 1보다 살짝 작아 u를 넘지
-    못하면 마지막 원소를 돌려준다.
+    못하면 fallback으로 마지막 양의 확률 원소를 돌려준다. 마스크로 제외된
+    위치는 확률이 정확히 0이므로 fallback이 지원 밖 index를 고르지 않는다.
+    전부 0이면 이전 동작대로 마지막 index다.
     """
     cumulative = probs.cumsum(dim=-1)
     above = torch.nonzero(cumulative > u)
     if above.numel() == 0:
-        return int(probs.numel() - 1)
+        positive = torch.nonzero(probs > 0)
+        if positive.numel() == 0:
+            return int(probs.numel() - 1)
+        return int(positive[-1])
     return int(above[0])
 
 

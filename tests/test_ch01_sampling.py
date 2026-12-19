@@ -107,6 +107,26 @@ def test_sample_index_inverse_cdf():
         assert sample_index(probs, u) == i
 
 
+def test_sample_index_fallback_stays_in_support():
+    # 리뷰 2026-12-19-F153-r1 MEDIUM-1: 역누적분포의 fallback이 마스크 밖 index를
+    # 고를 수 있다. 마스크로 제외된 위치는 확률이 정확히 0이므로, fallback은
+    # 마지막 양의 확률 원소여야 한다.
+    probs = _logits(*([0.1] * 8), 0.0, 0.0)
+    # 누적합은 0.8에서 끝난다(부동소수점). u=0.9는 어떤 누적값도 넘지 못한다.
+    assert sample_index(probs, 0.9) == 7  # 이전 코드는 9(확률 0, 마스크 밖)를 돌려준다
+
+
+def test_sample_index_fallback_float32():
+    # float32 반올림 경계 모양(리뷰 재현 시나리오): 마지막 원소가 마스크 밖이다.
+    probs = torch.tensor([0.3, 0.0, 0.4, 0.2, 0.0], dtype=torch.float32)
+    assert sample_index(probs, 0.95) == 3  # 이전 코드는 4(확률 0)
+
+
+def test_sample_index_all_zero_keeps_last_index():
+    # 전부 0이면 이전 동작(마지막 index)을 유지한다.
+    assert sample_index(_logits(0.0, 0.0), 0.5) == 1
+
+
 def test_sample_distribution_chi_square():
     # 유의수준 0.001, seed 고정 → 시험 결과는 결정적이다.
     logits = _logits(0.0, 1.0, 2.0, 3.0)

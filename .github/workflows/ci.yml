@@ -134,3 +134,7 @@ jobs:
           run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats
           # ch11 실습 4단계: ch11 시험.
           run uv run pytest tests/ -k ch11
+          # ch14 실습 1단계: 정규식 제약 생성(형식 일치율·허용 토큰 표).
+          run uv run mie generate --regex "[0-9]+"
+          # ch14 실습 2단계: ch14 FSM 시험.
+          run uv run pytest tests/test_ch14_fsm.py
