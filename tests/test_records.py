@@ -330,6 +330,21 @@ def test_f78_records_have_commands():
         assert records[rid]["command"] != NO_COMMAND, f"{rid}: 명령이 아직 '없음'이다"
 
 
+def test_ch09_r1_records_have_executable_commands_and_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    step = records["ch09-step-latency-vs-blocksize-smollm2-135m-cpu"]
+    assert step["command"] != NO_COMMAND
+    assert shlex.split(step["command"])[0] == "mie"
+    assert "--step-latency" in shlex.split(step["command"])
+    assert step["columns"] == ["block_size", "position", "n", "median", "max"]
+    waste = records["ch09-waste-contig-vs-paged-model"]
+    assert "--lengths" in shlex.split(waste["command"])
+    assert waste["columns"] == [
+        "samples", "length", "max_length", "current_length", "reserved",
+        "internal", "external", "paged_internal",
+    ]
+
+
 def _manual_softmax(logits: list[float], temperature: float) -> list[float]:
     """torch 없이 손으로 계산한 softmax(logits/temperature)(float64)."""
     import math

@@ -190,3 +190,55 @@ def test_simulator_fork_and_waste_have_literal_expectations():
     assert stats["internal"] == 9
     assert stats["external"] == 0
     assert stats["paged_internal"] == 3
+
+
+def test_from_pool_invalid_start_len_restores_acquired_references():
+    from mie.kv.paged_cache import PagedKVCache
+
+    pool = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    bid = pool.allocator.allocate()
+    before = (pool.allocator.refcount(bid), pool.allocator.free_count, pool.allocator.usage())
+    with pytest.raises(ValueError):
+        PagedKVCache.from_pool(pool, [bid], start_len=5)
+    after = (pool.allocator.refcount(bid), pool.allocator.free_count, pool.allocator.usage())
+    assert after == before
+
+
+def test_from_pool_set_length_failure_restores_acquired_references(monkeypatch):
+    from mie.kv.block_table import BlockTable
+    from mie.kv.paged_cache import PagedKVCache
+
+    pool = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    bid = pool.allocator.allocate()
+    before = (pool.allocator.refcount(bid), pool.allocator.free_count, pool.allocator.usage())
+
+    def fail_set_length(self, length):
+        raise RuntimeError("DUMMY injected set_length failure")
+
+    monkeypatch.setattr(BlockTable, "set_length", fail_set_length)
+    with pytest.raises(RuntimeError):
+        PagedKVCache.from_pool(pool, [bid], start_len=4)
+    after = (pool.allocator.refcount(bid), pool.allocator.free_count, pool.allocator.usage())
+    assert after == before
+
+
+def test_fragmentation_stats_distribution_literal_and_failure_paths():
+    from sim.paged_kv import fragmentation_stats
+
+    stats = fragmentation_stats(
+        [1, 4, 5], block_size=4,
+        max_lengths=[8, 4, 9], current_lengths=[0, 2, 5],
+    )
+    assert stats == {
+        "reserved": 3, "internal": 11, "external": 0, "paged_internal": 6,
+    }
+    with pytest.raises(ValueError):
+        fragmentation_stats([1, 4, 5], 4, max_lengths=[8])
+    with pytest.raises(ValueError):
+        fragmentation_stats([1, 4, 5], 4, max_lengths=[0, 4, 9])
+    with pytest.raises(ValueError):
+        fragmentation_stats([1, 4, 5], 4, current_lengths=[0, 2, 6])
+    with pytest.raises(ValueError):
+        fragmentation_stats([1, -1, 5], 4)
+    with pytest.raises(ValueError):
+        fragmentation_stats([1, 4, 5], 0)

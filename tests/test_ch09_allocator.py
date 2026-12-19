@@ -82,3 +82,45 @@ def test_block_table_append_tokens_allocates_only_needed_blocks():
     assert table.block_ids == [0, 1, 2]
     assert table.seq_len == 9
     assert alloc.free_count == 1
+
+
+def test_block_table_fork_preserves_literal_length_and_references():
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=5, block_size=4)
+    table = BlockTable(alloc)
+    table.append_tokens(5)
+    forked = table.fork()
+    assert forked.allocator is alloc
+    assert forked.block_size == 4
+    assert forked.block_ids == [0, 1]
+    assert forked.seq_len == 5
+    assert forked.capacity == 8
+    assert alloc.refcounts == (2, 2, 0, 0, 0)
+    forked.free()
+    table.free()
+    assert alloc.free_count == 5
+
+
+def test_block_table_fork_failure_restores_reference_state(monkeypatch):
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=5, block_size=4)
+    table = BlockTable(alloc)
+    table.append_tokens(5)
+    original_use = alloc.use
+
+    def fail_second_use(bid):
+        if bid == 1:
+            raise RuntimeError("DUMMY injected fork failure")
+        original_use(bid)
+
+    monkeypatch.setattr(alloc, "use", fail_second_use)
+    with pytest.raises(RuntimeError):
+        table.fork()
+    assert table.block_ids == [0, 1]
+    assert table.seq_len == 5
+    assert alloc.usage() == {0: 1, 1: 1}
+    assert alloc.free_count == 3

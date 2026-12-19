@@ -278,3 +278,86 @@ def test_rank5_pool_exact_block_boundary():
     )
     assert result.shape == (1, 1, 1, 1)
     assert result.item() == pytest.approx(1.5)
+
+
+def test_scheduler_impossible_request_restores_running_and_waiting_lists():
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    first = Request(0, 0.0, [1], output_len=1)
+    impossible = Request(1, 0.0, [1, 2, 3, 4, 5], output_len=1)
+    preempted = []
+    scheduler = ContinuousScheduler(
+        max_batch=2, kv_budget=4, kv_bytes_per_token=1,
+        preempt_on_pressure=True, on_preempt=preempted.append,
+    )
+    scheduler.submit(first)
+    scheduler.submit(impossible)
+    running_list = scheduler.running
+    waiting_list = scheduler.waiting
+
+    assert [request.id for request in scheduler.schedule()] == [0]
+    assert scheduler.running is running_list
+    assert scheduler.waiting is waiting_list
+    assert scheduler.running == [first]
+    assert scheduler.waiting == [impossible]
+    assert first.status == "running"
+    assert impossible.status == "waiting"
+    assert scheduler.preemptions == 0
+    assert preempted == []
+
+
+@pytest.mark.parametrize("length,expected", [(3, 1), (4, 1), (5, 2)])
+def test_required_blocks_exact_block_boundary(length, expected):
+    from mie.engine.offline import _required_blocks
+    from mie.engine.request import Request
+
+    request = Request(0, 0.0, [1] * (length - 1), output_len=1)
+    assert _required_blocks(request, block_size=4) == expected
+
+
+def test_cli_kv_sim_waste_length_distribution_has_literal_rows(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = cli.main([
+        "kv-sim", "--scenario", "waste", "--samples", "2",
+        "--lengths", "4,8", "--max-length", "8", "--current-length", "4",
+        "--block-size", "4", "--table-out", "waste.json",
+    ])
+    assert rc == 0
+    document = json.loads((tmp_path / "waste.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]] == [
+        "samples", "length", "max_length", "current_length", "reserved",
+        "internal", "external", "paged_internal",
+    ]
+    assert document["rows"] == [
+        [2, 4, 8, 4, 0, 8, 0, 0],
+        [2, 8, 8, 4, 8, 0, 0, 0],
+    ]
+
+
+def test_cli_serve_step_latency_sweeps_block_sizes(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda name, dtype, device="cpu": (model, model.cfg, None),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "paged",
+        "--block-size", "2", "--block-size", "4", "--kv-budget", "1KiB",
+        "--step-latency", "--warmup", "0", "--repeat", "2",
+        "--table-out", "steps.json",
+    ])
+    assert rc == 0
+    document = json.loads((tmp_path / "steps.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]] == [
+        "block_size", "position", "n", "median", "max",
+    ]
+    assert [row[0] for row in document["rows"]] == [2, 4]
+    assert [row[1] for row in document["rows"]] == [1, 1]
+    assert [row[2] for row in document["rows"]] == [4, 4]
+    assert all(row[3] >= 0 and row[4] >= row[3] for row in document["rows"])
