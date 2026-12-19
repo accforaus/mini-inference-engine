@@ -28,7 +28,7 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개), ch07 5개. 총 38개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +63,11 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch07-plan-smollm2-135m-model",
+    "ch07-plan-qwen3-8b-24gib-model",
+    "ch07-rss-breakdown-smollm2-135m-cpu",
+    "ch07-alloc-breakdown-qwen3-8b-gpu",
+    "ch07-plan-vs-actual-qwen3-8b-gpu",
 ]
 
 
