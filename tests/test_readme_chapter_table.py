@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch08", "ch09", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch08", "ch09", "ch10", "ch11", "ch12", "ch13", "ch14", "ch15", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -96,6 +96,10 @@ def test_tag_column_is_before_tag_for_every_row():
 
 def test_recording_scripts_exist_and_match_their_chapter():
     for ch, cells in _chapter_rows().items():
+        if ch == "ch12":
+            # The chapter has no recording asset in this change.
+            assert cells[3] == "없음(GPU 후속 작업)"
+            continue
         tapes = re.findall(r"recordings/ch\d\d-[\w.-]+\.tape", cells[3])
         assert tapes, (ch, "녹화 대본 경로가 없다:", cells[3])
         for tape in tapes:
@@ -107,11 +111,25 @@ def _commands(cell):
     return re.findall(r"`([^`]+)`", cell)
 
 
+def test_ch12_step_one_preserves_the_wrapper_text():
+    commands = README_ROW_COMMANDS["ch12"]
+    cells = _chapter_rows()["ch12"]
+    assert cells[2].split("<br>") == [
+        f"2.5절 사전 단계(`{commands[0]}`) 뒤 `{commands[1]}`",
+        f"`{commands[2]}`",
+        f"`{commands[3]}`",
+        f"`{commands[4]}`",
+    ]
+
+
 def test_exercise_commands_match_the_cli():
     from mie import cli
 
     parser = cli.build_parser()
     for ch, cells in _chapter_rows().items():
+        if ch == "ch12":
+            # Docker, curl, and uv wrappers are pinned literally below, not invoked here.
+            continue
         cmds = _commands(cells[2])
         if ch == "ch00":
             # ch00은 책 장이 아닌 골격 확인 장면이라 mie 명령을 쓰지 않는다.
@@ -199,6 +217,13 @@ README_ROW_COMMANDS = {
         "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
         "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
         "pytest tests/ -k ch11",
+    ],
+    "ch12": [
+        'mkdir -p "$HOME/.cache/huggingface" bench/traces',
+        "docker run --rm --init -p 8000:8000 <2.5절의 사용자·환경·마운트 옵션> mie:ch12 uv run mie serve --http --host 0.0.0.0 --port 8000 --kv paged --prefix-cache --chunked-prefill",
+        "curl -N http://localhost:8000/v1/generate -d '{\"prompt\": \"...\", \"max_tokens\": 32, \"stream\": true}'",
+        "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,continuous,paged,prefix,chunked",
+        "uv run pytest tests/test_ch12_flags.py tests/test_ch12_http_smoke.py",
     ],
     "ch13": [
         "mie quantize --scheme int8-rtn --group-size 128",
@@ -301,6 +326,12 @@ README_ONLY = [
     "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1",
     "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
     "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
+    # ch12 wrapper and server commands are documentation-only and are not CI step 4.
+    'mkdir -p "$HOME/.cache/huggingface" bench/traces',
+    "docker run --rm --init -p 8000:8000 <2.5절의 사용자·환경·마운트 옵션> mie:ch12 uv run mie serve --http --host 0.0.0.0 --port 8000 --kv paged --prefix-cache --chunked-prefill",
+    "curl -N http://localhost:8000/v1/generate -d '{\"prompt\": \"...\", \"max_tokens\": 32, \"stream\": true}'",
+    "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,continuous,paged,prefix,chunked",
+    "uv run pytest tests/test_ch12_flags.py tests/test_ch12_http_smoke.py",
     # ch10 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
     # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 두 시험 파일을 이미 돌린다).
     "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",

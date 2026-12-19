@@ -138,6 +138,20 @@ F149_IDS = [
     "ch02-layer-error-smollm2-135m-bf16-cpu",
 ]
 
+# ch12 record table: six CPU entries and four GPU follow-up entries.
+CH12_IDS = [
+    "ch12-ablation-smollm2-135m-chat-cpu",
+    "ch12-ablation-smollm2-135m-sharedprefix-cpu",
+    "ch12-ablation-smollm2-135m-longdoc-cpu",
+    "ch12-flags-equivalence-smollm2-135m-cpu",
+    "ch12-stage-time-smollm2-135m-cpu",
+    "ch12-amdahl-smollm2-135m-cpu",
+    "ch12-ablation-qwen3-8b-chat-gpu",
+    "ch12-ablation-qwen3-8b-sharedprefix-gpu",
+    "ch12-ablation-qwen3-8b-longdoc-gpu",
+    "ch12-vs-vllm-qwen3-8b-gpu",
+]
+
 
 def _load():
     with open(RECORDS_TOML, "rb") as f:
@@ -154,7 +168,7 @@ def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
     ids = [r["id"] for r in records]
-    expected = set(MEMO_IDS) | set(F149_IDS)
+    expected = set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS)
     missing = sorted(expected - set(ids))
     extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
@@ -272,7 +286,7 @@ def test_kinds_match_memo():
     """레코드마다 kind가 메모의 kind와 같다. 메모가 kind를 안 주는 id는 대조에서 뺀다."""
     records = {r["id"]: r for r in _load()["record"]}
     kind, _columns, no_kind = _parse_memo_fixture()
-    covered = set(kind) | no_kind | set(F149_IDS)
+    covered = set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS)
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"

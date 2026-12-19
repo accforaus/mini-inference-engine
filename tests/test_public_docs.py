@@ -498,6 +498,12 @@ def test_readme_ch08_row_passes_with_inline_code_excluded():
     assert _long_table_units([row]) == []
 
 
+def test_readme_ch12_row_marks_gpu_follow_up():
+    rows = [line for line in _readme_prose() if "| 태그 전 | ch12 " in line]
+    assert len(rows) == 1
+    assert "없음(GPU 후속 작업)" in rows[0]
+
+
 HISTORY_JUSTIFICATION = re.compile(r"(?:이력|히스토리|history).{0,12}(?:정리|재작성|rewrit)|(?:정리|재작성).{0,8}(?:이력|히스토리)", re.I)
 
 
