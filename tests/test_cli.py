@@ -30,7 +30,6 @@ def test_kv_bytes_main_returns_zero(capsys):
 @pytest.mark.parametrize(
     "args",
     [
-        ["--dtype", "int8"],
         ["--layers", "0"],
         ["--seq", "-1"],
         ["--seq", "abc"],
@@ -154,7 +153,7 @@ def test_kv_bytes_json_matches_evidence_contract():
 
 
 def test_kv_bytes_json_bad_input_no_stdout():
-    r = run_cli("kv-bytes", *KV_ARGS[:-1], "int8", "--json")
+    r = run_cli("kv-bytes", *KV_ARGS[:-1], "int9", "--json")
     assert r.returncode == 2
     assert r.stdout == ""
 
