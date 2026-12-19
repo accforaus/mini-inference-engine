@@ -1,0 +1,278 @@
+"""ch16 부하 생성기 시험: 개방 루프 트레이스 재생, 도착률 스윕, 지표 수집, 표 형식.
+
+- 개방 루프: 요청은 이전 요청의 완료 여부와 관계 없이 트레이스의 도착 시각에 보낸다.
+- 트레이스 형식: 첫 줄은 생성 요약(generator·rate), 그다음이 요청 한 줄
+  ({"id", "arrival", "output_len", "prompt_ids"}). ch08이 쓰는 bench/traces 형식과 같다.
+- 도착률 스윕: 트레이스 도착 시각을 기준 도착률 대비 목표 도착률 비율로 늘인다.
+- 표는 저장소 관례대로 {"columns", "rows"} JSON($EVIDENCE_TABLE_DIR)과 출력 텍스트로 낸다.
+"""
+
+import json
+import os
+import threading
+import time
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from bench import loadgen
+from bench.run_ch16_saturation import SATURATION_COLUMNS, parse_rates, run_sweep
+from mie import cli
+
+
+# ── 트레이스 읽기 ─────────────────────────────────────────────────────────────
+
+
+def _write_trace(path, n, *, rate=2.0, arrival_step=0.05, with_rate=True):
+    header = {"generator": "test", "version": 1, "n": n}
+    if with_rate:
+        header["rate"] = rate
+    lines = [json.dumps(header)]
+    for i in range(n):
+        lines.append(json.dumps({
+            "id": i,
+            "arrival": round(i * arrival_step, 6),
+            "output_len": 4,
+            "prompt_ids": [i % 7 + 1, i % 5 + 10],
+        }))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+class TestLoadTrace:
+    def test_loads_header_and_requests(self, tmp_path):
+        path = _write_trace(tmp_path / "t.jsonl", 3)
+        header, requests = loadgen.load_trace(path)
+        assert header["generator"] == "test"
+        assert [r["id"] for r in requests] == [0, 1, 2]
+        assert requests[1]["arrival"] == pytest.approx(0.05)
+        assert requests[2]["prompt_ids"] == [2 % 7 + 1, 2 % 5 + 10]
+
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(loadgen.LoadgenError):
+            loadgen.load_trace(tmp_path / "none.jsonl")
+
+    def test_header_only_trace_raises(self, tmp_path):
+        path = tmp_path / "t.jsonl"
+        path.write_text(json.dumps({"generator": "test", "rate": 2.0}) + "\n", encoding="utf-8")
+        with pytest.raises(loadgen.LoadgenError):
+            loadgen.load_trace(path)
+
+    @pytest.mark.parametrize("bad", [
+        {"id": 0, "arrival": 0.0, "output_len": 0, "prompt_ids": [1]},     # 출력 길이 0
+        {"id": 0, "arrival": -0.1, "output_len": 1, "prompt_ids": [1]},    # 도착 시각 음수
+        {"id": 0, "arrival": 0.0, "output_len": 1, "prompt_ids": []},      # 빈 프롬프트
+        {"id": 0, "arrival": 0.0, "output_len": 1},                        # prompt_ids 없음
+    ])
+    def test_bad_request_lines_raise(self, tmp_path, bad):
+        path = tmp_path / "t.jsonl"
+        path.write_text(
+            json.dumps({"generator": "test", "rate": 2.0}) + "\n" + json.dumps(bad) + "\n",
+            encoding="utf-8")
+        with pytest.raises(loadgen.LoadgenError):
+            loadgen.load_trace(path)
+
+    def test_malformed_json_line_raises(self, tmp_path):
+        path = tmp_path / "t.jsonl"
+        path.write_text(
+            json.dumps({"generator": "test", "rate": 2.0}) + "\n" + "{broken\n",
+            encoding="utf-8")
+        with pytest.raises(loadgen.LoadgenError):
+            loadgen.load_trace(path)
+
+
+# ── 도착률 스윕: 도착 시각 비율 ───────────────────────────────────────────────
+
+
+class TestScaleArrivals:
+    def test_doubling_rate_halves_arrivals(self):
+        requests = [{"id": 0, "arrival": 0.0}, {"id": 1, "arrival": 0.5},
+                    {"id": 2, "arrival": 1.0}]
+        scaled = loadgen.scale_arrivals(requests, base_rate=2.0, target_rate=4.0)
+        assert [r["arrival"] for r in scaled] == [0.0, 0.25, 0.5]
+
+    @pytest.mark.parametrize("bad_target", [0, -1.0])
+    def test_nonpositive_target_rate_raises(self, bad_target):
+        with pytest.raises(ValueError):
+            loadgen.scale_arrivals([{"id": 0, "arrival": 0.0}], base_rate=2.0,
+                                   target_rate=bad_target)
+
+    def test_missing_base_rate_raises(self):
+        with pytest.raises(ValueError):
+            loadgen.scale_arrivals([{"id": 0, "arrival": 0.0}], base_rate=None, target_rate=2.0)
+
+
+class TestParseRates:
+    def test_parses_comma_list(self):
+        assert parse_rates("1,2,4") == [1.0, 2.0, 4.0]
+
+    @pytest.mark.parametrize("bad", ["", "0", "-1", "abc", "1,,2"])
+    def test_bad_rates_raise(self, bad):
+        with pytest.raises(ValueError):
+            parse_rates(bad)
+
+
+# ── 개방 루프 재생: 느린 서버에서도 도착 시각에 보낸다 ─────────────────────────
+
+
+class _SlowHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        state = self.server.stub_state
+        with state["lock"]:
+            state["inflight"] += 1
+            state["max_inflight"] = max(state["max_inflight"], state["inflight"])
+        time.sleep(0.25)
+        with state["lock"]:
+            state["inflight"] -= 1
+        body = json.dumps({"text": "x", "ttft_s": 0.01, "e2e_s": 0.25}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def slow_server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+    httpd.stub_state = {"inflight": 0, "max_inflight": 0, "lock": threading.Lock()}
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    host, port = httpd.server_address
+    yield f"http://{host}:{port}", httpd.stub_state
+    httpd.shutdown()
+    httpd.server_close()
+
+
+class TestReplay:
+    def test_replay_is_open_loop(self, slow_server):
+        url, state = slow_server
+        requests = [
+            {"id": 0, "arrival": 0.0, "output_len": 1, "prompt_ids": [1]},
+            {"id": 1, "arrival": 0.05, "output_len": 1, "prompt_ids": [2]},
+            {"id": 2, "arrival": 0.1, "output_len": 1, "prompt_ids": [3]},
+            {"id": 3, "arrival": 0.15, "output_len": 1, "prompt_ids": [4]},
+        ]
+        results, elapsed = loadgen.replay(requests, url)
+        # 각 요청은 0.25초 걸리지만 도착 시각은 0.15초 안에 모두 지난다.
+        # 닫힌 루프였다면 동시 실행이 1이었다.
+        assert state["max_inflight"] >= 2
+        assert elapsed >= 0.14
+        assert [r["ok"] for r in results] == [True] * 4
+        assert all(r["ttft_s"] == pytest.approx(0.01) for r in results)
+
+    def test_replay_records_connection_errors(self, tmp_path):
+        # 아무도 듣지 않는 포트: 요청마다 오류로 기록되고 재생 자체는 끝난다.
+        requests = [{"id": 0, "arrival": 0.0, "output_len": 1, "prompt_ids": [1]}]
+        results, _elapsed = loadgen.replay(requests, "http://127.0.0.1:9")
+        assert results[0]["ok"] is False
+        assert results[0]["error"]
+
+
+class TestSummarize:
+    def _results(self, ttft_s_list, ok=True):
+        return [{"id": i, "ok": ok, "ttft_s": t, "e2e_s": t + 0.1, "error": None}
+                for i, t in enumerate(ttft_s_list)]
+
+    def test_throughput_and_quantiles(self):
+        # 40개 완료, 2초 → 20 req/s. TTFT는 1~40ms: p50 20.5ms, p95 nearest-rank 38ms.
+        results = self._results([i * 0.001 for i in range(1, 41)])
+        summary = loadgen.summarize_results(results, elapsed_s=2.0)
+        assert summary["n"] == 40
+        assert summary["completed"] == 40
+        assert summary["errors"] == 0
+        assert summary["throughput_req_s"] == pytest.approx(20.0)
+        assert summary["p50_ttft_ms"] == pytest.approx(20.5)
+        assert summary["p95_ttft_ms"] == pytest.approx(38.0)
+
+    def test_few_samples_have_no_median_or_p95(self):
+        results = self._results([0.001, 0.002, 0.003])
+        summary = loadgen.summarize_results(results, elapsed_s=1.0)
+        assert summary["completed"] == 3
+        assert summary["p50_ttft_ms"] is None
+        assert summary["p95_ttft_ms"] is None
+
+    def test_table_columns(self):
+        assert loadgen.LOADGEN_COLUMNS == [
+            "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms"]
+
+
+# ── CLI: 성공 경로(표 쓰기)와 실패 경로 ───────────────────────────────────────
+
+
+class TestLoadgenCli:
+    def test_success_writes_table(self, slow_server, tmp_path, monkeypatch):
+        url, _state = slow_server
+        trace = _write_trace(tmp_path / "t.jsonl", 4)
+        monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path / "tables"))
+        os.makedirs(tmp_path / "tables", exist_ok=True)
+        rc = cli.main(["loadgen", "--trace", str(trace), "--url", url,
+                       "--table-out", "loadgen.json"])
+        assert rc == 0
+        doc = json.loads((tmp_path / "tables" / "loadgen.json").read_text(encoding="utf-8"))
+        assert [c["name"] for c in doc["columns"]] == loadgen.LOADGEN_COLUMNS
+        assert len(doc["rows"]) == 1
+
+    def test_missing_trace_argument_exits(self):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["loadgen"])
+        assert exc.value.code != 0
+
+    def test_missing_trace_file_fails(self, tmp_path):
+        rc = cli.main(["loadgen", "--trace", str(tmp_path / "none.jsonl"),
+                       "--url", "http://127.0.0.1:9"])
+        assert rc == 1
+
+    def test_empty_trace_fails(self, tmp_path):
+        trace = tmp_path / "t.jsonl"
+        trace.write_text(json.dumps({"generator": "test", "rate": 2.0}) + "\n",
+                         encoding="utf-8")
+        rc = cli.main(["loadgen", "--trace", str(trace), "--url", "http://127.0.0.1:9"])
+        assert rc == 1
+
+    def test_non_http_url_fails(self, tmp_path):
+        trace = _write_trace(tmp_path / "t.jsonl", 2)
+        rc = cli.main(["loadgen", "--trace", str(trace), "--url", "ftp://example.invalid"])
+        assert rc == 1
+
+
+# ── 포화 스윕: 도착률별 행과 지표 수집(stub 엔진, 모델 없음) ───────────────────
+
+
+class _InstantGenerator:
+    """즉시 완료되는 stub 엔진. KV 사용률 0.5를 돌려준다."""
+
+    def generate(self, prompt_ids, output_len, *, on_first_token=None):
+        if on_first_token is not None:
+            on_first_token()
+        return "stub", 0.5
+
+
+class TestSaturationSweep:
+    def test_sweep_columns(self):
+        assert SATURATION_COLUMNS == [
+            "rate", "n", "completed", "errors", "throughput_req_s",
+            "p95_ttft_ms_log", "p95_ttft_ms_hist",
+            "kv_cache_usage_max", "num_preemptions", "queue_length_max"]
+
+    def test_run_sweep_collects_rows_and_metrics(self, tmp_path):
+        trace = _write_trace(tmp_path / "t.jsonl", 32, rate=2.0, arrival_step=0.01)
+        rows = run_sweep(trace, [1.0, 2.0], engine_factory=_InstantGenerator)
+        assert [row["rate"] for row in rows] == [1.0, 2.0]
+        for row in rows:
+            assert row["n"] == 32
+            assert row["completed"] == 32
+            assert row["errors"] == 0
+            assert row["throughput_req_s"] > 0
+            assert row["p95_ttft_ms_log"] is not None
+            assert row["p95_ttft_ms_hist"] is not None
+            assert row["p95_ttft_ms_hist"] >= 0
+            assert row["kv_cache_usage_max"] == pytest.approx(0.5)
+            assert row["num_preemptions"] == 0
+            assert 0 <= row["queue_length_max"] <= 32
+        # 도착률이 두 배면 같은 트레이스의 대기 열적이 다르다(열이 비어 있지는 않다).
+        assert all(row["n"] == row["completed"] for row in rows)
