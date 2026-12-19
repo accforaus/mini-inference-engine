@@ -40,7 +40,11 @@ def _check_prob_vector(v: Tensor, name: str) -> None:
     if torch.any(v < 0):
         raise ValueError(f"{name}에 음수 확률이 있다")
     total = float(v.sum())
-    if abs(total - 1.0) > 1e-6:
+    # 합 검사의 목적은 정규화를 잊은 구조적 오용(합이 자릿수 단위로 어긋남)을 잡는 것이다.
+    # float32 softmax는 어휘 약 5만에서 합이 1에서 ~1e-5 규모로 흔들린다
+    # (관측값 1.0000088, SmolLM2 fp32, CPU). 드리프트의 100배 이상의 여유를 두고
+    # 구조적 오용(1e-2 규모 이상)은 여전히 잡는 1e-3을 쓴다.
+    if abs(total - 1.0) > 1e-3:
         raise ValueError(f"{name}의 합이 1이 아니다: {total}")
 
 
