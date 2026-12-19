@@ -1,6 +1,6 @@
 """README 「챕터 태그」 표 고정(티켓 F76).
 
-표는 ch00~ch07, ch10~ch11, ch13~ch14 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
+표는 ch00~ch07, ch10~ch11, ch13~ch15, ch16 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
 실습 명령, 녹화 대본 경로를 가진다. 실습 명령은 실제 CLI와 같은지 이 파일이 고정한다:
 
 - 「mie …」 명령은 mie.cli.build_parser()의 하위 명령과 --옵션으로 오류 없이 해석된다.
@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch10", "ch11", "ch13", "ch14", "ch16")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -188,6 +188,12 @@ README_ROW_COMMANDS = {
         "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
         "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
     ],
+    "ch15": [
+        "mie eval passkey --lengths 64,128",
+        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
+        "mie eval ppl --lengths 32,64",
+        "pytest tests/ -k ch15",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -231,6 +237,11 @@ CI_STEP4_COMMANDS = [
     # README 행의 `mie bench structured --trace …`는 CI에 없다(README_ONLY 참조).
     'mie generate --regex "[0-9]+"',
     "pytest tests/test_ch14_fsm.py",
+    # ch15: 합성 passkey, KV 정책 생성, 정책별 퍼플렉서티, ch15 시험.
+    "mie eval passkey --lengths 64,128",
+    "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
+    "mie eval ppl --lengths 32,64",
+    "pytest tests/ -k ch15",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.

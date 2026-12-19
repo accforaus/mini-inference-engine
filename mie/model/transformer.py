@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from mie.config import ModelConfig
-from mie.model.attention import attention_cached, attention_naive
+from mie.model.attention import attention_cached, attention_cached_positions, attention_naive
 from mie.model.layers import RMSNorm, SwiGLU, apply_rope, rope_cos_sin
 
 __all__ = ["Transformer"]
@@ -38,7 +38,10 @@ class Transformer(nn.Module):
         """cache를 주면 위치 start_pos부터의 새 토큰만 넣고 K, V를 캐시에 붙인다.
 
         cache=None이면 기존처럼 전체 문맥을 다시 계산한다(캐시 없는 판).
+        정책 캐시는 토큰을 순서대로 처리해 축출 전에 필요한 과거 key를 잃지 않는다.
         """
+        if cache is not None and getattr(cache, "policy", None) is not None:
+            return self._forward_policy(ids, cache=cache, start_pos=start_pos, return_hidden=return_hidden)
         batch, seq = ids.shape
         x = self.embed_weight[ids]  # [B, S, H]
         positions = torch.arange(start_pos, start_pos + seq, device=x.device)
@@ -50,6 +53,38 @@ class Transformer(nn.Module):
         x = self.final_norm(x)
         hidden.append(x)
         logits = F.linear(x, self.lm_head_weight)
+        if return_hidden:
+            return logits, hidden
+        return logits
+
+    def _forward_policy(self, ids: Tensor, *, cache, start_pos: int, return_hidden: bool):
+        """정책 캐시를 한 토큰씩 처리하고 원래 forms의 hidden 목록을 복원한다."""
+        batch, seq = ids.shape
+        if batch != 1 or seq < 1:
+            raise ValueError("정책 캐시는 batch=1과 1개 이상의 토큰이 필요하다")
+        hidden_tokens = []
+        logit_tokens = []
+        for index in range(seq):
+            token_start = start_pos + index
+            if cache.seq_len != token_start:
+                raise ValueError(f"캐시 seq_len {cache.seq_len}과 start_pos {token_start}이 다르다")
+            token_ids = ids[:, index:index + 1]
+            x = self.embed_weight[token_ids]
+            original_positions = [token_start]
+            rope_positions = cache.scale_positions(original_positions)
+            positions = torch.tensor(rope_positions, device=x.device)
+            cos, sin = rope_cos_sin(positions, self.cfg.head_dim, self.cfg.rope_theta, dtype=x.dtype)
+            hidden = [x]
+            for layer, block in enumerate(self.blocks):
+                x = block(x, cos, sin, cache=cache, layer=layer, start_pos=token_start)
+                hidden.append(x)
+            x = self.final_norm(x)
+            hidden.append(x)
+            hidden_tokens.append(hidden)
+            logit_tokens.append(F.linear(x, self.lm_head_weight))
+        hidden = [torch.cat([token_hidden[i] for token_hidden in hidden_tokens], dim=1)
+                  for i in range(len(hidden_tokens[0]))]
+        logits = torch.cat(logit_tokens, dim=1)
         if return_hidden:
             return logits, hidden
         return logits
@@ -101,13 +136,46 @@ class _Block(nn.Module):
             # 적용하므로 마지막 차원 기준으로는 같은 자리다.
             q = self.q_norm(q)
             k = self.k_norm(k)
-        q = apply_rope(q, cos, sin)
-        k = apply_rope(k, cos, sin)
-        if cache is not None:
-            k_all, v_all = cache.append(layer, k, v)
-            attn = attention_cached(q, k_all, v_all, q_start=start_pos)
+        if cache is not None and getattr(cache, "policy", None) is not None:
+            original_q_positions = list(range(start_pos, start_pos + seq))
+            if cache.raw_keys:
+                # raw key를 저장한 뒤 남은 key와 q를 같은 위치에 회전한다.
+                k_all, v_all = cache.append(layer, k, v)
+                if cache.policy == "sink-window" and cache.reassign_positions:
+                    q_rope_positions = cache.query_positions(start_pos, seq)
+                    k_rope_positions = cache.position_ids(layer)
+                else:
+                    q_rope_positions = original_q_positions
+                    k_rope_positions = cache.original_positions(layer)
+                q_rope_positions = cache.scale_positions(q_rope_positions)
+                k_rope_positions = cache.scale_positions(k_rope_positions)
+                q_cos, q_sin = rope_cos_sin(
+                    torch.tensor(q_rope_positions, device=x.device), cfg.head_dim, cfg.rope_theta, dtype=x.dtype
+                )
+                k_cos, k_sin = rope_cos_sin(
+                    torch.tensor(k_rope_positions, device=x.device), cfg.head_dim, cfg.rope_theta, dtype=x.dtype
+                )
+                q = apply_rope(q, q_cos, q_sin)
+                k_all = apply_rope(k_all, k_cos, k_sin)
+                k_original_positions = cache.original_positions(layer)
+            else:
+                q = apply_rope(q, cos, sin)
+                k = apply_rope(k, cos, sin)
+                k_all, v_all = cache.append(layer, k, v)
+                k_original_positions = cache.original_positions(layer)
+            attn = attention_cached_positions(
+                q, k_all, v_all,
+                q_positions=original_q_positions,
+                k_positions=k_original_positions,
+            )
         else:
-            attn = attention_naive(q, k, v, causal=True)
+            q = apply_rope(q, cos, sin)
+            k = apply_rope(k, cos, sin)
+            if cache is not None:
+                k_all, v_all = cache.append(layer, k, v)
+                attn = attention_cached(q, k_all, v_all, q_start=start_pos)
+            else:
+                attn = attention_naive(q, k, v, causal=True)
         attn = attn.transpose(1, 2).reshape(batch, seq, cfg.num_attention_heads * cfg.head_dim)
         x = x + F.linear(attn, self.o_weight)
         return x + self.mlp(self.post_norm(x))

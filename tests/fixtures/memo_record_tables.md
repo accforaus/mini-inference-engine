@@ -146,6 +146,15 @@
 | `ch11-expected-tokens-model` | computed | 표 레코드(S14). 측정 수용률을 넣은 기대값 | 계산 |
 | `ch11-speedup-smollm2-360m-135m-cpu` | measured | 표 레코드(S14). tokens/s 비 | CPU |
 | `ch11-speedup-vs-batch-qwen3-8b-gpu` | measured | 표 레코드(S14). 배치별 속도 향상 | **GPU** |
+## series 01 문서 ch15 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch15-rope-wavelength-smollm2-135m-model` | computed | 표 레코드(S14). 차원별 RoPE 파장. 열 `dimension`, `wavelength`(token) | 계산 |
+| `ch15-passkey-smollm2-135m-cpu` | measured | 표 레코드(S14). 길이와 위치 스케일별 합성 passkey 정답률. 열 `length`, `rope_scaling`, `policy`, `accuracy`, `correct`, `total` | CPU |
+| `ch15-ppl-vs-length-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 길이별 합성 텍스트 퍼플렉서티. 열 `length`, `policy`, `ppl` | CPU |
+| `ch15-kv-bytes-policy-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 KV 바이트와 남은 블록 수. 열 `policy`, `seq_len`, `remaining_tokens`, `remaining_blocks`, `nbytes`(B) | CPU |
+| `ch15-passkey-policy-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 합성 passkey 정답률. 열 `length`, `rope_scaling`, `policy`, `accuracy`, `correct`, `total` | CPU |
 
 ## 메모가 kind를 주지 않는 id
 

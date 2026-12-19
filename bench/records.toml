@@ -674,3 +674,44 @@ command = "python bench/run_ch16_saturation.py --table-out ch16_saturation.json"
 unit = "ms"
 columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads", "thread_env"]
 note = "실측. 도착률 스윕의 포화 신호 열(kv_cache_usage_max, num_preemptions, queue_length_max)이 도착률에 따라 어떻게 변하는지 본다. 임계값은 이 표의 결과로만 말한다."
+# --- ch15 (긴 문맥) ---
+
+[[record]]
+id = "ch15-rope-wavelength-smollm2-135m-model"
+kind = "computed"
+command = "python bench/run_ch15_longctx.py rope --json"
+unit = "token"
+columns = ["dimension", "wavelength"]
+note = "차원별 회전 한 주기를 계산한다. SmolLM2 fixture config의 head_dim과 rope_theta를 사용한다."
+
+[[record]]
+id = "ch15-passkey-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval passkey --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --json"
+unit = "accuracy"
+columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
+note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 full/none은 length 64·128·256 모두 accuracy=1.0(2/2)이고, full/linear과 full/yarn은 length 64·128 모두 accuracy=0.0(0/2)이다. 64·128 재측정은 cases=2, original-context=32로 했고, length 256 full/none은 별도 명령으로 같은 값을 확인했다. yarn은 전체 YaRN 알고리즘을 재현하지 않는 개관용 제곱근 스케일이다. 증거는 ~/tmp/kb-F154-fix1/passkey-record.json과 passkey-256.json이다."
+
+[[record]]
+id = "ch15-ppl-vs-length-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval ppl --lengths 32,64 --kv-policy full,window,sink-window --window 16 --sinks 2 --json"
+unit = "ppl"
+columns = ["length", "policy", "ppl"]
+note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책별로 실측한다."
+
+[[record]]
+id = "ch15-kv-bytes-policy-smollm2-135m-cpu"
+kind = "measured"
+command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json"
+unit = "B"
+columns = ["policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"]
+note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다. seq_len=64가 window=16보다 커서 축출을 확인한다."
+
+[[record]]
+id = "ch15-passkey-policy-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval passkey --lengths 64,128 --rope-scaling none --kv-policy full,window,sink-window --window 16 --sinks 2 --cases 2 --original-context 32 --json"
+unit = "accuracy"
+columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
+note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 length 64·128에서 full/none은 accuracy=1.0(2/2)이고 window·sink-window는 accuracy=0.0(0/2)이다. 재측정 조건은 cases=2, original-context=32, window=16, sinks=2다. 길이 256의 window·sink-window accuracy는 측정하지 않았다. 증거는 ~/tmp/kb-F154-fix1/passkey-policy-record.json이다."

@@ -20,7 +20,9 @@ from sim import memory_budget
 from sim.attention_matrix import apply_causal_mask, attention_output, group_kv_heads, scaled_dot_scores, softmax_rows
 from sim.constrained_decoding import ALLOWED_CASES, MASK_CASES, allowed_case, mask_case
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
+from sim.kv_eviction import apply_sink_window, apply_window, block_indexes, heavy_hitter_scores
 from sim.prng import Mulberry32
+from sim.rope import rope_angles, rope_wavelengths, scaled_frequencies
 from sim.roofline import attainable_flops, operational_intensity, ridge_point
 
 GENERATOR = "sim/make_vectors.py"
@@ -49,6 +51,18 @@ ATTN_CASES = [
     ("mha-h2-seq5-dim4", 2, 2, 5, 4),
     ("gqa-h4-hkv2-seq6-dim8", 4, 2, 6, 8),
     ("mqa-h4-hkv1-seq3-dim4", 4, 1, 3, 4),
+]
+
+ROPE_CASES = [
+    ("small-theta", {"head_dim": 4, "theta": 100.0, "original_context": 4, "current_length": 16}),
+    ("smollm2-shape", {"head_dim": 8, "theta": 100000.0, "original_context": 32, "current_length": 64}),
+]
+
+KV_EVICTION_CASES = [
+    ("window-and-sinks", {"length": 10, "window": 3, "sinks": 2, "block_size": 2,
+                           "scores": [0.1, 0.9, 0.5, 0.7, 0.2, 0.8, 0.4, 0.6, 0.3, 0.0], "k": 3}),
+    ("overlap-boundary", {"length": 4, "window": 3, "sinks": 2, "block_size": 2,
+                           "scores": [0.1, 0.9, 0.5], "k": 2}),
 ]
 
 # (이름, 입력). 경계값(0, 1, 큰 값)과 MHA/GQA/MQA, dtype 차이를 담는다.
@@ -381,6 +395,45 @@ def _memory_budget_cases() -> list[dict]:
     return cases
 
 
+def _rope_cases() -> list[dict]:
+    cases = []
+    for name, inp in ROPE_CASES:
+        angles = rope_angles(inp["head_dim"], inp["theta"])
+        expected = {
+            "angles": angles,
+            "wavelengths": rope_wavelengths(inp["head_dim"], inp["theta"]),
+        }
+        for method in ("none", "linear", "yarn"):
+            expected["scaled_" + method] = scaled_frequencies(
+                angles, method,
+                original_context=inp["original_context"],
+                current_length=inp["current_length"],
+            )
+        cases.append({"name": name, "input": inp, "expected": expected})
+    return cases
+
+
+def _kv_eviction_cases() -> list[dict]:
+    cases = []
+    for name, inp in KV_EVICTION_CASES:
+        positions = list(range(inp["length"]))
+        window = apply_window(positions, inp["window"])
+        sink_window = apply_sink_window(positions, inp["window"], inp["sinks"])
+        cases.append({
+            "name": name,
+            "input": inp,
+            "expected": {
+                "window_positions": window,
+                "sink_window_positions": sink_window,
+                "window_blocks": block_indexes(window, inp["block_size"]),
+                "sink_window_blocks": block_indexes(sink_window, inp["block_size"]),
+                "heavy_hitter": heavy_hitter_scores(inp["scores"], inp["k"]),
+            },
+        })
+    return cases
+    return cases
+
+
 def build() -> dict[str, str]:
     prng_cases = []
     for seed in PRNG_SEEDS:
@@ -452,6 +505,8 @@ def build() -> dict[str, str]:
         )),
         "spec_decode.json": _dump(_spec_decode_doc()),
         "memory_budget.json": _dump(_doc(_memory_budget_cases())),
+        "rope.json": _dump(_doc(_rope_cases(), FLOAT_TOLERANCE)),
+        "kv_eviction.json": _dump(_doc(_kv_eviction_cases())),
     }
 
 

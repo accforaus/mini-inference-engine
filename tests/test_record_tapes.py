@@ -14,7 +14,11 @@ import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch13")
+CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch13", "ch15")
+EXPECTED_TAPE_COUNTS = {
+    "ch01": 1, "ch02": 1, "ch03": 1, "ch04": 1,
+    "ch05": 1, "ch06": 1, "ch07": 1, "ch13": 1, "ch15": 2,
+}
 
 # 대본에서 허용하는 셸 준비·표시 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
 # ch04는 --timing 표가 파일로만 나와서(cat으로 화면에 낸다) cat을 허용한다.
@@ -106,12 +110,12 @@ def test_validate_mie_checks_leaf_subcommand_options():
     assert not errs, f"올바른 두 단계 명령이 오류로 잡혔다: {errs}"
 
 
-def test_each_chapter_has_exactly_one_tape():
+def test_chapter_tape_counts_match_the_public_plan():
     tapes = chapter_tapes()
     missing = [c for c in CHAPTERS if c not in tapes]
     assert not missing, f"대본 없음: {missing}"
-    dup = {c: [p.name for p in v] for c, v in tapes.items() if len(v) > 1}
-    assert not dup, f"장당 대본 하나가 아니다: {dup}"
+    counts = {c: len(tapes.get(c, [])) for c in CHAPTERS}
+    assert counts == EXPECTED_TAPE_COUNTS, counts
 
 
 def test_tape_commands_use_existing_cli():
@@ -144,3 +148,11 @@ def test_tape_commands_use_existing_cli():
                 problems.append(f"{tape.name}: mie 명령이 없다")
     assert not problems, "\n".join(problems)
     assert checked >= 4, f"검사한 mie 명령이 너무 적다: {checked}"
+
+
+def test_ch15_kv_policy_tape_uses_eviction_length():
+    commands = transcript(ROOT / "recordings" / "ch15-kv-policy.tape")
+    assert (
+        "uv run mie generate --kv-policy full,window,sink-window "
+        "--window 16 --sinks 2 --max-new-tokens 63 --json"
+    ) in commands
