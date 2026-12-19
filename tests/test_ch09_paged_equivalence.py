@@ -242,3 +242,93 @@ def test_fragmentation_stats_distribution_literal_and_failure_paths():
         fragmentation_stats([1, -1, 5], 4)
     with pytest.raises(ValueError):
         fragmentation_stats([1, 4, 5], 0)
+
+
+def _cache_state(cache):
+    allocator = cache.allocator
+    return (
+        cache.block_table,
+        cache.seq_len,
+        list(cache._managed_ids),
+        allocator.refcounts,
+        allocator.usage(),
+        allocator.free_count,
+        allocator.free_blocks,
+    )
+
+
+def test_set_block_table_failure_preserves_existing_managed_state(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0], start_len=3)
+    before = _cache_state(cache)
+    original_use = cache.allocator.use
+
+    def fail_new_block(bid):
+        if bid == 1:
+            raise RuntimeError("DUMMY injected set_block_table failure")
+        original_use(bid)
+
+    monkeypatch.setattr(cache.allocator, "use", fail_new_block)
+    with pytest.raises(RuntimeError):
+        cache.set_block_table([1], start_len=4)
+    assert _cache_state(cache) == before
+
+
+def test_set_block_table_overlap_failure_preserves_shared_reference(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0, 1], start_len=5)
+    before = _cache_state(cache)
+    original_use = cache.allocator.use
+
+    def fail_new_block(bid):
+        if bid == 2:
+            raise RuntimeError("DUMMY injected overlapping acquisition failure")
+        original_use(bid)
+
+    monkeypatch.setattr(cache.allocator, "use", fail_new_block)
+    with pytest.raises(RuntimeError):
+        cache.set_block_table([0, 2], start_len=4)
+    assert _cache_state(cache) == before
+    assert cache.allocator.refcount(0) == 1
+
+
+def test_set_block_table_success_preserves_overlap_and_releases_old_only():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0, 1], start_len=5)
+    cache.allocator.use(0)
+
+    cache.set_block_table([0, 2], start_len=4)
+
+    assert cache.block_table == [0, 2]
+    assert cache.seq_len == 4
+    assert cache._managed_ids == [0, 2]
+    assert cache.allocator.refcount(0) == 2
+    assert cache.allocator.refcount(1) == 0
+    assert cache.allocator.refcount(2) == 1
+    assert cache.allocator.usage() == {0: 2, 2: 1}
+    assert cache.allocator.free_count == 2
+
+
+def test_set_block_table_partial_acquire_failure_restores_free_order(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0], start_len=3)
+    before = _cache_state(cache)
+    original_use = cache.allocator.use
+
+    def fail_second_new_block(bid):
+        if bid == 2:
+            raise RuntimeError("DUMMY injected partial acquisition failure")
+        original_use(bid)
+
+    monkeypatch.setattr(cache.allocator, "use", fail_second_new_block)
+    with pytest.raises(RuntimeError):
+        cache.set_block_table([1, 2], start_len=8)
+    assert _cache_state(cache) == before
