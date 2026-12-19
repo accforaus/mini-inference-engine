@@ -533,6 +533,7 @@ def test_paged_fork_literal_table_length_and_references():
     cache.set_block_table([0, 1], start_len=5)
     forked = cache.fork()
     assert forked.seq_len == 5
+    assert forked._table_obj.seq_len == 5
     assert forked.block_table == [0, 1]
     assert cache.seq_len == 5
     assert cache.allocator.refcounts == (2, 2, 0, 0)
