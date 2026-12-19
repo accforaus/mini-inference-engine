@@ -75,6 +75,10 @@ def test_block_table_append_tokens_allocates_only_needed_blocks():
     assert table.seq_len == 5
     assert alloc.free_count == 2
     table.append_tokens(3)
-    assert table.block_ids == [0, 1, 2]
+    assert table.block_ids == [0, 1]
     assert table.seq_len == 8
+    assert alloc.free_count == 2
+    table.append_tokens(1)
+    assert table.block_ids == [0, 1, 2]
+    assert table.seq_len == 9
     assert alloc.free_count == 1

@@ -78,7 +78,7 @@ def test_fork_copy_on_write_keeps_original_and_fork_data_separate():
     cfg = _cfg()
     alloc = BlockAllocator(num_blocks=8, block_size=4)
     table = BlockTable(alloc)
-    table.append_tokens(3)
+    table.ensure_capacity(1)
     original = PagedKVCache(cfg, 4, 8, torch.float32, block_table=table)
     torch.manual_seed(13)
     for layer in range(cfg.num_hidden_layers):
@@ -104,6 +104,66 @@ def test_fork_copy_on_write_keeps_original_and_fork_data_separate():
     assert original.view(0)[0][0, 0, 3, 0].item() == 77.0
     assert forked.view(0)[0][0, 0, 3, 0].item() == 99.0
     assert not torch.equal(original.view(0)[0], forked.view(0)[0])
+
+
+def test_transformer_paged_cache_matches_contiguous_prefill_and_chunks():
+    from mie.kv.contiguous import ContiguousKVCache
+    from mie.kv.paged_cache import PagedKVCache
+    from mie.model.transformer import Transformer
+
+    cfg = ModelConfig(
+        vocab_size=8, hidden_size=4, intermediate_size=8, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=1, head_dim=2,
+        rms_norm_eps=1e-5, rope_theta=10000.0, tie_word_embeddings=True,
+        max_position_embeddings=16, qk_norm=False, attention_bias=False,
+    )
+    generator = torch.Generator().manual_seed(17)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=generator) * 0.2
+
+    embed = rand(cfg.vocab_size, cfg.hidden_size)
+    weights = {
+        "model.embed_tokens.weight": embed,
+        "model.norm.weight": torch.ones(cfg.hidden_size),
+        "lm_head.weight": embed,
+        "model.layers.0.input_layernorm.weight": torch.ones(cfg.hidden_size),
+        "model.layers.0.post_attention_layernorm.weight": torch.ones(cfg.hidden_size),
+        "model.layers.0.self_attn.q_proj.weight": rand(4, 4),
+        "model.layers.0.self_attn.k_proj.weight": rand(2, 4),
+        "model.layers.0.self_attn.v_proj.weight": rand(2, 4),
+        "model.layers.0.self_attn.o_proj.weight": rand(4, 4),
+        "model.layers.0.mlp.gate_proj.weight": rand(8, 4),
+        "model.layers.0.mlp.up_proj.weight": rand(8, 4),
+        "model.layers.0.mlp.down_proj.weight": rand(4, 8),
+    }
+    model = Transformer(cfg, weights).eval()
+    ids = torch.tensor([[1, 2, 3, 4, 5]])
+
+    def contiguous():
+        return ContiguousKVCache(cfg, batch=1, dtype=torch.float32,
+                                 impl="prealloc", max_seq=5)
+
+    def paged():
+        cache = PagedKVCache(cfg, 4, 4, torch.float32)
+        cache.set_block_table([0, 1])
+        return cache
+
+    with torch.no_grad():
+        expected = model(ids, cache=contiguous(), start_pos=0)
+        actual = model(ids, cache=paged(), start_pos=0)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+
+        contiguous_chunks = contiguous()
+        paged_chunks = paged()
+        expected_parts = []
+        actual_parts = []
+        for start, end in ((0, 2), (2, 5)):
+            part = ids[:, start:end]
+            expected_parts.append(model(part, cache=contiguous_chunks, start_pos=start))
+            actual_parts.append(model(part, cache=paged_chunks, start_pos=start))
+        torch.testing.assert_close(torch.cat(actual_parts, dim=1),
+                                   torch.cat(expected_parts, dim=1), rtol=0, atol=1e-6)
 
 
 def test_simulator_fork_and_waste_have_literal_expectations():
