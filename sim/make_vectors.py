@@ -201,6 +201,52 @@ def _spec_decode_doc() -> dict:
     return _doc(cases, FLOAT_TOLERANCE)
 
 
+def _amdahl_cases() -> list[dict]:
+    from sim.amdahl import amdahl_limit, amdahl_speedup, combine_stage_speedups
+
+    fractions = [0.2, 0.3]
+    speedups = [2.0, 5.0]
+    stages = list(zip(fractions, speedups))
+    return [
+        {
+            "name": "speedup-mixed-stages",
+            "func": "amdahl_speedup",
+            "input": {"fractions": fractions, "speedups": speedups},
+            "expected": {"speedup": amdahl_speedup(fractions, speedups)},
+        },
+        {
+            "name": "speedup-no-gain",
+            "func": "amdahl_speedup",
+            "input": {"fractions": [0.4, 0.6], "speedups": [1.0, 1.0]},
+            "expected": {"speedup": amdahl_speedup([0.4, 0.6], [1.0, 1.0])},
+        },
+        {
+            "name": "limit-partial-coverage",
+            "func": "amdahl_limit",
+            "input": {"fractions": [0.25, 0.5]},
+            "expected": {"limit": amdahl_limit([0.25, 0.5])},
+        },
+        {
+            "name": "limit-full-coverage",
+            "func": "amdahl_limit",
+            "input": {"fractions": [0.2, 0.8]},
+            "expected": {"limit": amdahl_limit([0.2, 0.8])},
+        },
+        {
+            "name": "combine-distinct-stages",
+            "func": "combine_stage_speedups",
+            "input": {"stages": stages},
+            "expected": {"speedup": combine_stage_speedups(stages)},
+        },
+        {
+            "name": "combine-empty-stages",
+            "func": "combine_stage_speedups",
+            "input": {"stages": []},
+            "expected": {"speedup": combine_stage_speedups([])},
+        },
+    ]
+
+
 def _dump(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
@@ -551,6 +597,7 @@ def build() -> dict[str, str]:
         "rope.json": _dump(_doc(_rope_cases(), FLOAT_TOLERANCE)),
         "kv_eviction.json": _dump(_doc(_kv_eviction_cases())),
         "batching.json": _dump(_doc(_batching_cases(), FLOAT_TOLERANCE)),
+        "amdahl.json": _dump(_doc(_amdahl_cases(), FLOAT_TOLERANCE)),
     }
 
 
