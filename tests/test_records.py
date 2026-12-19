@@ -1,8 +1,9 @@
 """증거 레코드 진입점 표(bench/records.toml) 검사.
 
-장 태그 기준의 설계 메모(3.6절 ch01, 4.6절 ch02, 5.4절 ch03, 6.6절 ch04)에 나오는
-레코드 id 전부가 표에 있어야 한다(빠짐 0, 남음 0, 중복 0). 각 행은 id, kind, 명령,
-단위, 출력 열을 가진다. 명령이 아직 없는 레코드는 명령을 "없음"으로 적는다.
+장 태그 기준의 설계 메모(3.6절 ch01, 4.6절 ch02, 5.4절 ch03, 6.6절 ch04)와
+ch06 레코드 표에 나오는 레코드 id 전부가 표에 있어야 한다(빠짐 0, 남음 0, 중복 0).
+각 행은 id, kind, 명령, 단위, 출력 열을 가진다. 명령이 아직 없는 레코드는 명령을
+"없음"으로 적는다.
 
 메모의 id 목록은 아래 MEMO_IDS에 그대로 옮겨 적었다. 메모의 id가 바뀌면 이 목록과
 표와 함께 고쳐야 한다.
@@ -28,7 +29,8 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
+# ch06 레코드 표 7개. 총 40개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +65,13 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch06-tiled-maxabs-cpu",
+    "ch06-peak-mem-naive-cpu",
+    "ch06-peak-mem-tiled-cpu",
+    "ch06-time-naive-vs-tiled-cpu",
+    "ch06-sdpa-backend-time-gpu",
+    "ch06-sdpa-backend-mem-gpu",
+    "ch06-hbm-traffic-model",
 ]
 
 

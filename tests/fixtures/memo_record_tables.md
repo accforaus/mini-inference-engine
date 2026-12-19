@@ -13,6 +13,8 @@
   : 6.6절 ch04 표(kind, 형식, 열 (단위) 열)
 3. lab-plan 문서 @ 1fa050b1f6c6292521c35d2c801345cae06d64f7
   : 3.6, 4.6, 5.4절에 적힌 책 확장안 신규 id(메모가 kind를 주지 않는 id)
+4. 01-llm-inference.md @ 777ce54a7f5989c49ecde8c91de2345e92913943
+  : ch06 레코드 표(kind)
 
 옮긴 시각: 2026-12-15 (lab 브랜치 lab-record-ids, 티켓 F69 수정 1).
 
@@ -81,6 +83,18 @@
 | `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 | `position`, `mode`(문자열: `none`/`cat`/`prealloc`), `n`, `median`(ms), `p95` 또는 `max`(ms) | 같은 명령에 `--cache-impl none,cat,prealloc`, `--table-out cache_impl.json` | 04-3 |
 | `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
 | `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
+
+## series 01 문서 ch06 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch06-tiled-maxabs-cpu` | measured | 기준 대비 최대 절대 오차 | CPU |
+| `ch06-peak-mem-naive-cpu` | measured | 표 레코드(S14). 길이별 최대 메모리 | CPU |
+| `ch06-peak-mem-tiled-cpu` | measured | 표 레코드(S14). 길이별 최대 메모리 | CPU |
+| `ch06-time-naive-vs-tiled-cpu` | measured | 표 레코드(S14). 길이별 시간 | CPU |
+| `ch06-sdpa-backend-time-gpu` | measured | 표 레코드(S14). 백엔드별 시간 | **GPU** |
+| `ch06-sdpa-backend-mem-gpu` | measured | 표 레코드(S14). 백엔드별 최대 메모리 | **GPU** |
+| `ch06-hbm-traffic-model` | computed | 표 레코드(S14). 순진·타일의 HBM 접근량 모델 | 계산 |
 
 ## 메모가 kind를 주지 않는 id
 

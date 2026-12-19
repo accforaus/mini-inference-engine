@@ -1,6 +1,6 @@
 """README 「챕터 태그」 표 고정(티켓 F76).
 
-표는 ch00~ch04 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
+표는 ch00~ch06 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
 실습 명령, 녹화 대본 경로를 가진다. 실습 명령은 실제 CLI와 같은지 이 파일이 고정한다:
 
 - 「mie …」 명령은 mie.cli.build_parser()의 하위 명령과 --옵션으로 오류 없이 해석된다.
@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch06")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,12 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch06": [
+        "mie attn-check --seq 256 --block 32 --causal",
+        "mie bench attn-memory --seq 256,512,1024,2048 --impl naive,tiled",
+        "mie attn-trace --seq 8 --block 2",
+        "pytest tests/test_ch06_tiled.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -155,6 +161,11 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch06: 정확성, 길이별 메모리·시간 표, online softmax 갱신 표, 시험.
+    "mie attn-check --seq 256 --block 32 --causal",
+    "mie bench attn-memory --seq 256,512,1024,2048 --impl naive,tiled",
+    "mie attn-trace --seq 8 --block 2",
+    "pytest tests/test_ch06_tiled.py",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.
