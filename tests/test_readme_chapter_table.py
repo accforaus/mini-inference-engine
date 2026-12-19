@@ -52,6 +52,37 @@ def _chapter_rows():
     return rows
 
 
+def _chapter_table_bounds():
+    """README 챕터 표의 원본 줄과 헤더·마지막 챕터 행 위치를 반환한다."""
+    readme = (ROOT / "README.md").read_text()
+    section = readme.split("## 챕터 태그", 1)[1].split("\n## ", 1)[0]
+    lines = section.splitlines()
+    header = next((i for i, line in enumerate(lines) if line.startswith("| 태그 |")), None)
+    assert header is not None, "챕터 표 헤더가 없다"
+    rows = [
+        i for i, line in enumerate(lines)
+        if re.match(r"^\|[^|]*\| ch\d\d\b", line)
+    ]
+    assert rows, "챕터 표 행을 찾지 못했다"
+    return lines, header, max(rows)
+
+
+def test_chapter_table_has_no_blank_lines_inside():
+    lines, header, last = _chapter_table_bounds()
+    bad = [
+        (header + offset + 1, line)
+        for offset, line in enumerate(lines[header:last + 1])
+        if not line.startswith("|")
+    ]
+    assert not bad, f"표 구간에 빈 줄이나 다른 블록이 있다: {bad}"
+
+
+def test_chapter_table_separates_the_following_block():
+    lines, _, last = _chapter_table_bounds()
+    assert last + 1 < len(lines), "표 뒤 블록이 없다"
+    assert not lines[last + 1].strip(), "표와 다음 블록 사이에 빈 줄이 없다"
+
+
 def test_table_has_a_row_for_each_chapter():
     rows = _chapter_rows()
     assert sorted(rows) == list(CHAPTERS), f"표에 없는 장: {set(CHAPTERS) - set(rows)}"
