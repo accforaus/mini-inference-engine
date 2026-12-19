@@ -301,7 +301,7 @@ kind = "measured"
 command = "mie eval passkey --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --json"
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
-note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. full/none은 length 64·128·256 모두 accuracy=1.0(2/2)이다. full/linear과 full/yarn은 length 64·128 모두 accuracy=0.0(0/2)이다. 짧은 문맥 재측정은 cases=2, original-context=32로 다시 돌려 확인했다."
+note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. full/none은 length 64·128·256 모두 accuracy=1.0(2/2)이다. full/linear과 full/yarn은 length 64·128 모두 accuracy=0.0(0/2)이다. 짧은 문맥 재측정은 cases=2, original-context=32로 다시 돌려 확인했다. yarn은 전체 YaRN 알고리즘을 재현하지 않는 개관용 제곱근 스케일이다."
 
 [[record]]
 id = "ch15-ppl-vs-length-smollm2-135m-cpu"
