@@ -470,3 +470,14 @@ def test_f78_gemv_intensity_runs(tmp_path):
     values = {row[0]: row[1] for row in doc["rows"]}
     assert values.get("fp32") == 0.5, values
     assert values.get("bf16") == 1.0, values
+
+
+def test_records_toml_has_final_newline():
+    assert RECORDS_TOML.read_bytes().endswith(b"\n")
+
+
+def test_ch15_passkey_record_marks_yarn_overview_scale():
+    records = {r["id"]: r for r in _load()["record"]}
+    note = records["ch15-passkey-smollm2-135m-cpu"]["note"]
+    assert "yarn" in note
+    assert "개관용 제곱근" in note
