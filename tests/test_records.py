@@ -65,6 +65,12 @@ MEMO_IDS = [
     "ch04-step-latency-qwen3-8b-cache-gpu",
 ]
 
+# F149(D43) 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.
+F149_IDS = [
+    "ch02-greedy-same-context-smollm2-135m-bf16-cpu",
+    "ch02-layer-error-smollm2-135m-bf16-cpu",
+]
+
 
 def _load():
     with open(RECORDS_TOML, "rb") as f:
@@ -81,8 +87,9 @@ def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
     ids = [r["id"] for r in records]
-    missing = sorted(set(MEMO_IDS) - set(ids))
-    extra = sorted(set(ids) - set(MEMO_IDS))
+    expected = set(MEMO_IDS) | set(F149_IDS)
+    missing = sorted(expected - set(ids))
+    extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
     assert not missing, f"표에 없는 메모 id(빠짐): {missing}"
     assert not extra, f"메모에 없는 표 id(남음): {extra}"
@@ -197,7 +204,7 @@ def test_kinds_match_memo():
     """레코드마다 kind가 메모의 kind와 같다. 메모가 kind를 안 주는 id는 대조에서 뺀다."""
     records = {r["id"]: r for r in _load()["record"]}
     kind, _columns, no_kind = _parse_memo_fixture()
-    covered = set(kind) | no_kind
+    covered = set(kind) | no_kind | set(F149_IDS)
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"
