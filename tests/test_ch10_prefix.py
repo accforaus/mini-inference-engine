@@ -163,7 +163,9 @@ def test_prefix_cache_lru_evicts_oldest_entry():
 
 def test_prefix_cache_evicts_only_unrefcounted():
     # a 블록을 참조로 붙잡아 둔 채 capacity를 넘기면 b(참조 0)만 밀려야 한다.
-    cache = PrefixCache(num_blocks=6, block_size=4)
+    # 4블록짜리 cache에 a·b·c가 각 2블록씩 필요하면(합 6 > 4) 참조로 붙잡은 a를
+    # 제외한 free(2블록)와 b의 블록(2블록) 중 c가 집어야 하는 건 b의 블록이다.
+    cache = PrefixCache(num_blocks=4, block_size=4)
     a = list(range(100, 108))
     b = list(range(200, 208))
     pa = _prefill(cache, a)
