@@ -744,7 +744,62 @@ def build_parser() -> argparse.ArgumentParser:
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
+
+    p = sub.add_parser("serve", help="생성 서버를 띄운다(ch16). --http가 있어야 켠다",
+                       allow_abbrev=False)
+    p.add_argument("--http", action="store_true",
+                   help="HTTP 인터페이스(POST /generate, GET /metrics)를 켠다")
+    p.add_argument("--metrics", action="store_true",
+                   help="GET /metrics(Prometheus 텍스트)를 켠다")
+    p.add_argument("--host", default="127.0.0.1", help="바인드할 주소(기본 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8000, help="포트(기본 8000)")
+    p.add_argument("--model", default="smollm2-135m", help="모델 이름(models.toml 키)")
+    p.set_defaults(func=_cmd_serve, parser=p)
+
+    p = sub.add_parser("loadgen", help="트레이스를 개방 루프로 재생한다(ch16)",
+                       allow_abbrev=False)
+    p.add_argument("--trace", required=True, help="트레이스 파일(bench/traces/*.jsonl)")
+    p.add_argument("--url", required=True, help="서버 주소(http://host:port)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_loadgen, parser=p)
     return parser
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """생성 서버. 모델은 읽기 전에 인자를 먼저 검사한다(실패 경로 시험이 모델 로딩을 기다리지 않게)."""
+    if not args.http:
+        args.parser.error("serve는 --http 없이는 켤 수 없다(HTTP 인터페이스가 ch16의 측정 경로다)")
+    if not 1 <= args.port <= 65535:
+        args.parser.error(f"포트는 1~65535 이어야 한다: {args.port}")
+
+    import torch
+
+    from mie.engine.api import GenerationEngine, ServingEngine, make_server
+    from mie.generate import CPU_THREADS
+
+    torch.set_num_threads(CPU_THREADS)
+    engine = GenerationEngine(args.model)
+    serving = ServingEngine(engine, metrics_enabled=args.metrics)
+    httpd = make_server(serving, args.host, args.port)
+    host, port = httpd.server_address
+    print(f"serve: http://{host}:{port} (model={args.model}, metrics={args.metrics})",
+          flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        serving.shutdown()
+    return 0
+
+
+def _cmd_loadgen(args: argparse.Namespace) -> int:
+    """트레이스 재생. 트레이스·연결 실패는 rc 1."""
+    from bench import loadgen
+
+    return loadgen.main(args.trace, args.url, table_out=args.table_out)
 
 
 def main(argv: list[str] | None = None) -> int:

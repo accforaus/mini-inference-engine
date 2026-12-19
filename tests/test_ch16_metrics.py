@@ -54,7 +54,7 @@ class TestClassicHistogram:
         h.observe(0.1)     # 두 번째 버킷
         h.observe(2.0)     # 마지막 경계보다 큼 → +Inf 버킷
         counts = h.bucket_counts()
-        assert [c for _, c in counts] == [3, 4, 4, 5]
+        assert [c for _, c in counts] == [2, 4, 4, 5]
         assert [b for b, _ in counts] == [0.01, 0.1, 1.0, math.inf]
         assert h.total == 5
         assert h.sum == pytest.approx(0.005 + 0.01 + 0.05 + 0.1 + 2.0)
@@ -296,7 +296,7 @@ class TestBucketize:
         bounds = [0.01, 0.1, 1.0]
         values = [0.005, 0.01, 0.05, 0.1, 2.0]
         # 버킷 i는 (boundaries[i-1], boundaries[i]]. 모든 경계보다 큰 값은 len(boundaries).
-        assert bucketize(bounds, values) == [0, 0, 0, 1, 3]
+        assert bucketize(bounds, values) == [0, 0, 1, 1, 3]
 
     def test_bucketize_rejects_unsorted_bounds_and_empty_values(self):
         with pytest.raises(ValueError):
