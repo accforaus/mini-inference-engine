@@ -6,6 +6,7 @@
 import numpy as np
 
 from bench import harness
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 
 __all__ = ["copy_callable", "bandwidth_table", "warmup_table"]
 
@@ -27,12 +28,15 @@ def copy_callable(nbytes: int):
     return run
 
 
-def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30) -> dict:
+def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30,
+                    threads: int = DEFAULT_THREADS) -> dict:
     """복사 대역폭 표. 열은 bytes, n, median(ms), GB/s다.
 
     GB/s = nbytes / median(ns): 바이트/ns가 GB/s와 같다(1e9 단위가 서로 약분된다).
     """
-    stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
+    with pinned_threads(threads):
+        stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
+        meta = thread_metadata(threads)
     columns = [
         {"name": "bytes", "unit": "B"},
         {"name": "n", "unit": "개"},
@@ -40,19 +44,22 @@ def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30) -> dict:
         {"name": "GB/s", "unit": "GB/s"},
     ]
     rows = [[nbytes, stats.n, stats.median * 1e-6, round(nbytes / stats.median, 3)]]
-    return {"columns": columns, "rows": rows}
+    return {"columns": columns, "rows": rows, "meta": meta}
 
 
-def warmup_table(*, warmup: int = 0, repeat: int = 30, nbytes: int = WARMUP_BYTES) -> dict:
+def warmup_table(*, warmup: int = 0, repeat: int = 30, nbytes: int = WARMUP_BYTES,
+                 threads: int = DEFAULT_THREADS) -> dict:
     """워밍업 효과 표(책 확장안 ch03-warmup-effect-cpu). 열은 iteration, ns다.
 
     워밍업 호출을 표본에 섞지 않는다(warmup=0): 첫 반복의 느림이 그대로 드러난다.
     행 수는 repeat과 같고 iteration은 0부터 센다.
     """
-    stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
+    with pinned_threads(threads):
+        stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
+        meta = thread_metadata(threads)
     columns = [
         {"name": "iteration", "unit": "회"},
         {"name": "ns", "unit": "ns"},
     ]
     rows = [[i, ns] for i, ns in enumerate(stats.samples)]
-    return {"columns": columns, "rows": rows}
+    return {"columns": columns, "rows": rows, "meta": meta}

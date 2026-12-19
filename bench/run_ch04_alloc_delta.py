@@ -16,6 +16,7 @@ import argparse
 import json
 import sys
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 from mie.stats import summarize, to_evidence_stats
 
 __all__ = ["alloc_delta_record", "main"]
@@ -37,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=30)
     parser.add_argument("--json", action="store_true", help="마지막 줄에 record JSON 한 줄을 낸다(증거 수집 도구가 읽는다)")
+    parser.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
 
     import torch
@@ -49,42 +52,44 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--seq는 1 이상이어야 한다: {args.seq}", file=sys.stderr)
         return 1
 
-    from mie.config import ModelConfig
-    from mie.kv.contiguous import ContiguousKVCache
-    from mie.model.transformer import Transformer
-    from mie.models import snapshot
-    from mie.weights import load_weights
+    with pinned_threads(args.threads):
+        from mie.config import ModelConfig
+        from mie.kv.contiguous import ContiguousKVCache
+        from mie.model.transformer import Transformer
+        from mie.models import snapshot
+        from mie.weights import load_weights
 
-    path = snapshot(args.model)
-    cfg = ModelConfig.from_hf(path)
-    dtype = {"bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
-    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device="cuda")).eval()
-    ids = torch.randint(0, cfg.vocab_size, (1, args.seq), device="cuda")
+        path = snapshot(args.model)
+        cfg = ModelConfig.from_hf(path)
+        dtype = {"bf16": torch.bfloat16, "fp32": torch.float32}[args.dtype]
+        model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device="cuda")).eval()
+        ids = torch.randint(0, cfg.vocab_size, (1, args.seq), device="cuda")
 
-    def run():
-        # prealloc 캐시를 만들어 seq 토큰을 prefill한다. 로짓은 여기서 놓고,
-        # 캐시만 돌려준다(호출자가 after를 읽을 때까지 살린다).
-        with torch.no_grad():
-            cache = ContiguousKVCache(cfg, batch=1, dtype=dtype, impl="prealloc",
-                                      max_seq=args.seq, device="cuda")
-            logits = model(ids, cache=cache, start_pos=0)
-            del logits
-        return cache
+        def run():
+            # prealloc 캐시를 만들어 seq 토큰을 prefill한다. 로짓은 여기서 놓고,
+            # 캐시만 돌려준다(호출자가 after를 읽을 때까지 살린다).
+            with torch.no_grad():
+                cache = ContiguousKVCache(cfg, batch=1, dtype=dtype, impl="prealloc",
+                                          max_seq=args.seq, device="cuda")
+                logits = model(ids, cache=cache, start_pos=0)
+                del logits
+            return cache
 
-    for _ in range(args.warmup):
-        run()
+        for _ in range(args.warmup):
+            run()
 
-    deltas: list[int] = []
-    for _ in range(args.repeat):
-        torch.cuda.synchronize()
-        before = torch.cuda.memory_allocated()
-        cache = run()
-        torch.cuda.synchronize()
-        after = torch.cuda.memory_allocated()
-        deltas.append(after - before)
-        del cache  # 다음 반복의 before 전에 저장소를 놓는다
+        deltas: list[int] = []
+        for _ in range(args.repeat):
+            torch.cuda.synchronize()
+            before = torch.cuda.memory_allocated()
+            cache = run()
+            torch.cuda.synchronize()
+            after = torch.cuda.memory_allocated()
+            deltas.append(after - before)
+            del cache  # 다음 반복의 before 전에 저장소를 놓는다
 
-    record = alloc_delta_record(deltas)
+        record = alloc_delta_record(deltas)
+        record["meta"] = thread_metadata(args.threads)
     if not args.json:
         print(f"할당 증가량 중앙값: {record['value']} B (n={record['stats']['n']})")
     print(json.dumps(record, ensure_ascii=False))

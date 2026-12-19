@@ -8,6 +8,7 @@ import math
 import numpy as np
 
 from bench import harness
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 
 ROTATE_FACTOR = 2        # rotate 모드: 버퍼 합계 >= ROTATE_FACTOR × LLC
 ELEM_BYTES = 4           # 스윕은 fp32다(numpy에 bf16이 없다)
@@ -104,7 +105,8 @@ def sweep_sides(llc_bytes: int, *, mode: str, elem_bytes: int = ELEM_BYTES,
 def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                      warmup: int = 3, repeat: int = 30,
                      sides: list[int] | None = None,
-                     m: int | None = None) -> dict:
+                     m: int | None = None,
+                     threads: int = DEFAULT_THREADS) -> dict:
     """GEMM 스윕 표. 열은 M, GFLOP/s, GB/s, workset/llc다.
 
     m은 행 수 M이다. None이면 정사각(M = K = N = side), 1이면 GEMV다.
@@ -125,21 +127,23 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
         {"name": "workset/llc", "unit": "비"},
     ]
     rows = []
-    for side in sides:
-        row_m = side if m is None else m
-        n_sets = (
-            rotate_sets_for_llc(llc_bytes, factor=ROTATE_FACTOR,
-                                elem_bytes=ELEM_BYTES, side=side)
-            if mode == "rotate" else 1
-        )
-        stats = harness.measure(
-            gemm_callable(row_m, side, side, n_sets=n_sets), warmup=warmup, repeat=repeat
-        )
-        workset = (row_m * side + side * side + row_m * side) * ELEM_BYTES
-        rows.append([
-            row_m,
-            round(2 * row_m * side * side / stats.median, 3),
-            round(workset / stats.median, 3),
-            round(workset / llc_bytes, 3),
-        ])
-    return {"columns": columns, "rows": rows}
+    with pinned_threads(threads):
+        for side in sides:
+            row_m = side if m is None else m
+            n_sets = (
+                rotate_sets_for_llc(llc_bytes, factor=ROTATE_FACTOR,
+                                    elem_bytes=ELEM_BYTES, side=side)
+                if mode == "rotate" else 1
+            )
+            stats = harness.measure(
+                gemm_callable(row_m, side, side, n_sets=n_sets), warmup=warmup, repeat=repeat
+            )
+            workset = (row_m * side + side * side + row_m * side) * ELEM_BYTES
+            rows.append([
+                row_m,
+                round(2 * row_m * side * side / stats.median, 3),
+                round(workset / stats.median, 3),
+                round(workset / llc_bytes, 3),
+            ])
+        meta = thread_metadata(threads)
+    return {"columns": columns, "rows": rows, "meta": meta}

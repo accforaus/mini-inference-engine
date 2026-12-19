@@ -21,7 +21,7 @@
 [[record]]
 id = "ch01-step-latency-smollm2-135m-nocache-cpu"
 kind = "measured"
-command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none --warmup 3 --repeat 30 --table-out step_latency.json"
+command = "mie generate --threads 4 --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none --warmup 3 --repeat 30 --table-out step_latency.json"
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "메모 3.2절의 ch01 레코드 명령. 프롬프트는 기본값 FIXED_PROMPT."
@@ -29,7 +29,7 @@ note = "메모 3.2절의 ch01 레코드 명령. 프롬프트는 기본값 FIXED_
 [[record]]
 id = "ch01-tokens-per-sample-ko-en-cpu"
 kind = "measured"
-command = "python bench/run_ch01_tokens.py"
+command = "python bench/run_ch01_tokens.py --threads 4 --table-out tokens.json"
 unit = "token"
 columns = ["sample", "text", "n_tokens"]
 note = "진입점 이름은 bench/run_ch01_tokens.py 첫 줄에도 있다."
@@ -71,7 +71,7 @@ note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed �
 [[record]]
 id = "ch02-logits-maxabs-smollm2-135m-fp32-cpu"
 kind = "measured"
-command = "python bench/run_ch02_maxabs.py --dtype fp32"
+command = "python bench/run_ch02_maxabs.py --threads 4 --dtype fp32"
 unit = "logit"
 columns = []
 note = "스칼라 값은 logits_maxabs. 같은 명령이 greedy 일치율도 함께 낸다."
@@ -79,7 +79,7 @@ note = "스칼라 값은 logits_maxabs. 같은 명령이 greedy 일치율도 함
 [[record]]
 id = "ch02-logits-maxabs-smollm2-135m-bf16-cpu"
 kind = "measured"
-command = "python bench/run_ch02_maxabs.py --dtype bf16"
+command = "python bench/run_ch02_maxabs.py --threads 4 --dtype bf16"
 unit = "logit"
 columns = []
 note = "fp32 판과 같은 명령의 bf16 실행."
@@ -87,7 +87,7 @@ note = "fp32 판과 같은 명령의 bf16 실행."
 [[record]]
 id = "ch02-greedy-agree-smollm2-135m-bf16-cpu"
 kind = "measured"
-command = "python bench/run_ch02_maxabs.py --dtype bf16"
+command = "python bench/run_ch02_maxabs.py --threads 4 --dtype bf16"
 unit = "비율"
 columns = []
 note = "스칼라 값은 greedy.rate. bench/run_ch02_maxabs.py 한 명령이 logits-maxabs bf16과 함께 낸다."
@@ -129,21 +129,21 @@ note = "mie env의 JSON에 sysfs에서 읽은 캐시 계층 크기가 들어 있
 [[record]]
 id = "ch03-copy-bw-cpu"
 kind = "measured"
-command = "mie bench bandwidth"
+command = "mie bench bandwidth --threads 4"
 unit = "GB/s"
 columns = ["bytes", "n", "median", "GB/s"]
 
 [[record]]
 id = "ch03-gemm-sweep-llc-cpu"
 kind = "measured"
-command = "mie bench gemm --sweep --size-mode llc"
+command = "mie bench gemm --threads 4 --sweep --size-mode llc"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 
 [[record]]
 id = "ch03-gemv-resident-cpu"
 kind = "measured"
-command = "mie bench gemm --m 1 --size-mode resident --table-out gemv_resident.json"
+command = "mie bench gemm --threads 4 --m 1 --size-mode resident --table-out gemv_resident.json"
 unit = "GB/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC보다 작은 변). 실효 대역폭은 GB/s 열 값이다."
@@ -151,7 +151,7 @@ note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC
 [[record]]
 id = "ch03-gemm-peak-cpu"
 kind = "measured"
-command = "mie bench gemm --size-mode llc --table-out gemm_peak.json"
+command = "mie bench gemm --threads 4 --size-mode llc --table-out gemm_peak.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모드 작업 집합 ≥ 2×LLC인 가장 큰 정사각 변, 변 상한 4096)을 골랐다. 값은 GFLOP/s 열이다."
@@ -159,14 +159,14 @@ note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모�
 [[record]]
 id = "ch03-warmup-effect-cpu"
 kind = "measured"
-command = "mie bench warmup"
+command = "mie bench warmup --threads 4"
 unit = "ns"
 columns = ["iteration", "ns"]
 
 [[record]]
 id = "ch03-ridge-point-cpu"
 kind = "computed"
-command = "mie bench roofline --peak-gflops <GFLOP/s> --bandwidth-gbps <GB/s>"
+command = "mie bench roofline --threads 4 --peak-gflops <GFLOP/s> --bandwidth-gbps <GB/s>"
 unit = "FLOP/byte"
 columns = []
 note = "스칼라. inputs(ch03-gemm-peak-cpu, ch03-copy-bw-cpu)의 값(GB/s 단위 그대로)을 <GFLOP/s>, <GB/s> 자리에 넣어 수집 때 돌린다. 공식은 ridge_point(π, β) = π/β."
@@ -174,7 +174,7 @@ note = "스칼라. inputs(ch03-gemm-peak-cpu, ch03-copy-bw-cpu)의 값(GB/s 단�
 [[record]]
 id = "ch03-gemv-intensity-model"
 kind = "computed"
-command = "mie bench roofline --intensity --table-out gemv_intensity.json"
+command = "mie bench roofline --threads 4 --intensity --table-out gemv_intensity.json"
 unit = "FLOP/byte"
 columns = ["dtype", "intensity"]
 note = "M=1 GEMV의 연산 강도가 K, N이 커질 때 수렴하는 값 2/b. fp32(0.5)와 bf16(1.0) 행."
@@ -240,7 +240,7 @@ note = "스칼라. GiB는 2^30 바이트. 가중치를 예산에서 뺀다."
 [[record]]
 id = "ch04-kv-bytes-actual-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv --seq-list \"16,32,48,64\" --dtype bf16 --table-out kv_actual.json"
+command = "mie generate --threads 4 --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv --seq-list \"16,32,48,64\" --dtype bf16 --table-out kv_actual.json"
 unit = "B"
 columns = ["seq", "nbytes"]
 note = "실측. 계산 레코드 ch04-kv-bytes-smollm2-135m-bf16-model과 같은 seq 목록을 쓴다."
@@ -248,7 +248,7 @@ note = "실측. 계산 레코드 ch04-kv-bytes-smollm2-135m-bf16-model과 같은
 [[record]]
 id = "ch04-logits-equivalence-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch04_equivalence.py --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --teacher-forcing --json"
+command = "python bench/run_ch04_equivalence.py --threads 4 --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --teacher-forcing --json"
 unit = "logit"
 columns = []
 note = "실측. 스칼라: teacher forcing 위치별 로짓의 최대 절대 오차."
@@ -256,7 +256,7 @@ note = "실측. 스칼라: teacher forcing 위치별 로짓의 최대 절대 오
 [[record]]
 id = "ch04-step-latency-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,prealloc --interleave --warmup 3 --repeat 30 --table-out step_latency.json"
+command = "mie generate --threads 4 --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,prealloc --interleave --warmup 3 --repeat 30 --table-out step_latency.json"
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측. 두 판을 한 표에 번갈아 실행한다(메모 6.6절)."
@@ -264,7 +264,7 @@ note = "실측. 두 판을 한 표에 번갈아 실행한다(메모 6.6절)."
 [[record]]
 id = "ch04-cache-impl-latency-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,cat,prealloc --interleave --warmup 3 --repeat 30 --table-out cache_impl.json"
+command = "mie generate --threads 4 --model HuggingFaceTB/SmolLM2-135M --dtype fp32 --max-new-tokens 64 --timing --cache-impl none,cat,prealloc --interleave --warmup 3 --repeat 30 --table-out cache_impl.json"
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측. 세 판(메모 6.6절, 같은 명령에 --cache-impl 목록과 --table-out만 다르다)."
@@ -272,7 +272,7 @@ note = "실측. 세 판(메모 6.6절, 같은 명령에 --cache-impl 목록과 -
 [[record]]
 id = "ch04-kv-alloc-delta-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json"
+command = "python bench/run_ch04_alloc_delta.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json"
 unit = "B"
 columns = []
 note = "실측(GPU). 스칼라+stats. --seq <n>은 메모 6.6절 자리표시자 그대로다. prealloc KV 캐시를 둔 채 prefill 전후의 할당 증가를 잰다(F86에서 캐시 포함으로 바뀌었다)."
@@ -280,7 +280,7 @@ note = "실측(GPU). 스칼라+stats. --seq <n>은 메모 6.6절 자리표시자
 [[record]]
 id = "ch04-step-latency-qwen3-8b-cache-gpu"
 kind = "measured"
-command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json"
+command = "mie generate --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json"
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."

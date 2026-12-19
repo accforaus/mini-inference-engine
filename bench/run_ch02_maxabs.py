@@ -20,6 +20,7 @@ import json
 
 import torch
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 from mie.config import ModelConfig
 from mie.model.transformer import Transformer
 from mie.models import snapshot
@@ -92,8 +93,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="run_ch02_maxabs.py")
     parser.add_argument("--dtype", choices=sorted(DTYPES), default="fp32")
     parser.add_argument("--steps", type=int, default=16, help="greedy 일치율을 잴 토큰 수")
+    parser.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args()
-    result = run(args.dtype, args.steps)
+    with pinned_threads(args.threads):
+        result = run(args.dtype, args.steps)
+        result["meta"] = thread_metadata(args.threads)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
