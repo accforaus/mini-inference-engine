@@ -17,9 +17,14 @@ from mie.engine import api
 
 class _Tokenizer:
     def encode(self, text):
-        return [1, 2, 3]
+        return [7] if text == "unicode" else [1, 2, 3]
 
     def decode(self, ids):
+        ids = list(ids)
+        if ids == [127, 102]:
+            return "é"
+        if ids == [127] or ids == [102]:
+            return "\ufffd"
         return "".join({4: "A", 5: "B", 6: "C"}.get(token, "") for token in ids)
 
 
@@ -29,12 +34,12 @@ class _Generator:
     def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None):
         if on_first_token is not None:
             on_first_token()
-        pieces = []
-        for token in [4, 5, 6][:output_len]:
+        tokens = [127, 102] if prompt_ids == [7] else [4, 5, 6]
+        generated = tokens[:output_len]
+        for token in generated:
             if on_token is not None:
                 on_token(token)
-            pieces.append(self.tokenizer.decode([token]))
-        return "".join(pieces), 0.0
+        return self.tokenizer.decode(generated), 0.0
 
 
 serving = api.ServingEngine(_Generator(), metrics_enabled=False)
@@ -102,3 +107,38 @@ def test_v1_generate_streams_token_events_and_stops_only_spawned_pid():
     finally:
         _stop_server(process)
     assert process.poll() is not None
+
+
+def test_v1_generate_stream_matches_full_decode_for_split_multibyte_token():
+    process, port = _start_server()
+    try:
+        stream_request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/generate",
+            data=json.dumps({
+                "prompt": "unicode", "max_tokens": 2, "stream": True,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(stream_request, timeout=15) as response:
+            assert response.status == 200
+            stream_body = response.read().decode("utf-8")
+        events = [line[5:].strip() for line in stream_body.splitlines()
+                  if line.startswith("data:")]
+        assert events[-1] == "[DONE]"
+        payloads = [json.loads(event) for event in events[:-1]]
+        streamed = "".join(
+            payload["choices"][0]["delta"]["content"] for payload in payloads
+        )
+
+        full_request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/generate",
+            data=json.dumps({"prompt": "unicode", "max_tokens": 2}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(full_request, timeout=15) as response:
+            full = json.loads(response.read().decode("utf-8"))["text"]
+
+        assert full == "é"
+        assert streamed == full
+    finally:
+        _stop_server(process)

@@ -143,7 +143,32 @@ def test_chunked_prefill_uses_the_token_budget(monkeypatch):
     assert input_lengths[:4] == [3, 3, 3, 1]
 
 
-def test_http_cli_passes_engine_flags(monkeypatch):
+def test_continuous_false_uses_sequential_requests(monkeypatch):
+    model = _tiny_model()
+    engine = Engine(model, _config(continuous=False, block_size=4, num_blocks=64))
+    requests = [
+        Request(0, 0.0, [1, 2, 3], output_len=1),
+        Request(1, 0.0, [4, 5], output_len=1),
+    ]
+    expected = {
+        request.id: _direct_greedy(model, request.prompt_ids, 1)[0]
+        for request in requests
+    }
+    seen = []
+    original = Engine._segments
+
+    def recording_segments(self, reqs):
+        seen.append(len(reqs))
+        return original(self, reqs)
+
+    monkeypatch.setattr(Engine, "_segments", recording_segments)
+    chosen = engine.step(requests)
+
+    assert seen == [1, 1]
+    assert chosen == expected
+
+
+def _install_fake_http_server(monkeypatch):
     from mie import cli
     from mie.engine import api
 
@@ -151,6 +176,7 @@ def test_http_cli_passes_engine_flags(monkeypatch):
 
     class FakeEngine:
         def __init__(self, model, *, config=None):
+            captured["engine_loaded"] = True
             captured["config"] = config
 
     class FakeServing:
@@ -177,7 +203,13 @@ def test_http_cli_passes_engine_flags(monkeypatch):
     monkeypatch.setattr(api, "make_server", lambda serving, host, port: FakeServer())
     monkeypatch.setattr(cli, "pinned_threads", lambda threads: nullcontext())
     monkeypatch.setattr(cli, "thread_metadata", lambda threads: {})
+    return captured
 
+
+def test_http_cli_passes_engine_flags(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
     rc = cli.main([
         "serve", "--http", "--kv", "paged", "--prefix-cache",
         "--chunked-prefill", "--token-budget", "3",
@@ -189,3 +221,55 @@ def test_http_cli_passes_engine_flags(monkeypatch):
     assert config.prefix_cache is True
     assert config.chunked_prefill is True
     assert config.token_budget == 3
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--prefix-cache"],
+        ["--chunked-prefill", "--token-budget", "3"],
+    ],
+    ids=["prefix", "chunked"],
+)
+def test_http_cli_maps_implicit_special_flags_to_paged(monkeypatch, extra):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main(["serve", "--http", *extra])
+
+    assert rc == 0
+    assert captured["config"].paged is True
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["serve", "--http", "--kv", "contiguous", "--prefix-cache"],
+        ["serve", "--http", "--kv", "contiguous", "--chunked-prefill"],
+        ["serve", "--http", "--block-size", "4"],
+        ["serve", "--http", "--prefix-cache", "--block-size", "4"],
+        [
+            "serve", "--http", "--chunked-prefill", "--token-budget", "3",
+            "--block-size", "4",
+        ],
+        ["serve", "--http", "--chunked-prefill", "--token-budget", "0"],
+        ["serve", "--http", "--token-budget", "3"],
+        ["serve", "--http", "--kv", "paged", "--block-size", "0"],
+        [
+            "serve", "--http", "--kv", "paged", "--block-size", "4",
+            "--block-size", "8",
+        ],
+        ["serve", "--http", "--dtype", "fp32"],
+        ["serve", "--http", "--device", "cpu"],
+        ["serve", "--offline", "--http"],
+    ],
+)
+def test_http_cli_rejects_invalid_options_before_model_loading(monkeypatch, argv):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(argv)
+
+    assert exc_info.value.code == 2
+    assert "engine_loaded" not in captured
