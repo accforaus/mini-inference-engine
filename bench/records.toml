@@ -93,6 +93,22 @@ columns = []
 note = "스칼라 값은 greedy.rate. bench/run_ch02_maxabs.py 한 명령이 logits-maxabs bf16과 함께 낸다."
 
 [[record]]
+id = "ch02-greedy-same-context-smollm2-135m-bf16-cpu"
+kind = "measured"
+command = "python bench/run_ch02_maxabs.py --dtype bf16 --threads 4 --same-context"
+unit = "비율"
+columns = []
+note = "F149. 기준 토큰열(우리 엔진의 독립 생성 greedy 토큰열)을 고정한 같은 문맥 비교. 스칼라 값은 same_context.rate이고 agree·first_mismatch_step·첫 불일치 상위 2개 로짓과 margin·동점 표시를 함께 낸다. 스레드 4 고정, threads에 기록."
+
+[[record]]
+id = "ch02-layer-error-smollm2-135m-bf16-cpu"
+kind = "measured"
+command = "python bench/run_ch02_maxabs.py --dtype bf16 --threads 4 --layer-table"
+unit = "hidden"
+columns = ["layer", "max_abs", "mean_abs"]
+note = "F149. 레이어별 hidden 오차 표. 대응은 ours[0..29] ↔ hf.hidden_states[0..29], ours[31] ↔ hf.hidden_states[30]이고 ours[30]은 HF hidden_states에 대응 항목이 없다(ours 32 / HF 31). 스레드 4 고정, threads에 기록."
+
+[[record]]
 id = "ch02-attn-flops-per-layer-smollm2-135m-model"
 kind = "computed"
 command = "mie flops --model HuggingFaceTB/SmolLM2-135M --n-ctx-list 1,64,512 --attn-per-layer --table-out attn_flops.json"
