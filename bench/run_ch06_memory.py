@@ -222,7 +222,10 @@ def main(argv=None) -> int:
     if args.table_out:
         from mie.report import write_table
 
-        write_table(args.table_out, table["columns"], table["rows"])
+        try:
+            write_table(args.table_out, table["columns"], table["rows"])
+        except ValueError as error:
+            parser.error(str(error))
     if args.json:
         print(json.dumps(table, ensure_ascii=False))
     else:
