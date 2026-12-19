@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,11 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch05": [
+        "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1",
+        "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
+        "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -163,6 +168,10 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+    # ch05는 기존 CI 4단계의 장별 시퀀스를 바꾸지 않기 위해 README에만 둔다.
+    "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1",
+    "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
+    "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
