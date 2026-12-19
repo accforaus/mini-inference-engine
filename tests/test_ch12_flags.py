@@ -273,3 +273,9 @@ def test_http_cli_rejects_invalid_options_before_model_loading(monkeypatch, argv
 
     assert exc_info.value.code == 2
     assert "engine_loaded" not in captured
+
+
+def test_flags_record_script_uses_the_same_flag_axis():
+    from bench import run_ch12_flags
+
+    assert run_ch12_flags.FLAG_NAMES == FLAG_NAMES
