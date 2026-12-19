@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", "out"}
 SKIP_FILES = {"uv.lock"}
-TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".tape", ".txt", ".cfg", ""}
+TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".jsonl", ".tape", ".txt", ".cfg", ""}
 # Dockerfile, Dockerfile.rec 처럼 확장자 대신 이름으로 고르는 파일
 TEXT_NAME_PREFIXES = ("Dockerfile",)
 
@@ -404,7 +404,8 @@ def _long_paragraphs(lines, limit=300):
         boundary = not stripped or stripped.startswith(("-", "|", "#", "1.", "2.", "3.", "4.", "5.", "*"))
         if boundary:
             flush()
-            if stripped:
+            # 표 행은 문단이 아니라 표의 한 줄이다. 표 행 자체의 길이는 제한하지 않는다.
+            if stripped and not stripped.startswith("|"):
                 buf, start = [stripped], no
             continue
         if not buf:

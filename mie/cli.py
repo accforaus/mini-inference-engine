@@ -612,6 +612,90 @@ def _cmd_flops(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_trace_make(args: argparse.Namespace) -> int:
+    from bench.workload import make_trace, write_trace
+
+    try:
+        doc = make_trace(args.seed, args.rate, args.len_dist, n=args.n,
+                         prompt_len=args.prompt_len)
+        write_trace(args.out, doc)
+    except (OSError, TypeError, ValueError) as e:
+        args.parser.error(str(e))
+    lengths = [row["output_len"] for row in doc["requests"]]
+    print(f"trace: {args.out}")
+    print(f"requests: {len(lengths)}")
+    print(f"mean_output_len: {sum(lengths) / len(lengths):.3f}")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import torch
+
+    from bench.workload import load_trace
+    from mie.engine.offline import replay_offline
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler, StaticScheduler
+    from mie.generate import CPU_THREADS
+    from mie.report import write_table
+
+    if not args.offline:
+        args.parser.error("지금은 --offline만 지원한다")
+    if args.max_batch < 1:
+        args.parser.error(f"--max-batch는 1 이상이어야 하다(받은 것: {args.max_batch})")
+    if args.table_out is not None:
+        try:
+            report.table_path(args.table_out)
+        except ValueError as e:
+            print(f"오류: {e}", file=sys.stderr)
+            return 1
+    try:
+        doc = load_trace(args.trace)
+    except (OSError, ValueError) as e:
+        args.parser.error(f"트레이스를 읽을 수 없다: {e}")
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
+
+    torch.set_num_threads(CPU_THREADS)
+    model, _cfg, _tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
+    requests = [
+        Request(int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]))
+        for row in doc["requests"]
+    ]
+    scheduler_cls = StaticScheduler if args.scheduler == "static" else ContinuousScheduler
+    scheduler = scheduler_cls(args.max_batch)
+    try:
+        result = replay_offline(model, requests, scheduler)
+    except ValueError as e:
+        args.parser.error(str(e))
+
+    for row in result["requests"]:
+        print(
+            f"req={row['id']} arrival={row['arrival']:.6f} start={row['start']:.6f} "
+            f"first_token={row['first_token']:.6f} finish={row['finish']:.6f} "
+            f"e2e={row['e2e']:.6f} ttft={row['ttft']:.6f} tokens={row['tokens']}"
+        )
+    summary = result["summary"]
+    keys = ("n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
+            "p95_ttft_s", "utilization", "iterations")
+    print("\t".join(keys))
+    print("\t".join(str(summary[key]) for key in keys))
+    if args.table_out is not None:
+        columns = [{"name": "scheduler"}] + [
+            {"name": key} for key in
+            ("time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization")
+        ]
+        rows = [[args.scheduler] + [
+            summary[key] for key in
+            ("time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization")
+        ]]
+        write_table(args.table_out, columns, rows)
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     # F81 C3: 모든 파서에서 접두 축약을 끈다. 옵션 이름이 다른 옵션의 접두가 되어도
     # 축약으로 통과하면 안 된다(README·CI·시험의 옵션 이름이 그대로 실행되게 한다).
@@ -744,6 +828,30 @@ def build_parser() -> argparse.ArgumentParser:
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
+
+    p = sub.add_parser("trace", help="시드 고정 서빙 부하 트레이스를 다룬다", allow_abbrev=False)
+    trace_sub = p.add_subparsers(dest="trace_command", required=True)
+
+    p = trace_sub.add_parser("make", help="시드 고정 트레이스(jsonl)를 만든다", allow_abbrev=False)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rate", type=float, default=2.0, help="도착률 req/s")
+    p.add_argument("--n", type=int, default=64, help="요청 수")
+    p.add_argument("--len-dist", choices=["fixed", "narrow", "lognormal", "wide"],
+                   default="lognormal", help="출력 길이 분포")
+    p.add_argument("--prompt-len", type=int, default=8, help="프롬프트 토큰 수")
+    p.add_argument("--out", required=True, help="트레이스를 쓸 경로")
+    p.set_defaults(func=_cmd_trace_make, parser=p)
+
+    p = sub.add_parser("serve", help="오프라인 트레이스 재생으로 서빙을 비교한다", allow_abbrev=False)
+    p.add_argument("--offline", action="store_true", help="트레이스 재생(가상 시계)")
+    p.add_argument("--trace", required=True, help="입력 트레이스(jsonl)")
+    p.add_argument("--scheduler", choices=["static", "continuous"], default="static")
+    p.add_argument("--max-batch", type=int, default=8)
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_serve, parser=p)
     return parser
 
 

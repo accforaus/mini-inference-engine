@@ -131,7 +131,8 @@ def test_static_does_not_refill_until_batch_done():
         sched.submit(r)
     first = sched.schedule()
     assert [r.id for r in first] == [0, 1]
-    first[0].generated.append(0)
+    for r in first:
+        r.generated.append(0)
     second = sched.schedule()
     assert [r.id for r in second] == [1]
     assert c.status == WAITING
@@ -157,8 +158,8 @@ def test_same_seed_same_schedule():
 
 
 def test_batch_never_exceeds_max_batch():
-    reqs = [Request(i, i * 0.05, [1, 2], output_len=1 + (i % 4)) for i in range(20)]
     for cls in (StaticScheduler, ContinuousScheduler):
+        reqs = [Request(i, i * 0.05, [1, 2], output_len=1 + (i % 4)) for i in range(20)]
         sched = cls(max_batch=4)
         for r in reqs:
             sched.submit(r)
@@ -352,7 +353,10 @@ def test_cli_serve_offline_prints_logs_and_summary(monkeypatch, capsys, tmp_path
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
                         lambda name, dtype, device="cpu": (model, model.cfg, FakeTokenizer()))
     trace = tmp_path / "t.jsonl"
-    write_trace(trace, make_trace(0, 2.0, "fixed", n=2))
+    doc = make_trace(0, 2.0, "fixed", n=2)
+    for row in doc["requests"]:
+        row["prompt_ids"] = [1, 2, 3]
+    write_trace(trace, doc)
     rc = cli.main(["serve", "--offline", "--trace", str(trace),
                    "--scheduler", "continuous", "--max-batch", "2",
                    "--table-out", "serve.json"])

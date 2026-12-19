@@ -75,8 +75,8 @@ def test_ch08_static_waste_model_record_runs(tmp_path):
     assert rows, "행이 없다"
     by_batch = {row[0]: row for row in rows}
     assert 1 in by_batch
-    assert by_batch[1][4] == pytest.approx(0.0)
-    assert max(row[4] for row in rows) > 0.0
+    assert by_batch[1][3] == pytest.approx(0.0)
+    assert max(row[3] for row in rows) > 0.0
     assert [row[0] for row in rows] == sorted(row[0] for row in rows)
 
 
