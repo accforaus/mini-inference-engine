@@ -1,0 +1,20 @@
+# ch16 선택 경로: mie 서버와 Prometheus 수집(compose). CI에서는 띄우지 않는다.
+# 실행: docker compose -f observe/compose.yml up --detach
+# 첫 실행은 모델 가중치를 받느라 네트워크가 필요하다(이후 캐시됨).
+services:
+  mie:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["uv", "run", "mie", "serve", "--http", "--metrics",
+              "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - mie

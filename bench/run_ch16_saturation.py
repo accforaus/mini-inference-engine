@@ -148,3 +148,16 @@ def main(trace, rates_text, table_out=None):
             return 1
         print(f"표: {path}")
     return 0
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="ch16 도착률 스윕(도착률별 포화 신호 표)")
+    parser.add_argument("--trace", default="bench/traces/ch08.jsonl",
+                        help="트레이스 파일(bench/traces/*.jsonl)")
+    parser.add_argument("--rates", default="1,2,4", help="쉼표로 끊은 목표 도착률 목록")
+    parser.add_argument("--table-out", default=None,
+                        help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    args = parser.parse_args()
+    sys.exit(main(args.trace, args.rates, table_out=args.table_out))

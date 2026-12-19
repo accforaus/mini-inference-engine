@@ -259,6 +259,30 @@ class TestSaturationSweep:
             "p95_ttft_ms_log", "p95_ttft_ms_hist",
             "kv_cache_usage_max", "num_preemptions", "queue_length_max"]
 
+    def test_hist_p95_interpolates_within_bucket(self):
+        # 결정론적 히스토그램: 경계 (1.0, 2.0], 관측 0.5·0.5·1.5·1.5 → 누적 [2, 4, 4].
+        # q=0.95, rank 3.8은 버킷 (1, 2] 안: 1 + 1·(3.8-2)/(4-2) = 1.9초 = 1900ms.
+        from bench.run_ch16_saturation import _hist_p95_ms
+        from mie import metrics as M
+        h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))
+        for v in (0.5, 0.5, 1.5, 1.5):
+            h.observe(v)
+        assert _hist_p95_ms(h) == pytest.approx(1900.0)
+
+    def test_hist_p95_in_plus_inf_bucket_returns_last_finite_bound(self):
+        # 관측 0.5·0.5·1.5·3.0 → 누적 [2, 3, 4]. rank 3.8은 +Inf 버킷 → 마지막 유한 경계 2.0초.
+        from bench.run_ch16_saturation import _hist_p95_ms
+        from mie import metrics as M
+        h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))
+        for v in (0.5, 0.5, 1.5, 3.0):
+            h.observe(v)
+        assert _hist_p95_ms(h) == pytest.approx(2000.0)
+
+    def test_hist_p95_empty_histogram_is_none(self):
+        from bench.run_ch16_saturation import _hist_p95_ms
+        from mie import metrics as M
+        assert _hist_p95_ms(M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))) is None
+
     def test_run_sweep_collects_rows_and_metrics(self, tmp_path):
         trace = _write_trace(tmp_path / "t.jsonl", 32, rate=2.0, arrival_step=0.01)
         rows = run_sweep(trace, [1.0, 2.0], engine_factory=_InstantGenerator)

@@ -284,3 +284,26 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+[[record]]
+id = "ch16-metrics-vs-log-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json"
+unit = "ms"
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max"]
+note = "실측. 히스토그램 보간으로 추정한 p95 TTFT(p95_ttft_ms_hist)와 오프라인 로그 p95(p95_ttft_ms_log)를 도착률 행마다 나란히 놓는다. 표는 단위가 섞여 있어 unit 열은 분위 열(ms)을 따른다."
+
+[[record]]
+id = "ch16-metrics-overhead-smollm2-135m-cpu"
+kind = "measured"
+command = "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json"
+unit = "req/s"
+columns = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms"]
+note = "실측. 서버를 --metrics 켠 판과 끈 판으로 두 번 띄우고 같은 트레이스를 각각 재생해 throughput_req_s 열을 비교한다(지표 오버헤드 방향·크기). <url>은 띄운 서버 주소 자리표시자다."
+
+[[record]]
+id = "ch16-saturation-sweep-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch16_saturation.py --table-out ch16_saturation.json"
+unit = "ms"
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max"]
+note = "실측. 도착률 스윕의 포화 신호 열(kv_cache_usage_max, num_preemptions, queue_length_max)이 도착률에 따라 어떻게 변하는지 본다. 임계값은 이 표의 결과로만 말한다."

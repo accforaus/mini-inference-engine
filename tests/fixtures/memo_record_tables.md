@@ -13,6 +13,8 @@
   : 6.6절 ch04 표(kind, 형식, 열 (단위) 열)
 3. lab-plan 문서 @ 1fa050b1f6c6292521c35d2c801345cae06d64f7
   : 3.6, 4.6, 5.4절에 적힌 책 확장안 신규 id(메모가 kind를 주지 않는 id)
+4. 01-llm-inference.md @ f3d0a2fbd6df9e1615a3aca7d89b6f1a4826ed93
+  : ch16 레코드 표(kind, 열 이름). 옮긴 시각: 2026-12-19(티켓 F155).
 
 옮긴 시각: 2026-12-15 (lab 브랜치 lab-record-ids, 티켓 F69 수정 1).
 
@@ -65,6 +67,14 @@
 | `ch04-max-context-qwen3-8b-bf16-24gib-model` | computed | 가상 24 GiB 예산에서 Qwen3-8B 가중치를 뺀 나머지로 담을 수 있는 최대 토큰 수(활성값·오버헤드 무시한 단순 모델) | 계산 |
 | `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 레코드(S14). `head_dim` 명시값과 계산값으로 각각 센 토큰당 캐시 바이트(2행) | 계산 |
 | `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 구현은 열 `mode`(`none`, `cat`, `prealloc`)로 구분한다. 04-3 편. **첫 공개 범위 밖**(대표 결정 C1, 04-3은 다음에 낸다) | CPU |
+
+## series 01 문서 ch16 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch16-metrics-vs-log-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표로 추정한 TTFT 분위수와 오프라인 로그 분위수. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max` | CPU |
+| `ch16-metrics-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표 켬·끔 처리량. 열 `n`, `completed`, `errors`, `throughput_req_s`, `p50_ttft_ms`, `p95_ttft_ms` | CPU |
+| `ch16-saturation-sweep-smollm2-135m-cpu` | measured | 표 레코드(S14). 도착률별 p95 TTFT, KV 사용률, 선점 수, 대기열 길이. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max` | CPU |
 
 ## 설계 메모 6.6절 ch04 표
 

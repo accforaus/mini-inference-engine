@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,11 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch16": [
+        "mie serve --http --metrics --port 8000",
+        "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
+        "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -163,6 +168,12 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+    # ch16: serve는 끝내지 않는 서버 프로세스라 CI 4단계에 넣을 수 없고,
+    # loadgen은 띄워진 서버가 있어야 돌려진다(로컬 실습 전용). pytest 행은
+    # ch01·ch03과 같은 이유(CI 2단계가 이미 돌린다)로 README에만 둔다.
+    "mie serve --http --metrics --port 8000",
+    "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
+    "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
