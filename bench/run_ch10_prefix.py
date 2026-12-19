@@ -1,0 +1,154 @@
+"""ch10 prefix cache 적중률·TTFT 실험 진입점.
+
+레코드 ch10-hit-rate-model(계산), ch10-hit-rate-cpu(실측 스칼라),
+ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu(실측 표)의 진입점이다.
+
+모드:
+    hit-rate-model  공통 앞부분 비율별 기대 적중률 표(계산). 설계의 적중률 모델
+                    floor(L_shared/k)·k / L_prompt를 mie.kv.prefix_cache의
+                    expected_hit_rate로 낸다.
+    hit-rate        커밋된 트레이스(ch10-prefix.jsonl)로 prefix cache를 켠 서빙을
+                    돌려 실제 적중률 스칼라를 stdout JSON으로 낸다.
+    ttft-sweep      공통 앞부분 비율을 바꿔 가며 TTFT 분위수 표를 낸다.
+
+사용:
+    uv run python bench/run_ch10_prefix.py --mode hit-rate-model --table-out t.json
+    uv run python bench/run_ch10_prefix.py --mode hit-rate
+    uv run python bench/run_ch10_prefix.py --mode ttft-sweep --table-out t.json
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX_TRACE = ROOT / "bench" / "traces" / "ch10-prefix.jsonl"
+
+# hit-rate-model의 축. 설계 트레이스와 같은 프롬프트 128토큰, 블록 16.
+MODEL_RATIOS = [0.0, 0.25, 0.5, 0.75, 0.8, 1.0]
+MODEL_PROMPT_TOKENS = 128
+MODEL_BLOCK_SIZE = 16
+
+# ttft-sweep의 축. 레코드 명령에 인자가 없으므로 여기에서 고른다(설계: 변수는 비율).
+SWEEP_RATIOS = [0.0, 0.25, 0.5, 0.8]
+SWEEP_N = 32
+
+
+def _load_model(args):
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.generate import CPU_THREADS
+    from mie.model.transformer import Transformer
+    from mie.models import snapshot
+    from mie.weights import load_weights
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.device == "cpu":
+        torch.set_num_threads(CPU_THREADS)
+    path = snapshot(args.model)
+    cfg = ModelConfig.from_hf(path)
+    dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
+    model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device=args.device)).eval()
+    return model, cfg, dtype
+
+
+def _prefix_trace():
+    """커밋된 ch10-prefix.jsonl을 쓰거나, 같은 인자로 새로 만든다."""
+    from bench.workload import load_trace, make_trace
+
+    if PREFIX_TRACE.is_file():
+        return load_trace(PREFIX_TRACE.read_text(encoding="utf-8"))
+    return make_trace(seed=0, n=64, shared_prefix_ratio=0.8)
+
+
+def _hit_rate_model() -> dict:
+    from mie.kv.prefix_cache import expected_hit_rate
+
+    columns = [
+        {"name": "shared_prefix_ratio"},
+        {"name": "expected_hit_rate", "unit": "ratio"},
+    ]
+    rows = []
+    for ratio in MODEL_RATIOS:
+        shared = int(ratio * MODEL_PROMPT_TOKENS)
+        rows.append([ratio, expected_hit_rate(shared, MODEL_PROMPT_TOKENS, MODEL_BLOCK_SIZE)])
+    return {"columns": columns, "rows": rows}
+
+
+def _emit(table: dict, table_out: str | None) -> None:
+    if table_out:
+        from mie.report import write_table
+
+        write_table(table_out, table["columns"], table["rows"])
+    else:
+        print(json.dumps(table, ensure_ascii=False, indent=2))
+
+
+def _hit_rate(args) -> int:
+    import torch
+
+    from mie.engine.paged_serve import DEFAULT_BLOCK_SIZE, serve_offline
+
+    model, cfg, dtype = _load_model(args)
+    trace = _prefix_trace()
+    results = serve_offline(model, cfg, trace, prefix_cache=True,
+                            dtype=dtype, device=args.device)
+    hit_tokens = sum(r.hit_blocks for r in results) * DEFAULT_BLOCK_SIZE
+    prompt_tokens = sum(r.prompt_len for r in results)
+    hit_rate = hit_tokens / prompt_tokens
+    print(json.dumps({"hit_rate": hit_rate,
+                      "hit_blocks": sum(r.hit_blocks for r in results),
+                      "prompt_tokens": prompt_tokens}, ensure_ascii=False))
+    return 0
+
+
+def _ttft_sweep(args) -> int:
+    from bench.workload import make_trace
+    from mie.engine.paged_serve import percentile, serve_offline
+
+    model, cfg, dtype = _load_model(args)
+    columns = [
+        {"name": "shared_prefix_ratio"},
+        {"name": "ttft_p50_s", "unit": "s"},
+        {"name": "ttft_p95_s", "unit": "s"},
+    ]
+    rows = []
+    for ratio in SWEEP_RATIOS:
+        trace = make_trace(seed=0, n=SWEEP_N, shared_prefix_ratio=ratio)
+        results = serve_offline(model, cfg, trace, prefix_cache=True,
+                                dtype=dtype, device=args.device)
+        ttfts = [r.ttft_s for r in results]
+        rows.append([ratio, percentile(ttfts, 50), percentile(ttfts, 95)])
+    _emit({"columns": columns, "rows": rows}, args.table_out)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="run_ch10_prefix.py")
+    parser.add_argument("--mode", required=True,
+                        choices=["hit-rate-model", "hit-rate", "ttft-sweep"])
+    parser.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    parser.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    args = parser.parse_args(argv)
+
+    if args.mode == "hit-rate-model":
+        _emit(_hit_rate_model(), args.table_out)
+        return 0
+    if args.mode == "hit-rate":
+        return _hit_rate(args)
+    if args.mode == "ttft-sweep":
+        if not args.table_out:
+            parser.error("--ttft-sweep에는 --table-out이 필요하다")
+        return _ttft_sweep(args)
+    raise AssertionError(f"도달할 수 없는 모드: {args.mode}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
