@@ -138,6 +138,24 @@ def test_draft_probabilities_temperature_scaling():
         draft_probabilities(logits, -1.0)
 
 
+def test_float32_softmax_drift_is_tolerated():
+    # 실제 모델(fp32, 어휘 약 5만)의 softmax는 합이 1에서 ~1e-5 규모로 흔들린다
+    # (관측값 1.0000088, SmolLM2 fp32). 합 검사는 float32 반올림 드리프트를
+    # 허용하고, 정규화를 잊은 구조적 오용만 잡아야 한다.
+    # p == q(수용 확률 1)라 시험 결과가 rng와 무관하게 결정적이다.
+    rng = Mulberry32(SEED)
+    p_high = q_high = torch.tensor([0.4000088, 0.3, 0.2, 0.1])  # 합 1.0000088
+    p_low = q_low = torch.tensor([0.39999, 0.3, 0.2, 0.1])       # 합 0.99999
+    accepted, _ = accept_reject([p_high], [q_high], [0], rng)    # 드리프트만으로 예외가 나면 실패
+    assert accepted == [0]
+    accepted, _ = accept_reject([p_low], [q_low], [0], rng)
+    assert accepted == [0]
+    # 잔여 분포 경로도 같은 관대함을 받는다(p > q인 원소가 있는 구성).
+    q = torch.tensor([0.4, 0.3, 0.2, 0.1])
+    r = residual_distribution(p_high, q)
+    assert r.shape == q.shape
+
+
 def test_residual_distribution_sums_to_one():
     r = residual_distribution(P, Q)
     # float32 나눗셈의 반올림 오차(1e-7 규모)를 둔다: 합과 정규화는 float32로 끝난다.
