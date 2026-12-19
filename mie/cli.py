@@ -612,6 +612,101 @@ def _cmd_flops(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_csv(text: str, option: str) -> list[str]:
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(not part for part in parts):
+        raise ValueError(f"{option}는 쉼표로 끊은 비어 있지 않은 목록이어야 한다")
+    return parts
+
+
+def _parse_positive_seq_list(text: str) -> list[int]:
+    try:
+        seqs = [int(part) for part in _parse_csv(text, "--seq")]
+    except ValueError as error:
+        raise ValueError(f"--seq는 1 이상의 정수 목록이어야 한다: {text!r}") from error
+    if any(seq < 1 for seq in seqs):
+        raise ValueError(f"--seq는 1 이상의 정수 목록이어야 한다: {text!r}")
+    return seqs
+
+
+def _cmd_attn_check(args: argparse.Namespace) -> int:
+    if args.seq < 1:
+        args.parser.error(f"--seq는 1 이상이어야 하다(받은 것: {args.seq})")
+    if args.block < 1:
+        args.parser.error(f"--block은 1 이상이어야 하다(받은 것: {args.block})")
+    import torch
+
+    from mie.kernels.attention_tiled import online_softmax_attention
+    from mie.model.attention import attention_naive
+
+    generator = torch.Generator(device="cpu").manual_seed(20261219)
+    q = torch.randn((1, 2, args.seq, 4), generator=generator)
+    k = torch.randn((1, 1, args.seq, 4), generator=generator)
+    v = torch.randn((1, 1, args.seq, 4), generator=generator)
+    with torch.no_grad():
+        expected = attention_naive(q, k, v, causal=args.causal)
+        actual = online_softmax_attention(q, k, v, args.block, causal=args.causal)
+        max_abs = float((expected - actual).abs().max().item())
+    passed = max_abs <= 2e-5
+    if args.json:
+        print(json.dumps({
+            "value": max_abs,
+            "unit": "output",
+            "passed": passed,
+            "params": {"seq": args.seq, "block": args.block, "causal": args.causal},
+        }, ensure_ascii=False))
+    else:
+        print(f"max_abs_error={max_abs:.6g} passed={str(passed).lower()}")
+    return 0 if passed else 1
+
+
+def _cmd_attn_trace(args: argparse.Namespace) -> int:
+    if args.seq < 1:
+        args.parser.error(f"--seq는 1 이상이어야 하다(받은 것: {args.seq})")
+    if args.block < 1:
+        args.parser.error(f"--block은 1 이상이어야 하다(받은 것: {args.block})")
+    from sim.online_softmax import trace_online_softmax
+
+    # CLI 입력이 없는 고정된 점수열을 simulator의 같은 함수로 지나가게 한다.
+    scores = [float(index) for index in range(args.seq)]
+    trace = trace_online_softmax(scores, args.block)
+    columns = [{"name": "block"}, {"name": "m"}, {"name": "ell"}]
+    rows = [[item["block"], item["m"], item["ell"]] for item in trace]
+    _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
+    return 0
+
+
+def _cmd_bench_attn_memory(args: argparse.Namespace) -> int:
+    from bench.run_ch06_memory import attention_memory_table
+
+    try:
+        seqs = _parse_positive_seq_list(args.seq)
+        impls = _parse_csv(args.impl, "--impl")
+        if any(impl not in ("naive", "tiled") for impl in impls):
+            raise ValueError(f"--impl은 naive,tiled 목록이어야 한다: {args.impl!r}")
+        if args.block < 1:
+            raise ValueError(f"--block은 1 이상이어야 한다: {args.block}")
+        table = attention_memory_table(seqs, impls, block=args.block)
+    except (TypeError, ValueError) as error:
+        args.parser.error(str(error))
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
+def _cmd_cost_attn_io(args: argparse.Namespace) -> int:
+    from mie.cost.attention_io import attention_io_table
+
+    try:
+        table = attention_io_table(args.seq, args.dim, args.sram)
+    except (TypeError, ValueError) as error:
+        args.parser.error(str(error))
+    if args.table_out:
+        _emit_table(args.parser, table, args.table_out)
+    else:
+        print(json.dumps(table, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     # F81 C3: 모든 파서에서 접두 축약을 끈다. 옵션 이름이 다른 옵션의 접두가 되어도
     # 축약으로 통과하면 안 된다(README·CI·시험의 옵션 이름이 그대로 실행되게 한다).
@@ -744,6 +839,35 @@ def build_parser() -> argparse.ArgumentParser:
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
+
+    p = sub.add_parser("attn-check", help="ch06 타일 어텐션과 순진한 구현을 대조한다", allow_abbrev=False)
+    p.add_argument("--seq", type=int, required=True)
+    p.add_argument("--block", type=int, required=True)
+    p.add_argument("--causal", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_attn_check, parser=p)
+
+    p = sub.add_parser("attn-trace", help="ch06 online softmax 블록 갱신 표를 낸다", allow_abbrev=False)
+    p.add_argument("--seq", type=int, required=True)
+    p.add_argument("--block", type=int, required=True)
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_attn_trace, parser=p)
+
+    p = bench_sub.add_parser("attn-memory", help="ch06 순진·타일 어텐션의 메모리와 시간을 측정한다", allow_abbrev=False)
+    p.add_argument("--seq", required=True, help="쉼표로 끊은 시퀀스 길이")
+    p.add_argument("--impl", default="naive,tiled", help="naive,tiled 중 하나 이상")
+    p.add_argument("--block", type=int, default=32)
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_bench_attn_memory, parser=p)
+
+    p = sub.add_parser("cost", help="ch06 비용 모델을 계산한다", allow_abbrev=False)
+    cost_sub = p.add_subparsers(dest="cost_command", required=True)
+    p = cost_sub.add_parser("attn-io", help="ch06 HBM 접근량 모델을 계산한다", allow_abbrev=False)
+    p.add_argument("--seq", type=int, required=True)
+    p.add_argument("--dim", type=int, default=4, help="헤드 차원(d), 기본값 4")
+    p.add_argument("--sram", type=int, default=16, help="SRAM 크기(M), 기본값 16")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_cost_attn_io, parser=p)
     return parser
 
 
