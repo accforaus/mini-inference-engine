@@ -314,7 +314,7 @@ note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책
 [[record]]
 id = "ch15-kv-bytes-policy-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --prompt synthetic --json"
+command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json"
 unit = "B"
 columns = ["policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"]
 note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다. seq_len=64가 window=16보다 커서 축출을 확인한다."
