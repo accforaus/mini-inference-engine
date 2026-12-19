@@ -135,3 +135,16 @@
 | `ch01-sampling-dist-test-cpu` | 설계 메모 3.6절 |
 | `ch02-gqa-equivalence-cpu` | 설계 메모 4.6절 |
 | `ch03-warmup-effect-cpu` | 설계 메모 5.4절 |
+
+## series 01 문서 ch13 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch13-weight-bytes-smollm2-135m-model` | computed | **(신규)** 표 레코드(S14). dtype별 가중치 바이트. 열 `dtype`, `bytes` | 계산 |
+| `ch13-ppl-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 가중치 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl` | CPU |
+| `ch13-greedy-agree-int8-smollm2-135m-cpu` | measured | **(신규)** 스칼라. int8과 기준 판의 greedy 토큰 일치율 | CPU |
+| `ch13-decode-step-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). dtype별 단계 지연과 반복 수. 열 `position`, `mode`, `n`, `median`, `p95` | CPU |
+| `ch13-kv-bytes-int8-smollm2-135m-model` | computed | **(신규)** 표 레코드(S14). K·V dtype별 캐시 바이트. 열 `seq`, `bytes` | 계산 |
+| `ch13-kv-int8-logits-maxabs-smollm2-135m-cpu` | measured | **(신규)** 스칼라. KV int8과 기준 판의 로짓 최대 절대 오차 | CPU |
+| `ch13-ppl-kv-int8-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). KV 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl` | CPU |
+| `ch13-plan-kv-int8-qwen3-8b-24gib-model` | computed | **(신규)** 표 레코드(S14). 24 GiB 예산 preset의 문맥·동시 요청 수. 활성값·오버헤드는 가정값이며 실제 GPU 측정이 아니다. 열 `kv_dtype`, `weights_dtype`, `budget_gib`, `util`, `weight_bytes`, `activation_assumed`, `overhead_assumed`, `available_bytes`, `per_token_bytes`, `max_context`, `max_concurrent_requests` | 계산 |

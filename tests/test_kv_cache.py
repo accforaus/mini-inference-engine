@@ -24,7 +24,7 @@ def test_seq_zero_is_zero_bytes():
 
 
 @pytest.mark.parametrize(
-    "dtype,expected", [("fp32", 8), ("bf16", 4), ("fp16", 4), ("fp8", 2), ("int4", 1)]
+    "dtype,expected", [("fp32", 8), ("bf16", 4), ("fp16", 4), ("fp8", 2), ("int8", 2), ("int4", 1)]
 )
 def test_all_ones_per_dtype(dtype, expected):
     assert kv_bytes(layers=1, kv_heads=1, head_dim=1, seq=1, batch=1, dtype=dtype) == expected
@@ -50,7 +50,6 @@ def test_mie_reuses_reference():
         {"seq": -1},
         {"seq": 1.0},
         {"head_dim": True},
-        {"dtype": "int8"},
         {"dtype": "BF16"},
     ],
 )

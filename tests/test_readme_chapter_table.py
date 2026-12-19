@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch07", "ch10", "ch11")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch07", "ch10", "ch11", "ch13")
 NO_TAG = "태그 전"
 
 
@@ -163,6 +163,15 @@ README_ROW_COMMANDS = {
         "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
         "pytest tests/ -k ch11",
     ],
+    "ch13": [
+        "mie quantize",
+        "mie generate --weights int8 --timing",
+        "mie eval ppl --weights fp32,bf16,int8",
+        "mie generate --kv-dtype int8 --report-kv",
+        "mie eval ppl --kv-dtype int8",
+        "mie plan --kv-dtype int8",
+        "pytest tests/ -k ch13",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -216,6 +225,14 @@ README_ONLY = [
     "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
     "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
     "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
+    # ch13은 CI 4단계에 아직 들어가지 않았다(실측 명령이 길고 CPU 시간이 크다).
+    "mie quantize",
+    "mie generate --weights int8 --timing",
+    "mie eval ppl --weights fp32,bf16,int8",
+    "mie generate --kv-dtype int8 --report-kv",
+    "mie eval ppl --kv-dtype int8",
+    "mie plan --kv-dtype int8",
+    "pytest tests/ -k ch13",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는

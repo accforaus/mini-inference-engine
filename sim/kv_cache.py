@@ -11,6 +11,7 @@ DTYPE_BYTES: dict[str, Fraction] = {
     "bf16": Fraction(2),
     "fp16": Fraction(2),
     "fp8": Fraction(1),
+    "int8": Fraction(1),
     "int4": Fraction(1, 2),
 }
 

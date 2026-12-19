@@ -24,6 +24,7 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch10 chunked prefill | `mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl`<br>`mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256` | `recordings/ch10-chunked-prefill.tape` |
 | 태그 전 | ch10 시험 | `pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py` | `recordings/ch10-chunked-prefill.tape` |
 | 태그 전 | ch11 투기적 디코딩 | `mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats`<br>`mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats`<br>`pytest tests/ -k ch11` | `recordings/ch11-spec-decode.tape` |
+| 태그 전 | ch13 양자화 | `mie quantize`<br>`mie generate --weights int8 --timing`<br>`mie eval ppl --weights fp32,bf16,int8`<br>`mie generate --kv-dtype int8 --report-kv`<br>`mie eval ppl --kv-dtype int8`<br>`mie plan --kv-dtype int8`<br>`pytest tests/ -k ch13` | `recordings/ch13-quant.tape` |
 
 `mie generate --device cpu|cuda`는 모델·캐시·입력 텐서의 장치를 고릅니다(기본 `cpu`). `cuda`인데 CUDA를 못 쓰면 CPU로 바꾸지 않고 이유 한 줄과 0이 아닌 종료 코드로 끝냅니다.
 

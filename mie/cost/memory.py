@@ -27,6 +27,7 @@ __all__ = [
     "max_context_for_budget",
     "memory_plan",
     "weight_bytes",
+    "weight_tensor_shapes",
 ]
 
 # 표·생성 레코드가 함께 쓰는 seq 목록. --seq-list를 주지 않으면 두 명령 모두 이 값을 쓴다.
@@ -87,6 +88,42 @@ def weight_bytes(cfg: ModelConfig, *, dtype: str) -> int:
     )
 
 
+def weight_tensor_shapes(cfg: ModelConfig) -> dict[str, tuple[int, ...]]:
+    """HF 저장소 이름 그대로의 가중치 텐서 모양. 원소 수 합은 weight_bytes의 원소 수와 같다."""
+    h = cfg.hidden_size
+    v = cfg.vocab_size
+    i = cfg.intermediate_size
+    n_heads = cfg.num_attention_heads
+    n_kv = cfg.num_key_value_heads
+    d = cfg.head_dim
+    shapes: dict[str, tuple[int, ...]] = {
+        "model.embed_tokens.weight": (v, h),
+        "model.norm.weight": (h,),
+    }
+    for layer in range(cfg.num_hidden_layers):
+        prefix = f"model.layers.{layer}."
+        shapes[prefix + "self_attn.q_proj.weight"] = (n_heads * d, h)
+        shapes[prefix + "self_attn.k_proj.weight"] = (n_kv * d, h)
+        shapes[prefix + "self_attn.v_proj.weight"] = (n_kv * d, h)
+        shapes[prefix + "self_attn.o_proj.weight"] = (h, n_heads * d)
+        if cfg.attention_bias:
+            shapes[prefix + "self_attn.q_proj.bias"] = (n_heads * d,)
+            shapes[prefix + "self_attn.k_proj.bias"] = (n_kv * d,)
+            shapes[prefix + "self_attn.v_proj.bias"] = (n_kv * d,)
+            shapes[prefix + "self_attn.o_proj.bias"] = (n_heads * d,)
+        if cfg.qk_norm:
+            shapes[prefix + "self_attn.q_norm.weight"] = (d,)
+            shapes[prefix + "self_attn.k_norm.weight"] = (d,)
+        shapes[prefix + "input_layernorm.weight"] = (h,)
+        shapes[prefix + "post_attention_layernorm.weight"] = (h,)
+        shapes[prefix + "mlp.gate_proj.weight"] = (i, h)
+        shapes[prefix + "mlp.up_proj.weight"] = (i, h)
+        shapes[prefix + "mlp.down_proj.weight"] = (h, i)
+    if not cfg.tie_word_embeddings:
+        shapes["lm_head.weight"] = (v, h)
+    return shapes
+
+
 def activation_peak_estimate(
     cfg: ModelConfig, *, seq: int | None = None, batch: int = 1, dtype: str = "bf16"
 ) -> int:
@@ -120,12 +157,18 @@ def memory_plan(
     util: float | int | Fraction,
     *,
     dtype: str = "bf16",
+    kv_dtype: str | None = None,
     seq: int | None = None,
     batch: int = 1,
 ) -> dict:
-    """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다."""
+    """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다.
+
+    dtype은 가중치·활성값 dtype이고, kv_dtype은 KV 캐시 dtype이다.
+    kv_dtype을 주지 않으면 dtype을 따른다(ch07 계약).
+    """
     activation = activation_peak_estimate(cfg, seq=seq, batch=batch, dtype=dtype)
     weights = weight_bytes(cfg, dtype=dtype)
+    kv = dtype if kv_dtype is None else kv_dtype
     plan = _sim_memory_breakdown(
         budget_bytes=budget,
         util=util,
@@ -135,7 +178,7 @@ def memory_plan(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
         head_dim=cfg.head_dim,
-        dtype=dtype,
+        dtype=kv,
     )
     plan["requests_by_avg_seq"] = {
         avg_seq: _sim_max_concurrent_requests(plan["max_tokens"], avg_seq)

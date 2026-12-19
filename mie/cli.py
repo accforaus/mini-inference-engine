@@ -41,6 +41,21 @@ PLAN_COLUMNS = [
     "requests_1024",
     "requests_2048",
 ]
+PLAN_COLUMNS_CH13 = [
+    "kv_dtype",
+    "weights_dtype",
+    "budget_gib",
+    "util",
+    "weight_bytes",
+    "activation_assumed",
+    "overhead_assumed",
+    "available_bytes",
+    "per_token_bytes",
+    "max_context",
+    "max_concurrent_requests",
+]
+DEFAULT_PLAN_BUDGET_BYTES = 24 * 2**30
+DEFAULT_PLAN_MODEL = "qwen3-8b"
 
 
 def _cmd_env(args: argparse.Namespace) -> int:
@@ -71,50 +86,110 @@ def _parse_budget_list(text: str) -> list[int]:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
-    """예산별 메모리 계획 표(항목별 바이트, 최대 상주 토큰, 평균 길이별 요청 수)."""
-    try:
-        budgets = _parse_budget_list(args.budget)
-    except ValueError as e:
-        args.parser.error(str(e))
+    """예산별 메모리 계획 표.
+
+    --kv-dtype이 없으면 ch07 표(항목별 바이트, 최대 상주 토큰, 평균 길이별 요청 수),
+    있으면 ch13 표(KV dtype별 가중치·남은 바이트·문맥·동시 요청 수)를 낸다.
+    """
+    if args.config is not None and args.model is not None:
+        args.parser.error("--config와 --model은 함께 쓸 수 없다")
+    if args.model is not None and args.budget is None:
+        args.parser.error("--budget이 필요하다")
+    if args.budget is None:
+        budgets = [DEFAULT_PLAN_BUDGET_BYTES]
+    else:
+        try:
+            budgets = _parse_budget_list(args.budget)
+        except ValueError as e:
+            args.parser.error(str(e))
+        if any(budget <= 0 for budget in budgets):
+            args.parser.error(f"--budget은 0보다 커야 한다(받은 것: {args.budget!r})")
     if not (0 < args.util <= 1):
         args.parser.error(f"--util은 0보다 크고 1 이하여야 한다(받은 것: {args.util})")
-    from mie.models import snapshot
+    if args.config is not None:
+        try:
+            cfg = ModelConfig.from_hf(args.config)
+        except (OSError, ValueError) as e:
+            args.parser.error(f"config를 읽을 수 없다: {e}")
+    else:
+        from mie.models import snapshot
 
-    try:
-        # --config-only면 models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다).
-        path = snapshot(args.model, config_only=True) if args.config_only else snapshot(args.model)
-    except Exception as e:
-        args.parser.error(f"모델을 받을 수 없다: {e}")
-    try:
-        cfg = ModelConfig.from_hf(path)
-    except (OSError, ValueError) as e:
-        args.parser.error(f"config를 읽을 수 없다: {e}")
+        name = args.model if args.model is not None else DEFAULT_PLAN_MODEL
+        try:
+            # --config-only면 models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다).
+            path = snapshot(name, config_only=True) if args.config_only else snapshot(name)
+        except Exception as e:
+            args.parser.error(f"모델을 받을 수 없다: {e}")
+        try:
+            cfg = ModelConfig.from_hf(path)
+        except (OSError, ValueError) as e:
+            args.parser.error(f"config를 읽을 수 없다: {e}")
     rows = []
     try:
-        for budget in budgets:
-            plan = memory_plan(cfg, budget, args.util, dtype=args.dtype)
-            rows.append(
-                [
-                    budget,
-                    plan["usable_bytes"],
-                    plan["weights_bytes"],
-                    plan["activation_bytes"],
-                    plan["runtime_overhead_bytes"],
-                    plan["kv_bytes"],
-                    plan["max_tokens"],
-                    *[plan["requests_by_avg_seq"][seq] for seq in PLAN_AVG_SEQS],
-                ]
-            )
+        if args.kv_dtype is None:
+            for budget in budgets:
+                plan = memory_plan(cfg, budget, args.util, dtype=args.dtype)
+                rows.append(
+                    [
+                        budget,
+                        plan["usable_bytes"],
+                        plan["weights_bytes"],
+                        plan["activation_bytes"],
+                        plan["runtime_overhead_bytes"],
+                        plan["kv_bytes"],
+                        plan["max_tokens"],
+                        *[plan["requests_by_avg_seq"][seq] for seq in PLAN_AVG_SEQS],
+                    ]
+                )
+            column_names = PLAN_COLUMNS
+        else:
+            kv_dtypes = [args.dtype]
+            if args.kv_dtype != args.dtype:
+                kv_dtypes.append(args.kv_dtype)
+            for kv_dtype in kv_dtypes:
+                for budget in budgets:
+                    plan = memory_plan(
+                        cfg, budget, args.util, dtype=args.dtype, kv_dtype=kv_dtype)
+                    available = max(
+                        0,
+                        plan["usable_bytes"] - plan["weights_bytes"]
+                        - plan["activation_bytes"] - plan["runtime_overhead_bytes"],
+                    )
+                    quotient, remainder = divmod(budget, 2**30)
+                    budget_gib = quotient if remainder == 0 else budget / 2**30
+                    rows.append(
+                        [
+                            kv_dtype,
+                            args.dtype,
+                            budget_gib,
+                            args.util,
+                            plan["weights_bytes"],
+                            plan["activation_bytes"],
+                            plan["runtime_overhead_bytes"],
+                            available,
+                            plan["kv_bytes_per_token"],
+                            min(cfg.max_position_embeddings, plan["max_tokens"]),
+                            plan["max_tokens"] // cfg.max_position_embeddings,
+                        ]
+                    )
+            column_names = PLAN_COLUMNS_CH13
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
-    byte_names = {"budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache"}
+    byte_names = {
+        "budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache",
+        "weight_bytes", "available_bytes", "per_token_bytes",
+    }
     columns = []
-    for name in PLAN_COLUMNS:
+    for name in column_names:
         column = {"name": name}
         if name in byte_names:
             column["unit"] = "B"
-        elif name == "max_tokens":
+        elif name in ("max_tokens", "max_context"):
             column["unit"] = "token"
+        elif name == "budget_gib":
+            column["unit"] = "GiB"
+        elif name == "max_concurrent_requests":
+            column["unit"] = "count"
         columns.append(column)
     _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
     return 0
@@ -630,6 +705,162 @@ def _run_spec_generate(args: argparse.Namespace, prompt: str, gammas: list[int])
     return 0
 
 
+WEIGHT_NAMES = ("fp32", "bf16", "int8")
+
+
+def _parse_weights_list(text: str) -> list[str]:
+    """쉼표로 끊은 가중치 이름 목록을 검사해 돌려준다."""
+    if not isinstance(text, str) or text == "":
+        raise ValueError("--weights가 비어 있다")
+    parts = [part for part in text.split(",")]
+    for part in parts:
+        if part not in WEIGHT_NAMES:
+            raise ValueError(
+                f"--weights 값은 fp32, bf16, int8 중 하나여야 한다: {part!r}")
+    if len(set(parts)) != len(parts):
+        raise ValueError(f"--weights에 같은 값이 둘 이상 있다: {text!r}")
+    return parts
+
+
+def _load_weight_engine_and_tokenizer(name: str, weight_name: str, device: str = "cpu",
+                                       *, scheme: str = "symmetric", group_size: int = 128):
+    """가중치 방식(fp32·bf16·int8)에 맞는 엔진과 토크나이저를 읽는다."""
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.models import snapshot
+    from mie.tokenizer import Tokenizer
+    from mie.weights import load_weights
+
+    if weight_name not in WEIGHT_NAMES:
+        raise ValueError(f"알 수 없는 가중치 방식이다: {weight_name!r}")
+    path = snapshot(name)
+    cfg = ModelConfig.from_hf(path)
+    tokenizer = Tokenizer.from_pretrained(path)
+    if weight_name == "int8":
+        from mie.model.quantized import QuantizedTransformer
+
+        weights = load_weights(path, cfg, dtype=torch.float32, device=device)
+        model = QuantizedTransformer(
+            cfg, weights, scheme=scheme, group_size=group_size).eval()
+    else:
+        from mie.model.transformer import Transformer
+
+        dtype = torch.float32 if weight_name == "fp32" else torch.bfloat16
+        model = Transformer(cfg, load_weights(path, cfg, dtype=dtype, device=device)).eval()
+    return model, cfg, tokenizer
+
+
+def _load_weights_for_quantize(name: str):
+    """양자화 표에 쓸 fp32 가중치와 config를 읽는다."""
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.models import snapshot
+    from mie.weights import load_weights
+
+    path = snapshot(name)
+    cfg = ModelConfig.from_hf(path)
+    return cfg, load_weights(path, cfg, dtype=torch.float32)
+
+
+def _cmd_quantize(args: argparse.Namespace) -> int:
+    from mie.cost.memory import weight_bytes
+    from mie.quantization import dequantize, quantize_rtn, quantized_weight_bytes
+
+    if args.group_size < 1:
+        args.parser.error(f"--group-size는 1 이상이어야 한다: {args.group_size}")
+    if args.config is not None and args.model is not None:
+        args.parser.error("--config와 --model은 함께 쓸 수 없다")
+    if args.config is not None and not args.weight_bytes:
+        args.parser.error("--config는 --weight-bytes와 함께 쓴다")
+    scheme = "symmetric" if args.scheme == "int8-rtn" else "asymmetric"
+
+    if args.weight_bytes:
+        if args.config is not None:
+            try:
+                cfg = ModelConfig.from_hf(args.config)
+            except (OSError, ValueError) as e:
+                args.parser.error(f"config를 읽을 수 없다: {e}")
+        else:
+            name = args.model if args.model is not None else "smollm2-135m"
+            from mie.models import snapshot
+            try:
+                cfg = ModelConfig.from_hf(snapshot(name, config_only=True))
+            except Exception as e:
+                args.parser.error(f"config를 읽을 수 없다: {e}")
+        rows = [
+            ["fp32", weight_bytes(cfg, dtype="fp32")],
+            ["bf16", weight_bytes(cfg, dtype="bf16")],
+            [args.scheme, quantized_weight_bytes(
+                cfg, scheme=scheme, group_size=args.group_size)],
+        ]
+        table = {
+            "columns": [{"name": "dtype"}, {"name": "bytes", "unit": "B"}],
+            "rows": rows,
+        }
+        _emit_table(args.parser, table, args.table_out)
+        return 0
+
+    name = args.model if args.model is not None else "smollm2-135m"
+    try:
+        _cfg, weights = _load_weights_for_quantize(name)
+    except Exception as e:
+        args.parser.error(f"가중치를 읽을 수 없다: {e}")
+    rows = []
+    for tensor_name in sorted(weights):
+        tensor = weights[tensor_name]
+        qt = quantize_rtn(tensor, group_size=args.group_size, scheme=scheme)
+        restored = dequantize(qt)
+        max_abs_error = float((restored.float() - tensor.float()).abs().max().item())
+        rows.append([
+            tensor_name,
+            "x".join(str(dim) for dim in tensor.shape),
+            int(qt.scale.numel()),
+            float(qt.scale.min().item()),
+            float(qt.scale.max().item()),
+            int(qt.q.min().item()),
+            int(qt.q.max().item()),
+            max_abs_error,
+        ])
+    names = ["tensor", "shape", "groups", "scale_min", "scale_max",
+             "q_min", "q_max", "max_abs_error"]
+    table = {"columns": [{"name": n} for n in names], "rows": rows}
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
+def _cmd_eval_ppl(args: argparse.Namespace) -> int:
+    import torch
+
+    from mie.eval import perplexity
+    from mie.generate import CPU_THREADS
+
+    try:
+        weights = _parse_weights_list(args.weights)
+    except ValueError as e:
+        args.parser.error(str(e))
+    torch.set_num_threads(CPU_THREADS)
+    rows = []
+    for weight_name in weights:
+        model, _cfg, tokenizer = _load_weight_engine_and_tokenizer(
+            args.model, weight_name, "cpu")
+        rows.append([weight_name, "full", perplexity(model, tokenizer)])
+        if args.kv_dtype is not None:
+            rows.append([weight_name, args.kv_dtype,
+                         perplexity(model, tokenizer, kv_dtype=args.kv_dtype)])
+    table = {
+        "columns": [
+            {"name": "weights"},
+            {"name": "kv_dtype"},
+            {"name": "ppl", "unit": "ppl"},
+        ],
+        "rows": rows,
+    }
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
 
@@ -644,6 +875,27 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
               file=sys.stderr)
         return 1
+    weights = None
+    if args.weights is not None:
+        try:
+            weights = _parse_weights_list(args.weights)
+        except ValueError as e:
+            args.parser.error(str(e))
+        if not args.timing:
+            args.parser.error("--weights는 --timing과 함께 쓴다")
+        if (args.engine == "hf" or args.report_kv or args.kv_dtype is not None
+                or args.cache or args.no_cache or args.cache_impl is not None
+                or args.interleave):
+            args.parser.error(
+                "--weights는 --timing 전용이다. --engine hf·--report-kv·--kv-dtype·"
+                "--cache/--no-cache/--cache-impl·--interleave와 함께 쓸 수 없다")
+    if args.kv_dtype is not None:
+        if args.engine == "hf" or args.no_cache or args.cache_impl is not None or args.timing:
+            args.parser.error(
+                "--kv-dtype은 우리 엔진의 기본 캐시 판(prealloc)에서만 쓴다. "
+                "--engine hf·--no-cache·--cache-impl·--timing과 함께 쓸 수 없다")
+        if not args.cache:
+            args.cache = True
     modes = _resolve_generate_modes(args)
     if args.engine == "hf" and (args.timing or args.report_kv or modes != ["none"]):
         # --timing·--report-kv·캐시 판은 우리 엔진(Transformer)만 쓴다. HF 모델에는 cfg가 없다.
@@ -684,6 +936,48 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     )
     torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
 
+    if args.timing and weights is not None:
+        # --weights --timing: 가중치 방식마다 모델을 한 번 읽고, 반복마다 순서를 돌려
+        # 캐시 없는 생성 단계 지연을 잰다. eos를 무시하고(eos_id=None) 항상 max_new_tokens개를 만든다.
+        models = {}
+        tokenizer = None
+        for weight_name in weights:
+            model, _cfg, tokenizer = _load_weight_engine_and_tokenizer(
+                args.model, weight_name, args.device)
+            models[weight_name] = model
+        prompt_ids = tokenizer.encode(prompt)
+        greedy = SamplingConfig(temperature=0.0)
+        samples = {weight_name: [] for weight_name in weights}
+        for r in range(args.warmup + args.repeat):
+            offset = r % len(weights)
+            order = weights[offset:] + weights[:offset]
+            for weight_name in order:
+                model = models[weight_name]
+
+                def forward(ids, model=model):
+                    with torch.no_grad():
+                        return model(ids)
+
+                result = generate(
+                    forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+                    sampling=greedy, eos_id=None, mode="none", device=args.device,
+                )
+                if r >= args.warmup:
+                    samples[weight_name].append(result.step_ns)
+        table = position_table(samples, first_position=len(prompt_ids) + 1)
+        units = {"position": "token", "n": "count", "median": "ms", "p95": "ms", "max": "ms"}
+        columns = [
+            {"name": name, **({"unit": units[name]} if name in units else {})}
+            for name in table["columns"]
+        ]
+        if args.table_out:
+            write_table(args.table_out, columns, table["rows"])
+        else:
+            print("  ".join(table["columns"]))
+            for row in table["rows"]:
+                print("  ".join(str(value) for value in row))
+        return 0
+
     if args.timing:
         # --timing: 모든 판을 우리 엔진으로 한 프로세스에서 번갈아 돌린다.
         # eos를 무시하고(eos_id=None) 항상 max_new_tokens개를 만든다.
@@ -711,11 +1005,21 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
         prompt_ids = tokenizer.encode(prompt)
         seqs = _parse_seq_list(args.seq_list) if args.seq_list is not None else list(KV_REPORT_SEQS)
-        cache = ContiguousKVCache(
-            cfg, batch=1, dtype=torch_dtype, impl=modes[0],
-            max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
-            device=args.device,
-        )
+        kv_dtype = "int8" if args.kv_dtype == "int8" else args.dtype
+        if args.kv_dtype == "int8":
+            from mie.kv_quant import QuantizedKVCache
+
+            cache = QuantizedKVCache(
+                cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+                max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+                device=args.device,
+            )
+        else:
+            cache = ContiguousKVCache(
+                cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+                max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+                device=args.device,
+            )
         result = generate(
             model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
             sampling=SamplingConfig(temperature=0.0), eos_id=tokenizer.eos_id,
@@ -727,9 +1031,16 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             print(f"오류: seq {missing}에 도달하지 못했다(생성 중 캐시 길이가 닿지 않는다)", file=sys.stderr)
             return 1
         for seq, nbytes in result.kv_report:
-            formula = kv_bytes_for(cfg, seq=seq, batch=1, dtype=args.dtype)
+            formula = kv_bytes_for(cfg, seq=seq, batch=1, dtype=kv_dtype)
             print(f"formula seq={seq} bytes={formula}")
             print(f"nbytes seq={seq} bytes={nbytes}")
+        if args.kv_dtype == "int8":
+            from mie.eval import kv_logits_maxabs
+
+            print("kv_axis k=channel v=token")
+            value = kv_logits_maxabs(
+                model, prompt_ids + result.new_ids, prompt_len=len(prompt_ids))
+            print(f"logits_maxabs value={value} unit=logit")
         if args.table_out:
             write_table(args.table_out,
                         [{"name": "seq", "unit": "token"}, {"name": "nbytes", "unit": "B"}],
@@ -765,11 +1076,20 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         # 캐시 판: 우리 엔진으로 생성한다.
         model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
         prompt_ids = tokenizer.encode(prompt)
-        cache = ContiguousKVCache(
-            cfg, batch=1, dtype=torch_dtype, impl=modes[0],
-            max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
-            device=args.device,
-        )
+        if args.kv_dtype == "int8":
+            from mie.kv_quant import QuantizedKVCache
+
+            cache = QuantizedKVCache(
+                cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+                max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+                device=args.device,
+            )
+        else:
+            cache = ContiguousKVCache(
+                cfg, batch=1, dtype=torch_dtype, impl=modes[0],
+                max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
+                device=args.device,
+            )
         result = generate(
             model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
             sampling=sampling, eos_id=tokenizer.eos_id, mode=modes[0], cache=cache,
@@ -1145,6 +1465,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--report-kv의 seq 목록(쉼표). 기본값은 KV_REPORT_SEQS")
     p.add_argument("--timing", action="store_true",
                    help="eos를 무시하고 반복 측정한 뒤 위치별 지연 표를 --table-out에 쓴다")
+    p.add_argument("--weights", default=None,
+                   help="--timing 전용. fp32,bf16,int8의 쉼표 목록마다 가중치 지연을 잰다")
+    p.add_argument("--kv-dtype", choices=["int8"], default=None,
+                   help="KV 캐시 양자화 dtype. int8이면 QuantizedKVCache로 생성한다")
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
@@ -1159,6 +1483,28 @@ def build_parser() -> argparse.ArgumentParser:
                    help="생성 문장 끝에 γ별 수용률·검증당 토큰 수·tokens/s 표를 낸다. "
                         "--draft-model과 함께 쓴다")
     p.set_defaults(func=_cmd_generate, parser=p)
+
+    p = sub.add_parser("quantize", help="가중치 RTN 양자화 오차 표와 dtype별 바이트를 낸다", allow_abbrev=False)
+    p.add_argument("--model", default=None, help="models.toml 키 또는 repo 이름. 기본값은 smollm2-135m")
+    p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)")
+    p.add_argument("--scheme", choices=["int8-rtn", "int8-rtn-asymmetric"], default="int8-rtn",
+                   help="양자화 방식")
+    p.add_argument("--group-size", type=int, default=128, help="그룹 크기(0보다 커야 한다)")
+    p.add_argument("--weight-bytes", action="store_true",
+                   help="가중치 텐서를 읽지 않고 dtype별 바이트 표만 낸다")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_quantize, parser=p)
+
+    p = sub.add_parser("eval", help="고정 텍스트 평가(ppl)를 낸다", allow_abbrev=False)
+    eval_sub = p.add_subparsers(dest="eval_command", required=True)
+    p = eval_sub.add_parser("ppl", help="가중치·KV dtype별 퍼플렉서티 표를 낸다", allow_abbrev=False)
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--weights", default="fp32",
+                   help="fp32,bf16,int8의 쉼표 목록. 기본값은 fp32")
+    p.add_argument("--kv-dtype", choices=["int8"], default=None,
+                   help="KV 캐시 양자화 dtype. 주면 full 행과 함께 int8 행을 더 낸다")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_eval_ppl, parser=p)
 
     p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
@@ -1218,11 +1564,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_serve, parser=p)
 
     p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
-    p.add_argument("--model", required=True, help="models.toml 키 또는 repo 이름")
-    p.add_argument("--budget", required=True,
+    p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)")
+    p.add_argument("--model", default=None, help="models.toml 키 또는 repo 이름")
+    p.add_argument("--budget", default=None,
                    help="예산. GiB·MiB·B 접미사 또는 정수 바이트. 쉼표 목록이면 예산별 행")
     p.add_argument("--util", type=float, default=0.9, help="사용 비율(0보다 크고 1 이하)")
-    p.add_argument("--dtype", choices=sorted(DTYPE_BYTES), default="bf16")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
+    p.add_argument("--kv-dtype", choices=list(DTYPE_BYTES), default=None,
+                   help="KV 캐시 dtype. 주면 KV dtype별 문맥·동시 요청 수 표를 낸다")
     p.add_argument("--config-only", action="store_true",
                    help="models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
@@ -1235,7 +1584,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "generate":
         if args.warmup < 0 or args.repeat < 1:
             args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 하다")
-        if args.timing and not args.table_out:
+        if args.timing and not args.table_out and args.weights is None:
             args.parser.error("--timing은 --table-out과 함께 써야 하다")
     return args.func(args)
 
