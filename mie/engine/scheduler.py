@@ -115,10 +115,9 @@ class ContinuousScheduler:
                 request.status = FINISHED
             else:
                 keep.append(request)
-        self.running = keep
+        self.running[:] = keep
 
-    def preempt_latest(self) -> Request | None:
-        """가장 최근에 들어온 실행 요청을 대기열로 돌리고 캐시 해제 콜백을 부른다."""
+    def _move_latest_to_waiting(self) -> Request | None:
         if not self.running:
             return None
         request = self.running.pop()
@@ -126,11 +125,20 @@ class ContinuousScheduler:
         self.waiting.append(request)
         self.waiting.sort(key=lambda item: (item.arrival, item.id))
         self.preemptions += 1
-        if self._on_preempt is not None:
+        return request
+
+    def preempt_latest(self) -> Request | None:
+        """가장 최근에 들어온 실행 요청을 대기열로 돌리고 캐시 해제 콜백을 부른다."""
+        request = self._move_latest_to_waiting()
+        if request is not None and self._on_preempt is not None:
             self._on_preempt(request)
         return request
 
-    def _admit(self, skip: frozenset[int] = frozenset()) -> int:
+    def _admit(self, skip: frozenset[int] = frozenset(),
+               _preempted: list[Request] | None = None) -> int:
+        owns_preemptions = _preempted is None
+        if owns_preemptions:
+            _preempted = []
         self.waiting.sort(key=lambda item: (item.arrival, item.id))
         admitted = 0
         for request in list(self.waiting):
@@ -140,15 +148,41 @@ class ContinuousScheduler:
                 break
             if not self._fits(request):
                 if self.preempt_on_pressure and self.running:
-                    preempted = self.preempt_latest()
+                    running_before = list(self.running)
+                    waiting_before = list(self.waiting)
+                    statuses = {
+                        item.id: item.status for item in self.running + self.waiting
+                    }
+                    preemptions_before = self.preemptions
+                    preempted_count = len(_preempted)
+                    preempted = self._move_latest_to_waiting()
                     if preempted is not None:
-                        return self._admit(skip | {preempted.id})
+                        _preempted.append(preempted)
+                        recursive = self._admit(
+                            skip | {preempted.id}, _preempted,
+                        )
+                        if recursive and request.status == RUNNING:
+                            admitted += recursive
+                            if owns_preemptions and self._on_preempt is not None:
+                                for item in _preempted:
+                                    self._on_preempt(item)
+                            return admitted
+                        # 재입장이 실패하면 콜백 전에 목록·상태· 참조 수를 복구한다.
+                        self.running[:] = running_before
+                        self.waiting[:] = waiting_before
+                        for item in self.running + self.waiting:
+                            item.status = statuses[item.id]
+                        self.preemptions = preemptions_before
+                        del _preempted[preempted_count:]
                 # 예산에 못 들어가는 요청 뒤에 있는 요청을 건너뛰지 않는다.
                 break
             self.waiting.remove(request)
             request.status = RUNNING
             self.running.append(request)
             admitted += 1
+        if owns_preemptions and self._on_preempt is not None:
+            for item in _preempted:
+                self._on_preempt(item)
         return admitted
 
     def schedule(self, *, skip: frozenset[int] = frozenset()) -> list[Request]:

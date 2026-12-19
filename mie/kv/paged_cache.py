@@ -87,31 +87,33 @@ class PagedKVCache:
         obj._table = []
         obj._managed_ids = []
         obj._len = 0
-        if isinstance(block_table, BlockTable):
-            if block_table.allocator is not pool._allocator:
-                raise ValueError("블록 표와 풀의 할당기가 다르다")
-            obj._table_obj = block_table
-            obj._table = block_table._block_ids
-            obj._len = block_table.seq_len if start_len is None else start_len
-        else:
-            ids = list(block_table)
-            table = BlockTable(pool._allocator, pool.block_size)
-            used: list[int] = []
-            try:
+        acquired: list[int] = []
+        try:
+            if isinstance(block_table, BlockTable):
+                if block_table.allocator is not pool._allocator:
+                    raise ValueError("블록 표와 풀의 할당기가 다르다")
+                obj._table_obj = block_table
+                obj._table = block_table._block_ids
+                obj._len = block_table.seq_len if start_len is None else start_len
+            else:
+                ids = list(block_table)
+                table = BlockTable(pool._allocator, pool.block_size)
                 for bid in ids:
                     pool._allocator.use(bid)
-                    used.append(bid)
+                    acquired.append(bid)
                     table._append_owned(bid)
-            except Exception:
-                for bid in reversed(used):
-                    pool._allocator.release(bid)
-                raise
-            table.set_length(len(ids) * pool.block_size if start_len is None else start_len)
-            obj._table_obj = table
-            obj._table = table._block_ids
-            obj._len = table.seq_len
-        if type(obj._len) is not int or not 0 <= obj._len <= len(obj._table) * obj.block_size:
-            raise ValueError("start_len이 블록 표 용량을 넘는다")
+                table.set_length(
+                    len(ids) * pool.block_size if start_len is None else start_len
+                )
+                obj._table_obj = table
+                obj._table = table._block_ids
+                obj._len = table.seq_len
+            if type(obj._len) is not int or not 0 <= obj._len <= len(obj._table) * obj.block_size:
+                raise ValueError("start_len이 블록 표 용량을 넘는다")
+        except Exception:
+            for bid in reversed(acquired):
+                pool._allocator.release(bid)
+            raise
         return obj
 
     @property

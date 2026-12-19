@@ -365,6 +365,7 @@ def replay_offline(
     clock = origin
     index = 0
     logs: dict[int, dict] = {}
+    step_timings: list[dict] = []
     iterations = 0
     batch_sizes: list[int] = []
     deferred: set[int] = set()
@@ -421,6 +422,12 @@ def replay_offline(
                 deferred.add(preempted.id)
                 continue
             failed_batches.clear()
+            step_timings.append({
+                "duration_s": duration,
+                "positions": {
+                    request.id: len(request.generated) for request in batch
+                },
+            })
             clock = start + max(duration, 1e-9)
             iterations += 1
             batch_sizes.append(len(batch))
@@ -481,4 +488,4 @@ def replay_offline(
         "paged_internal": waste["paged_internal"] if selected_kv == "paged" else 0,
         "kv": selected_kv,
     }
-    return {"requests": rows, "summary": summary}
+    return {"requests": rows, "summary": summary, "step_timings": step_timings}
