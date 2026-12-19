@@ -91,6 +91,8 @@ class PolicyKVCache:
         self.current_length = current_length
         self.raw_keys = policy == "sink-window" or rope_scaling != "none"
         self._device = torch.device(device)
+        if self._device.type == "cuda" and self._device.index is None:
+            self._device = torch.device("cuda", torch.cuda.current_device())
         self._k: list[Tensor | None] = [None] * cfg.num_hidden_layers
         self._v: list[Tensor | None] = [None] * cfg.num_hidden_layers
         self._positions: list[list[int]] = [[] for _ in range(cfg.num_hidden_layers)]

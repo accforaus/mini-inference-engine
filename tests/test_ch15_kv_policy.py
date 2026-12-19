@@ -113,6 +113,15 @@ def test_policy_parameters_are_validated():
         mod.retained_positions(10, "sink-window", 3, 0)
 
 
+def test_policy_cache_normalizes_cuda_device(monkeypatch):
+    mod = _eviction()
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    cache = mod.PolicyKVCache(
+        _cfg(), policy="full", dtype=torch.float32, device="cuda",
+    )
+    assert cache.device == torch.device("cuda:0")
+
+
 def test_policy_cache_bounds_length_blocks_and_bytes():
     mod = _eviction()
     cache = mod.PolicyKVCache(
