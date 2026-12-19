@@ -1,6 +1,6 @@
 """녹화 대본(.tape) 고정 시험(F72).
 
-각 장(ch01~ch07, ch13)의 대본 하나가 있고, 대본 안의 실행 명령이 다음을 지키는지 검사한다.
+각 장(ch01~ch07, ch09, ch13, ch15)에 계획된 대본이 있고, 대본 안의 실행 명령이 다음을 지키는지 검사한다.
 - `uv run mie …` 호출은 `mie.cli.build_parser()`에 있는 하위 명령과 --옵션만 쓴다(bench의 하위 명령 포함).
 - `uv run pytest …` 호출의 .py 경로는 저장소에 있다.
 - 각 대본에 mie 명령이 적어도 하나 있다(빈 검사로 통과하지 않게 한다).
@@ -14,10 +14,10 @@ import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch13", "ch15")
+CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch09", "ch13", "ch15")
 EXPECTED_TAPE_COUNTS = {
     "ch01": 1, "ch02": 1, "ch03": 1, "ch04": 1,
-    "ch05": 1, "ch06": 1, "ch07": 1, "ch13": 1, "ch15": 2,
+    "ch05": 1, "ch06": 1, "ch07": 1, "ch09": 1, "ch13": 1, "ch15": 2,
 }
 
 # 대본에서 허용하는 셸 준비·표시 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
@@ -108,6 +108,16 @@ def test_validate_mie_checks_leaf_subcommand_options():
     errs = []
     _validate_mie(["bench", "gemm", "--sweep", "--size-mode", "llc"], errs, ["t.tape", "mie"])
     assert not errs, f"올바른 두 단계 명령이 오류로 잡혔다: {errs}"
+
+
+def test_each_chapter_has_exactly_one_tape():
+    """대본이 하나인 기존 장의 개수를 고정하고, 다중 대본 장은 아래 시험이 검사한다."""
+    tapes = chapter_tapes()
+    chapters = tuple(c for c in CHAPTERS if EXPECTED_TAPE_COUNTS[c] == 1)
+    missing = [c for c in chapters if c not in tapes]
+    assert not missing, f"대본 없음: {missing}"
+    dup = {c: [p.name for p in tapes[c]] for c in chapters if len(tapes[c]) > 1}
+    assert not dup, f"장당 대본 하나가 아니다: {dup}"
 
 
 def test_chapter_tape_counts_match_the_public_plan():

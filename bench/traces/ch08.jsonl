@@ -1,0 +1,4 @@
+{"generator": "mie trace make", "version": 1, "seed": 0, "rate": 2.0, "n": 3, "len_dist": "fixed", "prompt_len": 2}
+{"id": 0, "arrival": 0.0, "output_len": 1, "prompt_ids": [1, 2]}
+{"id": 1, "arrival": 0.1, "output_len": 2, "prompt_ids": [3, 4]}
+{"id": 2, "arrival": 0.2, "output_len": 1, "prompt_ids": [5, 6]}

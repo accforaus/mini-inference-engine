@@ -17,6 +17,8 @@
   : ch06 레코드 표(kind)
 5. 01-llm-inference.md @ f3d0a2fbd6df9e1615a3aca7d89b6f1a4826ed93
   : ch16 레코드 표(kind, 열 이름). 옮긴 시각: 2026-12-19(티켓 F155).
+6. 01-llm-inference.md @ 71fa302e87d9086e58d55e727340f74a77ec2ed6
+  : ch09 레코드 표(kind 열)
 
 옮긴 시각: 2026-12-15 (lab 브랜치 lab-record-ids, 티켓 F69 수정 1).
 
@@ -189,3 +191,15 @@
 | `ch14-index-build-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 패턴별 어휘 색인 구축 시간 | CPU |
 | `ch14-json-valid-rate-smollm2-135m-cpu` | measured | 표 레코드(S14). 스키마 요청별 JSON 형식 일치율. 변환 규칙 확인 후 측정 | CPU |
 | `ch14-tpot-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 제약 유무별 TPOT | CPU |
+
+## series 01 문서 ch09 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch09-waste-contig-vs-paged-model` | computed | 표 레코드(S14). 길이 분포별 낭비 기댓값. 연속 할당은 reserved와 internal을 나눠 내고, 블록 할당은 블록 내부 빈칸을 낸다 | 계산 |
+| `ch09-max-concurrency-smollm2-135m-cpu` | measured | 표 레코드(S14). 같은 예산에서 최대 동시 요청 수 | CPU |
+| `ch09-waste-vs-blocksize-cpu` | measured | 표 레코드(S14). 할당기 통계로 본 낭비율(분류별) | CPU |
+| `ch09-step-latency-vs-blocksize-smollm2-135m-cpu` | measured | 표 레코드(S14). 블록 크기별 단계 지연 | CPU |
+| `ch09-cow-blocks-cpu` | measured | 표 레코드(S14). 샘플 수별 사용 블록 수 | CPU |
+| `ch09-serving-paged-qwen3-8b-gpu` | measured | 표 레코드(S14). ch08 실험에 paged 추가 | **GPU** |
+| `ch09-sim-example-illustrative` | illustrative | 표 레코드(S14). 시뮬레이터 기본 시나리오 | 계산 |

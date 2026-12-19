@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from mie.config import ModelConfig
-from mie.model.attention import attention_cached, attention_cached_positions, attention_naive
+from mie.model.attention import attention_cached, attention_cached_positions, attention_naive, attention_paged
 from mie.model.layers import RMSNorm, SwiGLU, apply_rope, rope_cos_sin
 
 __all__ = ["Transformer"]
@@ -173,7 +173,11 @@ class _Block(nn.Module):
             k = apply_rope(k, cos, sin)
             if cache is not None:
                 k_all, v_all = cache.append(layer, k, v)
-                attn = attention_cached(q, k_all, v_all, q_start=start_pos)
+                if hasattr(cache, "k_pool") and hasattr(cache, "v_pool") and hasattr(cache, "block_table"):
+                    attn = attention_paged(q, cache.k_pool[layer], cache.v_pool[layer],
+                                           block_table=cache.block_table, q_start=start_pos)
+                else:
+                    attn = attention_cached(q, k_all, v_all, q_start=start_pos)
             else:
                 attn = attention_naive(q, k, v, causal=True)
         attn = attn.transpose(1, 2).reshape(batch, seq, cfg.num_attention_heads * cfg.head_dim)

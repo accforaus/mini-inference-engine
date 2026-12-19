@@ -1,6 +1,6 @@
 """README 「챕터 태그」 표 고정(티켓 F76).
 
-표는 ch00~ch07, ch10~ch11, ch13~ch15, ch16 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
+표는 ch00~ch07, ch09~ch11, ch13~ch16 행으로 준비 상태를 담는다. 각 행은 태그 칸(「태그 전」), 장 이름,
 실습 명령, 녹화 대본 경로를 가진다. 실습 명령은 실제 CLI와 같은지 이 파일이 고정한다:
 
 - 「mie …」 명령은 mie.cli.build_parser()의 하위 명령과 --옵션으로 오류 없이 해석된다.
@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch09", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -194,6 +194,12 @@ README_ROW_COMMANDS = {
         "mie eval ppl --threads 4 --lengths 32,64",
         "pytest tests/ -k ch15",
     ],
+    "ch09": [
+        "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
+        "mie kv-sim --scenario fork --samples 4",
+        "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -279,6 +285,11 @@ README_ONLY = [
     "mie serve --http --metrics --port 8000",
     "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
     "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
+    # ch09는 F160에서 .github/workflows/ci.yml을 고치지 않는 예외로 남긴다.
+    "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
+    "mie kv-sim --scenario fork --samples 4",
+    "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는

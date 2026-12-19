@@ -715,3 +715,61 @@ command = "mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none --k
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
 note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 length 64·128에서 full/none은 accuracy=1.0(2/2)이고 window·sink-window는 accuracy=0.0(0/2)이다. 재측정 조건은 cases=2, original-context=32, window=16, sinks=2다. 길이 256의 window·sink-window accuracy는 측정하지 않았다. 증거는 ~/tmp/kb-F154-fix1/passkey-policy-record.json이다."
+
+# --- ch09 (series 01 문서 ch09 레코드 표) ---
+
+[[record]]
+id = "ch09-waste-contig-vs-paged-model"
+kind = "computed"
+command = "mie kv-sim --scenario waste --samples 4 --lengths 4,8,12 --max-length 16 --current-length 4 --block-size 4 --table-out ch09_waste_model.json"
+unit = "token"
+columns = ["samples", "length", "max_length", "current_length", "reserved", "internal", "external", "paged_internal"]
+note = "계산. --lengths로 길이 분포를 나누어 각 길이에 samples개를 반복한 reserved·internal·external과 paged 마지막 블록 내부 빈칸을 낸다. 각 행은 그 길이의 집계값이다."
+
+[[record]]
+id = "ch09-max-concurrency-smollm2-135m-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB --table-out ch09_max_concurrency.json"
+unit = "request"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(CPU) 진입점. 연속 할당에서 같은 KV 예산의 최대 동시 요청 수를 요약 표로 낸다. paged 비교는 README의 paged 명령으로 같은 예산에서 반복한다."
+
+[[record]]
+id = "ch09-waste-vs-blocksize-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --table-out ch09_waste_blocksize.json"
+unit = "token"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(CPU) 진입점. paged 블록 크기 16에서 낭비 분류를 요약 표로 낸다. 다른 블록 크기는 --block-size를 바꾼 같은 명령으로 반복해 측정한다."
+
+[[record]]
+id = "ch09-step-latency-vs-blocksize-smollm2-135m-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 4 --block-size 8 --block-size 16 --kv-budget 256MiB --step-latency --warmup 1 --repeat 3 --table-out ch09_step_latency.json"
+unit = "s"
+columns = ["block_size", "position", "n", "median", "max"]
+note = "실측(CPU). 반복된 --block-size로 paged 재생을 돌리고 생성 위치별 단계 지연을 표로 낸다. 한 iteration의 batch 지연을 활성 요청의 다음 생성 위치에 표본으로 기록하며, max는 표본이 적은 경우의 최댓값이다."
+
+[[record]]
+id = "ch09-cow-blocks-cpu"
+kind = "measured"
+command = "mie kv-sim --scenario cow-blocks --samples 4 --table-out ch09_cow_blocks.json"
+unit = "block"
+columns = ["samples", "independent_blocks", "used_blocks"]
+note = "CPU에서 CoW 공유 시뮬레이터의 할당기 상태를 실행해 샘플 수별 사용 블록 수를 측정한다. independent_blocks는 각 원본·fork 표가 공유 없이 각각 블록을 보유할 때의 기준 블록 수이고, used_blocks는 fork 후 할당기에 참조가 남은 실제 물리적 블록 수다. 실제 모델 샘플링의 측정값은 만들지 않는다."
+
+[[record]]
+id = "ch09-serving-paged-qwen3-8b-gpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --model Qwen/Qwen3-8B --device cuda --dtype bf16 --table-out ch09_serving_paged_gpu.json"
+unit = "req/s"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(GPU) 진입점. paged Qwen3-8B를 GPU에서 실행한 요약 표를 낸다. 빈 GPU 조건에서 한 번 돌리고 CPU로 대체하지 않는다."
+
+[[record]]
+id = "ch09-sim-example-illustrative"
+kind = "illustrative"
+command = "mie kv-sim --scenario fork --samples 4 --table-out ch09_sim_example.json"
+unit = "block"
+columns = ["event", "sample", "block_table", "refcount", "free_blocks"]
+note = "설명용 fork 시나리오. 기본 블록 표와 참조 횟수를 표 JSON으로 낸다. 녹화나 측정값 생성은 이 레코드에 포함하지 않는다."

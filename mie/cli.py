@@ -3,7 +3,9 @@
 import argparse
 import json
 import re
+import statistics
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from bench import sysinfo
@@ -1560,6 +1562,305 @@ def _cmd_generate_impl(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_byte_size(value: str) -> int:
+    """``1B``·``1KiB``·``256MiB`` 같은 양의 정수 바이트 값을 읽는다."""
+    match = re.fullmatch(
+        r"\s*(\d+(?:\.\d*)?|\.\d+)\s*([A-Za-z]*)\s*", value
+    )
+    if match is None:
+        raise ValueError(f"바이트 크기가 아니다: {value!r}")
+    units = {
+        "": 1, "b": 1,
+        "kb": 1000, "mb": 1000**2, "gb": 1000**3,
+        "kib": 1024, "mib": 1024**2, "gib": 1024**3,
+    }
+    unit = match.group(2).lower()
+    if unit not in units:
+        raise ValueError(f"지원하지 않는 바이트 단위다: {match.group(2)!r}")
+    try:
+        amount = Decimal(match.group(1)) * units[unit]
+    except InvalidOperation as error:
+        raise ValueError(f"바이트 크기를 읽을 수 없다: {value!r}") from error
+    if amount <= 0 or amount != amount.to_integral_value():
+        raise ValueError(f"바이트 크기는 1 이상의 정수여야 한다: {value!r}")
+    return int(amount)
+
+
+def _cmd_serve_ch09(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_serve_ch09_impl(args)
+
+
+def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
+    import torch
+
+    from bench.workload import load_trace
+    from mie.engine.offline import replay_offline
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    if args.dtype is None:
+        args.dtype = "fp32"
+    if args.device is None:
+        args.device = "cpu"
+    if not args.offline:
+        args.parser.error("지금은 --offline만 지원한다")
+    block_sizes = args.block_size if args.block_size is not None else [16]
+    if not block_sizes or any(value < 1 for value in block_sizes):
+        args.parser.error(f"--block-size는 1 이상이어야 한다(받은 것: {block_sizes})")
+    if len(set(block_sizes)) != len(block_sizes):
+        args.parser.error("--block-size에 같은 값이 반복되면 안 된다")
+    if args.step_latency:
+        if args.kv != "paged":
+            args.parser.error("--step-latency는 --kv paged와 함께 써야 한다")
+        if args.table_out is None:
+            args.parser.error("--step-latency는 --table-out과 함께 써야 한다")
+        if args.warmup < 0 or args.repeat < 1:
+            args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 한다")
+    elif len(block_sizes) != 1:
+        args.parser.error("여러 --block-size는 --step-latency와 함께만 쓸 수 있다")
+    if args.table_out is not None:
+        try:
+            report.table_path(args.table_out)
+        except ValueError as error:
+            print(f"오류: {error}", file=sys.stderr)
+            return 1
+    try:
+        document = load_trace(args.trace)
+        budget = _parse_byte_size(args.kv_budget)
+        requests = [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in document["requests"]
+        ]
+    except (OSError, TypeError, ValueError) as error:
+        args.parser.error(f"트레이스 또는 KV 예산을 읽을 수 없다: {error}")
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
+    try:
+        model, cfg, _tokenizer = _load_engine_and_tokenizer(
+            args.model, args.dtype, args.device
+        )
+    except Exception as error:
+        args.parser.error(f"모델을 읽을 수 없다: {error}")
+    meta = thread_metadata(args.threads)
+    per_token = kv_bytes_per_token(
+        layers=cfg.num_hidden_layers,
+        kv_heads=cfg.num_key_value_heads,
+        head_dim=cfg.head_dim,
+        dtype=args.dtype,
+    )
+    if args.step_latency:
+        samples: dict[tuple[int, int], list[float]] = {}
+        for block_size in block_sizes:
+            for run in range(args.warmup + args.repeat):
+                requests = [
+                    Request(
+                        int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                        int(row["output_len"]),
+                    )
+                    for row in document["requests"]
+                ]
+                scheduler = ContinuousScheduler(
+                    max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
+                    block_size=block_size, kv=args.kv,
+                )
+                try:
+                    result = replay_offline(
+                        model, requests, scheduler, kv=args.kv,
+                        block_size=block_size, kv_budget=budget,
+                    )
+                except (TypeError, ValueError, RuntimeError) as error:
+                    args.parser.error(str(error))
+                if run < args.warmup:
+                    continue
+                for timing in result["step_timings"]:
+                    for position in timing["positions"].values():
+                        samples.setdefault((block_size, position), []).append(
+                            timing["duration_s"]
+                        )
+        rows = []
+        for block_size, position in sorted(samples):
+            values = samples[(block_size, position)]
+            rows.append([
+                block_size, position, len(values), statistics.median(values), max(values),
+            ])
+        if not rows:
+            args.parser.error("단계 지연 표본이 없다")
+        table = {
+            "columns": [
+                {"name": "block_size", "unit": "token"},
+                {"name": "position", "unit": "token"},
+                {"name": "n", "unit": "count"},
+                {"name": "median", "unit": "s"},
+                {"name": "max", "unit": "s"},
+            ],
+            "rows": rows,
+            "meta": meta,
+        }
+        _emit_table(args.parser, table, args.table_out)
+        return 0
+    scheduler = ContinuousScheduler(
+        max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
+        block_size=block_sizes[0], kv=args.kv,
+    )
+    try:
+        result = replay_offline(
+            model, requests, scheduler, kv=args.kv,
+            block_size=block_sizes[0], kv_budget=budget,
+        )
+    except (TypeError, ValueError, RuntimeError) as error:
+        args.parser.error(str(error))
+
+    for row in result["requests"]:
+        print(
+            f"req={row['id']} arrival={row['arrival']:.6f} start={row['start']:.6f} "
+            f"first_token={row['first_token']:.6f} finish={row['finish']:.6f} "
+            f"e2e={row['e2e']:.6f} ttft={row['ttft']:.6f} tokens={row['tokens']}"
+        )
+    summary = result["summary"]
+    keys = (
+        "n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
+        "p95_ttft_s", "utilization", "iterations", "max_concurrency",
+        "preemptions", "reserved", "internal", "external", "paged_internal", "kv",
+    )
+    print("\t".join(keys))
+    print("\t".join(str(summary[key]) for key in keys))
+    if args.table_out is not None:
+        columns = [{"name": key} for key in keys]
+        rows = [[summary[key] for key in keys]]
+        try:
+            report.write_table(args.table_out, columns, rows, meta)
+        except (OSError, ValueError) as error:
+            print(f"오류: {error}", file=sys.stderr)
+            return 1
+    output = dict(summary)
+    output["meta"] = meta
+    print(json.dumps(output, ensure_ascii=False))
+    return 0
+
+
+def _kv_sim_table(args: argparse.Namespace) -> dict:
+    if args.samples < 1:
+        raise ValueError(f"--samples는 1 이상이어야 하다(받은 것: {args.samples})")
+    if args.block_size < 1:
+        raise ValueError(f"--block-size는 1 이상이어야 하다(받은 것: {args.block_size})")
+
+    if args.scenario == "cow-blocks":
+        from mie.kv.block_table import BlockTable
+        from sim.paged_kv import create_pool, fork_sequence
+
+        columns = [
+            {"name": "samples"}, {"name": "independent_blocks"},
+            {"name": "used_blocks"},
+        ]
+        rows = []
+        pool_size = max(4, args.samples + 1)
+        for sample_count in range(1, args.samples + 1):
+            pool = create_pool(pool_size, args.block_size)
+            table = BlockTable(pool, args.block_size)
+            forks = []
+            try:
+                table.append()
+                for _ in range(sample_count - 1):
+                    forks.append(fork_sequence(pool, table))
+                independent_blocks = len(table.block_ids) + sum(
+                    len(forked.block_ids) for forked in forks
+                )
+                used_blocks = len(pool.usage())
+                rows.append([sample_count, independent_blocks, used_blocks])
+            finally:
+                for forked in forks:
+                    forked.free()
+                table.free()
+        return {"columns": columns, "rows": rows}
+
+    if args.scenario == "waste":
+        from sim.paged_kv import fragmentation_stats
+
+        if args.lengths is not None and args.length is not None:
+            raise ValueError("--length와 --lengths는 함께 쓸 수 없다")
+        if args.lengths is not None:
+            lengths = _parse_seq_list(args.lengths)
+        else:
+            lengths = [8 if args.length is None else args.length]
+        if any(length < 0 for length in lengths):
+            raise ValueError("--length와 --lengths는 0 이상의 정수 목록이어야 한다")
+        columns = [
+            {"name": "samples"}, {"name": "length", "unit": "token"},
+            {"name": "max_length", "unit": "token"},
+            {"name": "current_length", "unit": "token"},
+            {"name": "reserved", "unit": "token"},
+            {"name": "internal", "unit": "token"},
+            {"name": "external", "unit": "token"},
+            {"name": "paged_internal", "unit": "token"},
+        ]
+        rows = []
+        for length in lengths:
+            maximum = length if args.max_length is None else args.max_length
+            current = length if args.current_length is None else args.current_length
+            if maximum < length:
+                raise ValueError("--max-length는 모든 --length보다 크거나 같다")
+            if not 0 <= current <= length:
+                raise ValueError("--current-length는 각 길이의 0부터 길이 사이여야 한다")
+            stats = fragmentation_stats(
+                [length] * args.samples, args.block_size,
+                max_lengths=[maximum] * args.samples,
+                current_lengths=[current] * args.samples,
+            )
+            rows.append([
+                args.samples, length, maximum, current, stats["reserved"],
+                stats["internal"], stats["external"], stats["paged_internal"],
+            ])
+        return {"columns": columns, "rows": rows}
+
+    from mie.kv.block_table import BlockTable
+    from sim.paged_kv import create_pool, fork_sequence
+
+    pool = create_pool(max(4, args.samples + 1), args.block_size)
+    table = BlockTable(pool, args.block_size)
+    table.append()
+    forks = []
+    rows = []
+    try:
+        block_ids = table.block_ids
+        rows.append([
+            "before", 0, ",".join(str(value) for value in block_ids),
+            pool.refcount(block_ids[0]), pool.free_count,
+        ])
+        for sample in range(1, args.samples + 1):
+            forked = fork_sequence(pool, table)
+            forks.append(forked)
+            forked_ids = forked.block_ids
+            rows.append([
+                "fork", sample, ",".join(str(value) for value in forked_ids),
+                pool.refcount(forked_ids[0]), pool.free_count,
+            ])
+    finally:
+        for forked in forks:
+            forked.free()
+        table.free()
+    columns = [
+        {"name": "event"}, {"name": "sample"}, {"name": "block_table"},
+        {"name": "refcount"}, {"name": "free_blocks"},
+    ]
+    return {"columns": columns, "rows": rows}
+
+
+def _cmd_kv_sim(args: argparse.Namespace) -> int:
+    try:
+        table = _kv_sim_table(args)
+        _emit_table(args.parser, table, args.table_out)
+    except (OSError, TypeError, ValueError) as error:
+        args.parser.error(str(error))
+    return 0
+
+
 def _cmd_attn_dump(args: argparse.Namespace) -> int:
     """한 레이어·한 Q 헤드의 인과 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다."""
     import torch
@@ -1720,6 +2021,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.offline == args.http:
         args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
     if args.offline:
+        # ch09는 KV 예산과 블록 크기로 연속·paged 재생을 요청한다. ch10은
+        # prefix cache·chunked prefill 옵션을 사용하고 ch16은 --http를 사용한다.
+        if args.kv_budget is not None or args.step_latency or args.block_size is not None:
+            return _cmd_serve_ch09(args)
         return _cmd_serve_offline(args)
     return _cmd_serve_http(args)
 
@@ -2187,13 +2492,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8000, help="포트(기본 8000)")
     p.add_argument("--trace", default=None, help="JSONL 트레이스 경로(--offline에 필요)")
     p.add_argument("--kv", choices=["paged", "contiguous"], default="paged",
-                   help="KV 캐시 방식. contiguous는 ch09 의존이라 ch10 라벨에서 종료 코드 2로 막는다")
+                   help="KV 캐시 방식. ch09는 contiguous·paged를 사용하고 ch10은 paged만 지원한다")
     p.add_argument("--prefix-cache", action="store_true",
                    help="공통 앞부분 블록 재사용(ch10 prefix cache)")
     p.add_argument("--chunked-prefill", action="store_true",
                    help="긴 prefill을 토큰 예산 조각으로 나누다(ch10)")
     p.add_argument("--token-budget", type=int, default=None,
                    help="단계당 토큰 예산(--chunked-prefill과 함께 써야 한다)")
+    p.add_argument("--block-size", type=int, action="append", default=None,
+                   help="paged 블록의 토큰 수. ch09의 --step-latency에서는 반복할 수 있다")
+    p.add_argument("--kv-budget", default=None,
+                   help="ch09 KV 예산(예: 1B, 1KiB, 256MiB)")
+    p.add_argument("--step-latency", action="store_true",
+                   help="ch09 블록 크기별 생성 위치의 실측 단계 지연 표")
+    p.add_argument("--warmup", type=int, default=0,
+                   help="ch09 --step-latency에서 기록하지 않고 돌릴 반복 수")
+    p.add_argument("--repeat", type=int, default=1,
+                   help="ch09 --step-latency에서 기록할 반복 수")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default=None,
                    help="연산 dtype. --offline 전용(기본 fp32). --http에는 줄 수 없다")
@@ -2253,6 +2569,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_loadgen, parser=p)
+    p = sub.add_parser("kv-sim", help="paged KV fork·단편화 시나리오를 표로 낸다", allow_abbrev=False)
+    p.add_argument("--scenario", choices=["fork", "waste", "cow-blocks"], required=True)
+    p.add_argument("--samples", type=int, required=True, help="시나리오 표본 수")
+    p.add_argument("--length", type=int, default=None, help="waste 시나리오의 최종 길이(기본값 8)")
+    p.add_argument("--lengths", default=None,
+                   help="waste 시나리오의 길이 분포(쉼표로 끊은 정수 목록). --length와 함께 쓰지 않는다")
+    p.add_argument("--max-length", type=int, default=None,
+                   help="waste 시나리오의 최대 예약 길이(기본값은 각 length)")
+    p.add_argument("--current-length", type=int, default=None,
+                   help="waste 시나리오의 현재 길이(기본값은 length)")
+    p.add_argument("--block-size", type=int, default=4, help="시뮬레이터 블록 크기")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_kv_sim, parser=p)
     return parser
 
 

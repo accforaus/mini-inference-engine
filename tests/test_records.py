@@ -1,6 +1,6 @@
 """증거 레코드 진입점 표(bench/records.toml) 검사.
 
-장 태그 기준의 설계 메모(3.6절 ch01, 4.6절 ch02, 5.4절 ch03, 6.6절 ch04)와
+장 태그 기준의 설계 메모(3.6절 ch01, 4.6절 ch02, 5.4절 ch03, 6.6절 ch04, ch09)와
 ch06 레코드 표에 나오는 레코드 id 전부가 표에 있어야 한다(빠짐 0, 남음 0, 중복 0).
 각 행은 id, kind, 명령, 단위, 출력 열을 가진다. 명령이 아직 없는 레코드는 명령을
 "없음"으로 적는다.
@@ -31,7 +31,7 @@ NO_COMMAND = "없음"
 
 # 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
 # ch05 6개, ch06 레코드 표 7개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개, ch13 8개,
-# 시리즈 문서 ch14 레코드 표 4개, ch16 레코드 표 3개. MEMO_IDS 총 78개, F149_IDS 2개.
+# 시리즈 문서 ch14 레코드 표 4개, ch16 레코드 표 3개, ch15 5개, ch09 7개. MEMO_IDS 총 90개, F149_IDS 2개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -117,6 +117,13 @@ MEMO_IDS = [
     "ch15-ppl-vs-length-smollm2-135m-cpu",
     "ch15-kv-bytes-policy-smollm2-135m-cpu",
     "ch15-passkey-policy-smollm2-135m-cpu",
+    "ch09-waste-contig-vs-paged-model",
+    "ch09-max-concurrency-smollm2-135m-cpu",
+    "ch09-waste-vs-blocksize-cpu",
+    "ch09-step-latency-vs-blocksize-smollm2-135m-cpu",
+    "ch09-cow-blocks-cpu",
+    "ch09-serving-paged-qwen3-8b-gpu",
+    "ch09-sim-example-illustrative",
 ]
 
 # F149 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.
@@ -389,6 +396,32 @@ def test_f78_records_have_commands():
     records = {r["id"]: r for r in _load()["record"]}
     for rid in F78_IDS:
         assert records[rid]["command"] != NO_COMMAND, f"{rid}: 명령이 아직 '없음'이다"
+
+
+def test_ch09_r1_records_have_executable_commands_and_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    step = records["ch09-step-latency-vs-blocksize-smollm2-135m-cpu"]
+    assert step["command"] != NO_COMMAND
+    assert shlex.split(step["command"])[0] == "mie"
+    assert "--step-latency" in shlex.split(step["command"])
+    assert step["columns"] == ["block_size", "position", "n", "median", "max"]
+    waste = records["ch09-waste-contig-vs-paged-model"]
+    assert "--lengths" in shlex.split(waste["command"])
+    assert waste["columns"] == [
+        "samples", "length", "max_length", "current_length", "reserved",
+        "internal", "external", "paged_internal",
+    ]
+
+
+def test_ch09_cow_blocks_record_command_and_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    record = records["ch09-cow-blocks-cpu"]
+    assert record["kind"] == "measured"
+    assert record["command"] == (
+        "mie kv-sim --scenario cow-blocks --samples 4 "
+        "--table-out ch09_cow_blocks.json"
+    )
+    assert record["columns"] == ["samples", "independent_blocks", "used_blocks"]
 
 
 def _manual_softmax(logits: list[float], temperature: float) -> list[float]:
