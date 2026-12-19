@@ -1,10 +1,12 @@
 """ch13 양자화 시험: RTN 정의, 그룹·축, 역양자화 위치, eval, CLI.
 
 sim/quantization.py의 순수 Python 기준 구현과 mie/quantization.py(torch)를 대조하고,
-K/V 스케일 축 바꾸기 대조, QuantizedTransformer의 1회 역양자화, mie quantize·eval ppl·
+K/V 스케일 축 바꾸기 대조, QuantizedTransformer의 int8 저장과 순전파 역양자화,
+QuantizedKVCache의 int8 저장·실제 바이트 보고, mie quantize·eval ppl·
 generate 확장(--weights, --kv-dtype)의 성공·실패 경로를 고정한다.
 """
 
+import gc
 import json
 import math
 import subprocess
@@ -242,8 +244,45 @@ def test_torch_quantize_rtn_matches_sim_and_types():
         assert restored.dtype == x.dtype and restored.shape == x.shape
         assert restored.reshape(-1).tolist() == pytest.approx(sim["dequantized"])
         err = quant_error(x, restored)
-        assert torch.allclose(err, restored.float() - x.float())
-        assert err.reshape(-1).tolist() == pytest.approx(sim["error"], abs=1e-5)
+        # float32 역양자화 값을 기준으로 기대 오차를 계산한다(sim은 Python float64다).
+        expected_err = restored.float() - x.float()
+        assert torch.equal(err, expected_err)
+        assert err.reshape(-1).tolist() == pytest.approx(
+            expected_err.reshape(-1).tolist(), rel=1e-9, abs=1e-12)
+
+
+def test_torch_and_sim_quant_error_exact_values_strict():
+    from mie.quantization import quant_error
+    from sim.quantization import quant_error as sim_quant_error
+
+    original = [1.0, 2.0, 4.0]
+    reconstructed = [1.5, 1.0, 3.25]
+    expected = [0.5, -1.0, -0.75]
+    assert sim_quant_error(original, reconstructed) == expected
+    err = quant_error(torch.tensor(original), torch.tensor(reconstructed))
+    assert err.tolist() == expected
+    assert err.tolist() == pytest.approx(expected, rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_torch_and_sim_reject_nonfinite_inputs(bad):
+    from mie.quantization import quant_error, quantize_rtn
+    from sim.quantization import quant_error as sim_quant_error
+    from sim.quantization import quantize_rtn as sim_quantize
+
+    for scheme in ("symmetric", "asymmetric"):
+        with pytest.raises(ValueError):
+            quantize_rtn(torch.tensor([1.0, bad, 2.0]), group_size=2, scheme=scheme)
+        with pytest.raises(ValueError):
+            sim_quantize([1.0, bad, 2.0], group_size=2, scheme=scheme)
+    with pytest.raises(ValueError):
+        quant_error(torch.tensor([1.0, bad]), torch.tensor([1.0, 2.0]))
+    with pytest.raises(ValueError):
+        quant_error(torch.tensor([1.0, 2.0]), torch.tensor([1.0, bad]))
+    with pytest.raises(ValueError):
+        sim_quant_error([1.0, bad], [1.0, 2.0])
+    with pytest.raises(ValueError):
+        sim_quant_error([1.0, 2.0], [1.0, bad])
 
 
 def test_torch_asymmetric_zero_point_sign_and_boundaries():
@@ -323,11 +362,36 @@ def test_quantize_state_dict_preserves_shared_embedding_object():
     assert d["lm_head.weight"].shape == weights["lm_head.weight"].shape
 
 
-def test_quantized_transformer_dequantizes_once_at_init(monkeypatch):
+def _storage_bytes(tensors):
+    seen = set()
+    total = 0
+    for tensor in tensors:
+        if id(tensor) in seen:
+            continue
+        seen.add(id(tensor))
+        total += tensor.numel() * tensor.element_size()
+    return total
+
+
+def _quantized_tensors(state):
+    for qt in state.values():
+        yield qt.q
+        yield qt.scale
+        if qt.zero_point is not None:
+            yield qt.zero_point
+
+
+def test_quantized_transformer_stores_only_quantized_and_dequantizes_in_forward(monkeypatch):
+    from mie.cost.memory import weight_bytes
     from mie.model import quantized as qmod
+    from mie.quantization import quantized_weight_bytes
 
     cfg = tiny_cfg()
     weights = tiny_weights(cfg)
+    unique = len({id(w) for w in weights.values()})
+    reference_state = qmod.quantize_state_dict(weights, scheme="symmetric", group_size=4)
+    reference = Transformer(
+        cfg, qmod.dequantize_state_dict(reference_state)).eval()
     calls = {"n": 0}
     original = qmod.QuantizedTensor.dequantize
 
@@ -337,19 +401,33 @@ def test_quantized_transformer_dequantizes_once_at_init(monkeypatch):
 
     monkeypatch.setattr(qmod.QuantizedTensor, "dequantize", counting)
     model = qmod.QuantizedTransformer(cfg, weights, scheme="symmetric", group_size=4).eval()
-    unique = len({id(w) for w in weights.values()})
-    assert calls["n"] == unique
+    assert calls["n"] == 0  # 초기화 때 역양자화하지 않는다
+    del weights
+    gc.collect()
+
     assert model.cfg == cfg and model.dtype == torch.float32 and model.device.type == "cpu"
+    assert not hasattr(model, "model")
+    assert list(model.parameters()) == [] and list(model.buffers()) == []
+    state = model._quantized
+    for qt in state.values():
+        assert qt.q.dtype == torch.int8
+        assert qt.scale.dtype == torch.float32
+        assert qt.zero_point is None or qt.zero_point.dtype == torch.int32
+    retained = _storage_bytes(_quantized_tensors(state))
+    assert retained == quantized_weight_bytes(cfg, scheme="symmetric", group_size=4)
+    assert retained < weight_bytes(cfg, dtype="fp32")
+
     ids = torch.tensor([[1, 2, 3]])
     with torch.no_grad():
         a = model(ids)
+        mid = _storage_bytes(_quantized_tensors(state))
         b = model.forward(ids)
-    assert calls["n"] == unique  # 순전파는 다시 역양자화하지 않는다
+        expected = reference(ids)
+    assert calls["n"] == 2 * unique  # 순전파마다 임시로 역양자화한다
+    assert mid == retained and _storage_bytes(_quantized_tensors(state)) == retained
     assert a.shape == (1, 3, cfg.vocab_size)
     assert torch.equal(a, b)
-    assert model.model.embed_weight.shape == (cfg.vocab_size, cfg.hidden_size)
-    # dequantize된 가중치는 양자화 오차를 가진 값이다(원본 그대로가 아니다).
-    assert not torch.equal(model.model.embed_weight, weights["model.embed_tokens.weight"])
+    assert torch.equal(a, expected)
 
 
 # --- mie/kv_quant.py ---
@@ -419,39 +497,67 @@ def test_error_bound_per_axis():
         assert bool((err <= bound.expand_as(err)).all())
 
 
-def test_quantized_kv_cache_bytes_and_views():
-    from mie.kv.contiguous import ContiguousKVCache
+def _kv_cache_storage_tensors(cache):
+    for chunks in (*cache._k, *cache._v):
+        for q, scale in chunks:
+            yield q
+            yield scale
+
+
+def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     from mie.kv_quant import QuantizedKVCache, dequantize_k, dequantize_v, quantize_k, quantize_v
 
     cfg = tiny_cfg()
     cache = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=10)
     assert cache.impl == "prealloc"
     assert cache.seq_len == 0 and cache.device.type == "cpu"
+    assert cache.nbytes == cache.allocated_bytes == 0
+
     k = torch.randn(1, cfg.num_key_value_heads, 3, cfg.head_dim)
     v = torch.randn(1, cfg.num_key_value_heads, 3, cfg.head_dim)
     out_k, out_v = cache.append(0, k, v)
     assert out_k.shape == k.shape and out_v.shape == v.shape
     assert cache.seq_len == 3
-    expected_k = dequantize_k(quantize_k(k, axis="channel")[0], quantize_k(k, axis="channel")[1], axis="channel")
-    expected_v = dequantize_v(quantize_v(v, axis="token")[0], quantize_v(v, axis="token")[1], axis="token")
-    torch.testing.assert_close(out_k, expected_k)
-    torch.testing.assert_close(out_v, expected_v)
+    qk, sk = quantize_k(k, axis="channel")
+    qv, sv = quantize_v(v, axis="token")
+    torch.testing.assert_close(out_k, dequantize_k(qk, sk, axis="channel", dtype=torch.float32))
+    torch.testing.assert_close(out_v, dequantize_v(qv, sv, axis="token", dtype=torch.float32))
 
     k2 = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim)
     v2 = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim)
-    out_k2, _ = cache.append(0, k2, v2)
-    full_k = torch.cat([k, k2], dim=2)
-    qk, sk = quantize_k(full_k, axis="channel")
-    torch.testing.assert_close(out_k2, dequantize_k(qk, sk, axis="channel"))
+    out_k2, out_v2 = cache.append(0, k2, v2)
+    assert cache.seq_len == 4
+    # 스트리밍 청크마다 양자화한다: 이전 토큰 청크는 그대로고 새 토큰은 새 청크 양자화와 같다.
+    torch.testing.assert_close(out_k2[:, :, :3], out_k)
+    torch.testing.assert_close(out_v2[:, :, :3], out_v)
+    qk2, sk2 = quantize_k(k2, axis="channel")
+    qv2, sv2 = quantize_v(v2, axis="token")
+    torch.testing.assert_close(out_k2[:, :, 3:], dequantize_k(qk2, sk2, axis="channel", dtype=torch.float32))
+    torch.testing.assert_close(out_v2[:, :, 3:], dequantize_v(qv2, sv2, axis="token", dtype=torch.float32))
 
-    assert cache.nbytes == kv_bytes_for(cfg, seq=4, batch=1, dtype="int8")
-    assert cache.allocated_bytes == kv_bytes_for(cfg, seq=10, batch=1, dtype="int8")
-    assert cache.nbytes == 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * 4
+    stored = list(_kv_cache_storage_tensors(cache))
+    assert stored
+    assert all(t.dtype in (torch.int8, torch.float32) for t in stored)
+    assert sum(t.dtype == torch.int8 for t in stored) == 2 * cfg.num_hidden_layers * 2
+    total = sum(t.numel() * t.element_size() for t in stored)
+    assert cache.nbytes == cache.allocated_bytes == total == 320
+    formula = kv_bytes_for(cfg, seq=4, batch=1, dtype="int8")
+    assert formula == 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * 4
+    assert formula == 128 and cache.nbytes > formula
+    assert not hasattr(cache, "_inner")
 
     cat = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="cat")
     cat.append(0, k, v)
     assert cat.impl == "cat" and cat.seq_len == 3
-    assert cat.nbytes == cat.allocated_bytes == kv_bytes_for(cfg, seq=3, batch=1, dtype="int8")
+    cat_total = sum(t.numel() * t.element_size() for t in _kv_cache_storage_tensors(cat))
+    assert cat.nbytes == cat.allocated_bytes == cat_total == 208
+    assert cat_total > kv_bytes_for(cfg, seq=3, batch=1, dtype="int8")
+
+    over = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=3)
+    over.append(0, k, v)
+    with pytest.raises(ValueError):
+        over.append(0, k2, v2)
+    assert over.seq_len == 3 and over.nbytes == cat_total  # 실패한 append는 저장을 바꾸지 않는다
 
     with pytest.raises(ValueError):
         QuantizedKVCache(cfg, dtype=torch.float32, impl="prealloc", max_seq=4, k_axis="bad")
@@ -756,10 +862,20 @@ def test_cli_generate_kv_dtype_report_kv_int8(monkeypatch, tmp_path, capsys):
     formula = [line for line in out if line.startswith("formula ")]
     nbytes = [line for line in out if line.startswith("nbytes ")]
     assert len(formula) == len(nbytes) == 2
+    def actual_bytes(seq):
+        # prefill 5토큰이 한 청크, 그 뒤 디코드 1토큰마다 새 청크다.
+        chunks = 1 + (seq - 5)
+        q_bytes = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * seq * cfg.head_dim
+        k_scale = cfg.num_hidden_layers * cfg.num_key_value_heads * chunks * cfg.head_dim * 4
+        v_scale = cfg.num_hidden_layers * cfg.num_key_value_heads * seq * 4
+        return q_bytes + k_scale + v_scale
+
     for seq, f_line, n_line in zip((6, 7), formula, nbytes):
-        expected = kv_bytes_for(cfg, seq=seq, batch=1, dtype="int8")
-        assert f_line == f"formula seq={seq} bytes={expected}"
+        formula_bytes = kv_bytes_for(cfg, seq=seq, batch=1, dtype="int8")
+        expected = actual_bytes(seq)
+        assert f_line == f"formula seq={seq} bytes={formula_bytes}"
         assert n_line == f"nbytes seq={seq} bytes={expected}"
+        assert expected > formula_bytes
     assert "kv_axis k=channel v=token" in out
     logit_lines = [line for line in out if line.startswith("logits_maxabs ")]
     assert len(logit_lines) == 1
@@ -769,6 +885,7 @@ def test_cli_generate_kv_dtype_report_kv_int8(monkeypatch, tmp_path, capsys):
     doc = json.loads((tmp_path / "kv_int8.json").read_text(encoding="utf-8"))
     assert [c["name"] for c in doc["columns"]] == ["seq", "nbytes"]
     assert [row[0] for row in doc["rows"]] == [6, 7]
+    assert doc["rows"] == [[6, actual_bytes(6)], [7, actual_bytes(7)]]
 
 
 def test_cli_generate_kv_dtype_without_report_runs(monkeypatch, capsys):

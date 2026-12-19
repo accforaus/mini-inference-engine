@@ -153,68 +153,83 @@ def test_quantized_weight_bytes_smaller_than_bf16_for_smollm2():
 def test_memory_plan_qwen3_8b_24gib_by_hand():
     cfg = ModelConfig.from_hf(QWEN3_8B)
     budget = 24 * 2**30
-    bf16 = memory.memory_plan(cfg, budget_bytes=budget, util=0.9, weights_dtype="bf16", kv_dtype="bf16")
-    assert bf16["weights_dtype"] == "bf16" and bf16["kv_dtype"] == "bf16"
+    bf16 = memory.memory_plan(cfg, budget, 0.9, dtype="bf16", kv_dtype="bf16")
     assert bf16["budget_bytes"] == budget
-    assert bf16["util"] == 0.9
     assert bf16["usable_bytes"] == 23_192_823_398
-    assert bf16["weight_bytes"] == 16_381_470_720
-    assert bf16["available_bytes"] == 6_811_352_678
-    assert bf16["per_token_bytes"] == 147_456
-    assert bf16["max_context"] == 40960
-    assert bf16["max_concurrent_requests"] == 1
+    assert bf16["weights_bytes"] == 16_381_470_720
+    assert bf16["activation_bytes"] == 2_013_265_920
+    assert bf16["runtime_overhead_bytes"] == 512 * 2**20
+    assert bf16["kv_bytes_per_token"] == 147_456
+    assert bf16["max_tokens"] == 28_898
+    assert bf16["kv_bytes"] == 4_261_183_488
+    assert bf16["remaining_bytes"] == 32_358
+    assert bf16["requests_by_avg_seq"] == {128: 225, 512: 56, 1024: 28, 2048: 14}
 
-    int8 = memory.memory_plan(cfg, budget_bytes=budget, util=0.9, weights_dtype="bf16", kv_dtype="int8")
-    assert int8["per_token_bytes"] == 73_728
-    assert int8["available_bytes"] == 6_811_352_678
-    assert int8["max_context"] == 40960
-    assert int8["max_concurrent_requests"] == 2
-    assert int8["max_context"] >= bf16["max_context"]
-    assert int8["max_concurrent_requests"] >= bf16["max_concurrent_requests"]
+    # kv_dtype을 주지 않으면 dtype을 따른다(ch07 계약 보존).
+    assert memory.memory_plan(cfg, budget, 0.9, dtype="bf16") == bf16
+
+    int8 = memory.memory_plan(cfg, budget, 0.9, dtype="bf16", kv_dtype="int8")
+    assert int8["usable_bytes"] == bf16["usable_bytes"]
+    assert int8["weights_bytes"] == bf16["weights_bytes"]
+    assert int8["activation_bytes"] == bf16["activation_bytes"]
+    assert int8["kv_bytes_per_token"] == 73_728
+    assert int8["max_tokens"] == 57_796
+    assert int8["kv_bytes"] == 4_261_183_488
+    assert int8["remaining_bytes"] == 32_358
+    assert int8["requests_by_avg_seq"] == {128: 451, 512: 112, 1024: 56, 2048: 28}
+
+    # fp32 가중치는 bf16의 2배이고 남는 토큰 수가 줄어든다.
+    fp32 = memory.memory_plan(cfg, budget, 0.9, dtype="fp32", kv_dtype="int8")
+    assert fp32["weights_bytes"] == 2 * bf16["weights_bytes"]
+    assert fp32["activation_bytes"] == 2 * bf16["activation_bytes"]
+    assert fp32["max_tokens"] < int8["max_tokens"]
 
 
 def test_memory_plan_boundaries_and_zero():
     cfg = ModelConfig.from_hf(QWEN3_8B)
-    weight = memory.weight_bytes(cfg, dtype="bf16")
-    below = memory.memory_plan(cfg, budget_bytes=weight - 1, util=1.0, weights_dtype="bf16", kv_dtype="bf16")
-    assert below["available_bytes"] == 0
-    assert below["max_context"] == 0 and below["max_concurrent_requests"] == 0
-    zero = memory.memory_plan(cfg, budget_bytes=weight, util=1.0, weights_dtype="bf16", kv_dtype="bf16")
-    assert zero["available_bytes"] == 0 and zero["max_context"] == 0 and zero["max_concurrent_requests"] == 0
-
+    fixed = (
+        memory.weight_bytes(cfg, dtype="bf16")
+        + memory.activation_peak_estimate(cfg, dtype="bf16")
+        + memory.RUNTIME_OVERHEAD_BYTES
+    )
     per_token = memory.kv_bytes_per_token(cfg, dtype="int8")
-    one = memory.memory_plan(cfg, budget_bytes=weight + per_token, util=1.0,
-                             weights_dtype="bf16", kv_dtype="int8")
-    assert one["available_bytes"] == per_token
-    assert one["max_context"] == 1 and one["max_concurrent_requests"] == 0
-    full = memory.memory_plan(cfg, budget_bytes=weight + per_token * cfg.max_position_embeddings,
-                              util=1.0, weights_dtype="bf16", kv_dtype="int8")
-    assert full["max_context"] == cfg.max_position_embeddings
-    assert full["max_concurrent_requests"] == 1
+    for budget in (fixed - 1, fixed):
+        plan = memory.memory_plan(cfg, budget, 1.0, dtype="bf16", kv_dtype="int8")
+        assert plan["max_tokens"] == 0 and plan["kv_bytes"] == 0 and plan["remaining_bytes"] == 0
+    exact = memory.memory_plan(cfg, fixed + 7 * per_token, 1.0, dtype="bf16", kv_dtype="int8")
+    assert exact["max_tokens"] == 7
+    assert exact["kv_bytes"] == 7 * per_token
+    assert exact["remaining_bytes"] == 0
+    short = memory.memory_plan(cfg, fixed + 7 * per_token - 1, 1.0, dtype="bf16", kv_dtype="int8")
+    assert short["max_tokens"] == 6
+    assert memory.memory_plan(cfg, 24 * 2**30, 0.0, dtype="bf16", kv_dtype="int8")["max_tokens"] == 0
 
 
 def test_memory_plan_util_monotonic_and_validation():
     cfg = ModelConfig.from_hf(QWEN3_8B)
     budget = 24 * 2**30
-    low = memory.memory_plan(cfg, budget_bytes=budget, util=0.5, weights_dtype="bf16", kv_dtype="int8")
-    high = memory.memory_plan(cfg, budget_bytes=budget, util=0.9, weights_dtype="bf16", kv_dtype="int8")
-    assert low["max_context"] <= high["max_context"]
-    assert low["available_bytes"] <= high["available_bytes"]
+    low = memory.memory_plan(cfg, budget, 0.5, dtype="bf16", kv_dtype="int8")
+    high = memory.memory_plan(cfg, budget, 0.9, dtype="bf16", kv_dtype="int8")
+    assert low["max_tokens"] <= high["max_tokens"]
+    assert low["usable_bytes"] <= high["usable_bytes"]
     # 가중치 dtype을 int8로 낮추면 남는 예산이 늘어난다.
-    w8 = memory.memory_plan(cfg, budget_bytes=budget, util=0.9, weights_dtype="int8", kv_dtype="int8")
-    assert w8["weight_bytes"] < high["weight_bytes"]
-    assert w8["available_bytes"] > high["available_bytes"]
+    w8 = memory.memory_plan(cfg, budget, 0.9, dtype="int8", kv_dtype="int8")
+    assert w8["weights_bytes"] < high["weights_bytes"]
+    assert w8["max_tokens"] > high["max_tokens"]
+    # KV int8은 같은 가중치 dtype에서 상주 토큰 수를 늘린다.
+    kv_bf16 = memory.memory_plan(cfg, budget, 0.9, dtype="bf16", kv_dtype="bf16")
+    kv_int8 = memory.memory_plan(cfg, budget, 0.9, dtype="bf16", kv_dtype="int8")
+    assert kv_int8["max_tokens"] > kv_bf16["max_tokens"]
 
+    for util in (-0.1, 1.5, True):
+        with pytest.raises(ValueError):
+            memory.memory_plan(cfg, budget, util)
     with pytest.raises(ValueError):
-        memory.memory_plan(cfg, budget_bytes=budget, util=0.0)
+        memory.memory_plan(cfg, budget, 0.9, kv_dtype="int9")
     with pytest.raises(ValueError):
-        memory.memory_plan(cfg, budget_bytes=budget, util=1.1)
-    with pytest.raises(ValueError):
-        memory.memory_plan(cfg, budget_bytes=budget, kv_dtype="int9")
+        memory.memory_plan(cfg, budget, 0.9, dtype="int9")
     with pytest.raises((TypeError, ValueError)):
-        memory.memory_plan(cfg, budget_bytes=-1, util=0.9)
-    with pytest.raises((TypeError, ValueError)):
-        memory.memory_plan(cfg, budget_bytes=budget, util=True)
+        memory.memory_plan(cfg, -1, 0.9)
 
 
 # --- mie plan CLI ---
@@ -242,12 +257,30 @@ def test_cli_plan_table_matches_memory_plan(tmp_path):
     assert rows["bf16"][1] == "bf16"
     assert rows["int8"][1] == "bf16"
     assert rows["bf16"][2] == 24 and rows["bf16"][3] == 0.9
-    assert rows["bf16"][8] == 1 and rows["int8"][8] == 2
-    assert rows["int8"][7] == 40960
+
+    # 손계산: bf16 KV는 max_context 28,898·동시 요청 0, int8 KV는 40,960·1이다.
+    assert rows["bf16"][4:9] == [
+        16_381_470_720, 4_261_215_846, 147_456, 28_898, 0,
+    ]
+    assert rows["int8"][4:9] == [
+        16_381_470_720, 4_261_215_846, 73_728, 40_960, 1,
+    ]
+
     cfg = ModelConfig.from_hf(QWEN3_8B)
-    plan = memory.memory_plan(cfg, budget_bytes=24 * 2**30, util=0.9, weights_dtype="bf16", kv_dtype="int8")
-    assert rows["int8"][4:9] == [plan["weight_bytes"], plan["available_bytes"], plan["per_token_bytes"],
-                                plan["max_context"], plan["max_concurrent_requests"]]
+    for kv in ("bf16", "int8"):
+        plan = memory.memory_plan(cfg, 24 * 2**30, 0.9, dtype="bf16", kv_dtype=kv)
+        available = max(
+            0,
+            plan["usable_bytes"] - plan["weights_bytes"]
+            - plan["activation_bytes"] - plan["runtime_overhead_bytes"],
+        )
+        assert available == plan["kv_bytes"] + plan["remaining_bytes"]
+        expected = [
+            plan["weights_bytes"], available, plan["kv_bytes_per_token"],
+            min(cfg.max_position_embeddings, plan["max_tokens"]),
+            plan["max_tokens"] // cfg.max_position_embeddings,
+        ]
+        assert rows[kv][4:9] == expected
 
 
 def test_cli_plan_same_kv_as_baseline_single_row_and_defaults(tmp_path, capsys):
@@ -263,11 +296,26 @@ def test_cli_plan_same_kv_as_baseline_single_row_and_defaults(tmp_path, capsys):
 
 def test_cli_plan_accepts_numeric_budget_and_no_config_only(tmp_path):
     env = {**__import__("os").environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
-    r = run_cli("plan", "--config", str(QWEN3_8B), "--budget", "24", "--util", "1",
+    r = run_cli("plan", "--config", str(QWEN3_8B), "--budget", "25769803776", "--util", "1",
                 "--kv-dtype", "int8", "--table-out", "plan.json", env=env)
     assert r.returncode == 0, r.stderr
     doc = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
     assert doc["rows"][0][2] == 24 and doc["rows"][0][3] == 1.0
+
+
+def test_cli_plan_without_kv_dtype_keeps_ch07_table(tmp_path):
+    env = {**__import__("os").environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
+    r = run_cli("plan", "--config", str(QWEN3_8B), "--budget", "24GiB", "--dtype", "bf16",
+                "--table-out", "plan_ch07.json", env=env)
+    assert r.returncode == 0, r.stderr
+    doc = json.loads((tmp_path / "plan_ch07.json").read_text(encoding="utf-8"))
+    columns = [
+        "budget", "usable", "weights", "activation", "overhead", "kv_cache",
+        "max_tokens", "requests_128", "requests_512", "requests_1024", "requests_2048",
+    ]
+    assert [c["name"] for c in doc["columns"]] == columns
+    row = doc["rows"][0]
+    assert row[0] == 24 * 2**30 and row[6] == 28_898 and row[7] == 225
 
 
 @pytest.mark.parametrize("extra", [
