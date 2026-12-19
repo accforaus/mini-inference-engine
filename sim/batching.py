@@ -84,14 +84,28 @@ def _validate_requests(reqs, max_batch, step_cost):
 
 
 def simulate_static(reqs: list[dict], *, max_batch: int, step_cost: float = 1.0) -> dict:
+    """StaticScheduler와 같은 입장 규칙을 사건 기반으로 계산한다.
+
+    배치가 빈 시점에 그때까지 도착한 대기 요청만 도착 순서로 최대 max_batch개 넣는다.
+    다음 요청의 도착을 기다려 배치를 채우지 않는다.
+    """
     _validate_requests(reqs, max_batch, step_cost)
     ordered = sorted(reqs, key=lambda r: (r["arrival"], r["id"]))
     results = {}
-    t = 0.0
+    idx = 0
+    waiting: list[dict] = []
+    t = float(ordered[0]["arrival"])
     makespan = 0.0
-    for i in range(0, len(ordered), max_batch):
-        chunk = ordered[i:i + max_batch]
-        start = max(t, max(float(r["arrival"]) for r in chunk))
+    while idx < len(ordered) or waiting:
+        while idx < len(ordered) and float(ordered[idx]["arrival"]) <= t + 1e-12:
+            waiting.append(ordered[idx])
+            idx += 1
+        if not waiting:
+            t = max(t, float(ordered[idx]["arrival"]))
+            continue
+        chunk = waiting[:max_batch]
+        waiting = waiting[max_batch:]
+        start = t
         end = start + max(r["output_len"] for r in chunk) * step_cost
         for r in chunk:
             results[r["id"]] = {

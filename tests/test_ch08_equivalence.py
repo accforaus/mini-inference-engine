@@ -6,6 +6,7 @@ from mie.config import ModelConfig
 from mie.engine.engine import Engine
 from mie.engine.request import FINISHED, Request
 from mie.model.transformer import Transformer
+from sim.kv_cache import kv_bytes
 
 
 def tiny_cfg() -> ModelConfig:
@@ -57,7 +58,8 @@ def test_mixed_iteration_logits_match_standalone_and_causal():
 
     running = Request(10, 0.0, [4, 5, 6], output_len=4)
     engine.step([running])  # prefill + 첫 토큰. 이제 decode 상태다.
-    assert len(running.generated) == 1
+    engine.step([running])  # 두 번째 decode. generated[-1]과 generated[0]을 가른다.
+    assert len(running.generated) == 2
 
     new_long = Request(1, 0.0, [1, 2, 3, 4, 5], output_len=2)
     new_short = Request(2, 0.0, [7, 8], output_len=2)
@@ -95,6 +97,23 @@ def test_greedy_token_matches_model_argmax():
     assert req.generated == [direct]
 
 
+def test_multi_step_decode_greedy_matches_full_model():
+    model = tiny_model()
+    req = Request(0, 0.0, [1, 2, 3], output_len=5)
+    engine = Engine(model)
+    engine.step([req])
+    while req.status != FINISHED:
+        with torch.no_grad():
+            direct = int(torch.argmax(
+                _full_logits(model, req.prompt_ids + req.generated)[-1]
+            ).item())
+        chosen = engine.step([req])
+        assert chosen[req.id] == direct, (req.generated, direct)
+    assert len(req.generated) == 5
+    assert req.status == FINISHED
+    assert not engine.caches
+
+
 def test_greedy_batched_matches_standalone():
     model = tiny_model()
     reqs = [
@@ -104,11 +123,22 @@ def test_greedy_batched_matches_standalone():
     ]
     engine = Engine(model)
     active = list(reqs)
-    for _ in range(8):
+    for step in range(8):
         batch = [r for r in active if r.status != FINISHED]
         if not batch:
             break
         engine.step(batch)
+        if step == 0:
+            # Orca §4.2: 요청별 캐시를 프롬프트+최대 출력 길이로 예약한다.
+            for r in reqs:
+                reserve = len(r.prompt_ids) + r.output_len
+                expected = kv_bytes(
+                    layers=model.cfg.num_hidden_layers,
+                    kv_heads=model.cfg.num_key_value_heads,
+                    head_dim=model.cfg.head_dim,
+                    seq=reserve, batch=1, dtype="fp32",
+                )
+                assert engine.caches[r.id].allocated_bytes == expected, r.id
     assert all(r.status == FINISHED for r in reqs)
     assert not engine.caches, "완료한 요청의 캐시가 남아 있다"
 

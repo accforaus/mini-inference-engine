@@ -239,6 +239,60 @@ def test_sim_static_and_continuous_makespan():
     assert co[0]["finish"] == 1.0 and co[1]["finish"] == 4.0 and co[2]["finish"] == 3.0
 
 
+def test_sim_static_admits_only_arrived_requests_and_matches_replay_times():
+    # 도착 0 요청 뒤 도착 10 요청: 실제 StaticScheduler는 먼저 요청을 뒤 요청 없이 바로 넣는다.
+    rows = [
+        {"id": 0, "arrival": 0.0, "output_len": 4, "prompt_ids": [1, 2]},
+        {"id": 1, "arrival": 10.0, "output_len": 1, "prompt_ids": [1, 2]},
+    ]
+    sim = simulate_static(rows, max_batch=2, step_cost=1.0)
+    by = {r["id"]: r for r in sim["requests"]}
+    assert sim["makespan"] == 11.0
+    assert by[0]["start"] == 0.0 and by[0]["finish"] == 4.0
+    assert by[1]["start"] == 10.0 and by[1]["finish"] == 11.0
+
+    cont = simulate_continuous(rows, max_batch=2, step_cost=1.0)
+    cont_by = {r["id"]: r for r in cont["requests"]}
+    assert cont["makespan"] == 11.0
+    assert cont_by[0]["start"] == 0.0 and cont_by[0]["finish"] == 4.0
+    assert cont_by[1]["start"] == 10.0 and cont_by[1]["finish"] == 11.0
+
+    model = tiny_model()
+    for name, expected in (("static", sim), ("continuous", cont)):
+        cls = StaticScheduler if name == "static" else ContinuousScheduler
+        requests = [Request(r["id"], r["arrival"], r["prompt_ids"], r["output_len"])
+                    for r in rows]
+        replay = replay_offline(model, requests, cls(max_batch=2), step_cost_ns=1_000_000_000)
+        assert replay["summary"]["time_s"] == expected["makespan"], name
+        replay_by = {r["id"]: r for r in replay["requests"]}
+        for rid, row in sorted({r["id"]: r for r in expected["requests"]}.items()):
+            assert replay_by[rid]["start"] == pytest.approx(row["start"]), (name, rid)
+            assert replay_by[rid]["finish"] == pytest.approx(row["finish"]), (name, rid)
+
+
+def test_sim_static_arrival_during_batch_waits_for_batch_end():
+    # 도착 1 요청은 도착 0 요청의 배치(4단계)가 끝난 뒤 t=4에 입장한다.
+    rows = [
+        {"id": 0, "arrival": 0.0, "output_len": 4, "prompt_ids": [1, 2]},
+        {"id": 1, "arrival": 1.0, "output_len": 10, "prompt_ids": [1, 2]},
+    ]
+    sim = simulate_static(rows, max_batch=2, step_cost=1.0)
+    by = {r["id"]: r for r in sim["requests"]}
+    assert sim["makespan"] == 14.0
+    assert by[0]["start"] == 0.0 and by[0]["finish"] == 4.0
+    assert by[1]["start"] == 4.0 and by[1]["finish"] == 14.0
+
+    model = tiny_model()
+    requests = [Request(r["id"], r["arrival"], r["prompt_ids"], r["output_len"]) for r in rows]
+    replay = replay_offline(model, requests, StaticScheduler(max_batch=2),
+                            step_cost_ns=1_000_000_000)
+    assert replay["summary"]["time_s"] == sim["makespan"]
+    replay_by = {r["id"]: r for r in replay["requests"]}
+    for rid in (0, 1):
+        assert replay_by[rid]["start"] == pytest.approx(by[rid]["start"])
+        assert replay_by[rid]["finish"] == pytest.approx(by[rid]["finish"])
+
+
 def test_sim_workload_and_static_waste_rate_and_latency_summary():
     w = generate_workload(0, 2.0, "lognormal", n=10, prompt_len=4)
     assert len(w) == 10 and w[0]["prompt_ids"] and len(w[0]["prompt_ids"]) == 4
@@ -357,14 +411,23 @@ def test_cli_serve_offline_prints_logs_and_summary(monkeypatch, capsys, tmp_path
     for row in doc["requests"]:
         row["prompt_ids"] = [1, 2, 3]
     write_trace(trace, doc)
-    rc = cli.main(["serve", "--offline", "--trace", str(trace),
-                   "--scheduler", "continuous", "--max-batch", "2",
-                   "--table-out", "serve.json"])
-    # table-out은 EVIDENCE_TABLE_DIR가 없으면 오류다. 없이 다시 확인한다.
+    cmd = ["serve", "--offline", "--trace", str(trace),
+           "--scheduler", "continuous", "--max-batch", "2", "--table-out", "serve.json"]
+    # EVIDENCE_TABLE_DIR가 없으면 table-out은 실패한다. 외부 환경 변수에 기대지 않게 고정한다.
+    monkeypatch.delenv("EVIDENCE_TABLE_DIR", raising=False)
+    rc = cli.main(cmd)
     assert rc != 0
-    rc = cli.main(["serve", "--offline", "--trace", str(trace),
-                   "--scheduler", "continuous", "--max-batch", "2"])
+    assert not (tmp_path / "serve.json").exists()
+    capsys.readouterr()
+    # 성공 경로는 이 시험이 만든 임시 디렉터리를 표 출력 곳으로 명시한다.
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = cli.main(cmd)
     assert rc == 0
+    table = json.loads((tmp_path / "serve.json").read_text(encoding="utf-8"))
+    assert table["columns"][0]["name"] == "scheduler"
+    assert table["rows"][0][0] == "continuous"
+    assert len(table["rows"]) == 1
+    assert len(table["columns"]) == 7
     out = capsys.readouterr().out
     assert "req=" in out
     assert "throughput_req_s" in out

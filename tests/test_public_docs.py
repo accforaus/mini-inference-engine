@@ -404,14 +404,35 @@ def _long_paragraphs(lines, limit=300):
         boundary = not stripped or stripped.startswith(("-", "|", "#", "1.", "2.", "3.", "4.", "5.", "*"))
         if boundary:
             flush()
-            # 표 행은 문단이 아니라 표의 한 줄이다. 표 행 자체의 길이는 제한하지 않는다.
-            if stripped and not stripped.startswith("|"):
+            if stripped:
                 buf, start = [stripped], no
             continue
         if not buf:
             start = no
         buf.append(stripped)
     flush()
+    return out
+
+
+TABLE_UNIT_LIMIT = 300
+
+
+def _long_table_units(lines, limit=TABLE_UNIT_LIMIT):
+    """표 행의 '|' 셀과 '<br>'로 나눈 항목마다 limit 자를 넘는 것.
+
+    표 행 전체는 명령 여러 개를 담아 길어질 수 있다. 대신 셀 안의 항목 하나가
+    limit 자를 넘지 않게 따로 검사한다.
+    """
+    out = []
+    for no, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        for cell in stripped.strip("|").split("|"):
+            for unit in cell.split("<br>"):
+                text = unit.strip()
+                if len(text) > limit:
+                    out.append((no, len(text)))
     return out
 
 
@@ -424,7 +445,23 @@ def test_paragraph_checker_counts_joined_lines():
 
 
 def test_readme_paragraphs_stay_short():
-    assert _long_paragraphs(_readme_prose()) == []
+    prose = [line for line in _readme_prose() if not line.strip().startswith("|")]
+    assert _long_paragraphs(prose) == []
+
+
+def test_table_unit_checker_flags_long_cell():
+    assert _long_table_units(["| " + "가" * 301 + " |"]) != []
+    assert _long_table_units(["| " + "가" * 300 + " |"]) == []
+    assert _long_table_units(["| " + "가" * 150 + "<br>" + "나" * 150 + " |"]) == []
+    assert _long_table_units(["| " + "가" * 301 + "<br>짧다 |"]) != []
+
+
+def test_long_paragraph_checker_still_flags_table_rows():
+    assert _long_paragraphs(["| " + "가" * 301 + " |"]) != []
+
+
+def test_readme_table_units_stay_short():
+    assert _long_table_units(_readme_prose()) == []
 
 
 HISTORY_JUSTIFICATION = re.compile(r"(?:이력|히스토리|history).{0,12}(?:정리|재작성|rewrit)|(?:정리|재작성).{0,8}(?:이력|히스토리)", re.I)
