@@ -2140,6 +2140,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.offline == args.http:
         args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
     if args.offline:
+        # HTTP는 플래그를 명시하지 않은 기본 ch16 경로를 유지하고, offline만 기존 paged 기본값을 복원한다.
+        if args.kv is None:
+            args.kv = "paged"
         # ch08은 scheduler·max-batch로 정적·연속 배칭을 선택한다. ch09는 KV
         # 예산과 블록 크기로 재생하고 ch10은 prefix cache·chunked prefill을 사용한다.
         if args.scheduler is not None or args.max_batch is not None:
@@ -2620,8 +2623,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="ch08 정적·연속 배칭 선택")
     p.add_argument("--max-batch", type=int, default=None,
                    help="ch08 최대 배치 크기(기본값 8)")
-    p.add_argument("--kv", choices=["paged", "contiguous"], default="paged",
-                   help="KV 캐시 방식. ch09는 contiguous·paged를 사용하고 ch10은 paged만 지원한다")
+    p.add_argument("--kv", choices=["paged", "contiguous"], default=None,
+                   help="KV 캐시 방식. offline 기본값은 paged이며 HTTP는 명시할 때만 선택한다")
     p.add_argument("--prefix-cache", action="store_true",
                    help="공통 앞부분 블록 재사용(ch10 prefix cache)")
     p.add_argument("--chunked-prefill", action="store_true",
@@ -2724,11 +2727,40 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
         args.parser.error("--http는 --device을 받지 않는다: 생성 서버의 장치는 cpu로 고정이다")
     if not 1 <= args.port <= 65535:
         args.parser.error(f"포트는 1~65535 이어야 한다: {args.port}")
+    if args.token_budget is not None:
+        if args.token_budget < 1:
+            args.parser.error(f"--token-budget은 1 이상이어야 하다: {args.token_budget}")
+        if not args.chunked_prefill:
+            args.parser.error("--token-budget은 --chunked-prefill과 함께만 쓴다")
+    if args.block_size is not None:
+        if len(args.block_size) != 1:
+            args.parser.error("--http는 --block-size를 하나만 받는다")
+        if args.block_size[0] < 1:
+            args.parser.error(f"--block-size는 1 이상이어야 하다: {args.block_size[0]}")
 
     from mie.engine.api import GenerationEngine, ServingEngine, make_server
+    from mie.engine.engine import DEFAULT_TOKEN_BUDGET, EngineConfig
 
     with pinned_threads(args.threads):
-        engine = GenerationEngine(args.model)
+        engine_flags = (
+            args.kv is not None or args.prefix_cache or args.chunked_prefill
+            or args.token_budget is not None or args.block_size is not None
+        )
+        if engine_flags:
+            config_kwargs = {
+                "paged": args.kv == "paged",
+                "prefix_cache": args.prefix_cache,
+                "chunked_prefill": args.chunked_prefill,
+                "token_budget": (
+                    args.token_budget if args.token_budget is not None else DEFAULT_TOKEN_BUDGET
+                ),
+            }
+            if args.block_size is not None:
+                config_kwargs["block_size"] = args.block_size[0]
+            engine = GenerationEngine(args.model, config=EngineConfig(**config_kwargs))
+        else:
+            # ch16 시험과 호출자가 GenerationEngine(model)만 제공하는 호환성을 유지한다.
+            engine = GenerationEngine(args.model)
         serving = ServingEngine(engine, metrics_enabled=args.metrics)
         httpd = make_server(serving, args.host, args.port)
         host, port = httpd.server_address

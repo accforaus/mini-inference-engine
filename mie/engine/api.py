@@ -25,9 +25,12 @@ _DEFAULT_OUTPUT_LEN = 8
 
 
 class _Job:
-    __slots__ = ("prompt_ids", "output_len", "arrival_ns", "first_ns", "done", "result", "error")
+    __slots__ = (
+        "prompt_ids", "output_len", "arrival_ns", "first_ns", "done", "result", "error",
+        "on_token",
+    )
 
-    def __init__(self, prompt_ids, output_len, arrival_ns):
+    def __init__(self, prompt_ids, output_len, arrival_ns, on_token=None):
         self.prompt_ids = prompt_ids
         self.output_len = output_len
         self.arrival_ns = arrival_ns
@@ -35,6 +38,7 @@ class _Job:
         self.done = threading.Event()
         self.result = None
         self.error = None
+        self.on_token = on_token
 
 
 class ServingEngine:
@@ -66,11 +70,14 @@ class ServingEngine:
 
     # -- 요청 접수 -----------------------------------------------------------
 
-    def submit(self, prompt_ids, output_len):
-        """요청을 대기열에 넣고 완료될 때까지 기다린다. {"text", "ttft_s", "e2e_s"}를 돌려준다."""
+    def submit(self, prompt_ids, output_len, *, on_token=None):
+        """요청을 대기열에 넣고 완료될 때까지 기다린다. {"text", "ttft_s", "e2e_s"}를 돌려준다.
+
+        on_token을 주면 생성기마다 다른 콜백 시그니처를 유지하면서 토큰 id를 순서대로 받는다.
+        """
         if self._shutdown.is_set():
             raise RuntimeError("엔진이 내보내진 상태다")
-        job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns())
+        job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns(), on_token)
         self.started.inc()
         self._queue.put(job)
         self.queue_gauge.set(self._queue.qsize())
@@ -100,9 +107,18 @@ class ServingEngine:
                 if first is None:
                     first = time.monotonic_ns()
 
+            def on_token(token):
+                nonlocal first
+                if first is None:
+                    first = time.monotonic_ns()
+                job.on_token(token)
+
             try:
+                generate_kwargs = {"on_first_token": on_first_token}
+                if job.on_token is not None:
+                    generate_kwargs["on_token"] = on_token
                 text, kv_usage = self.generator.generate(
-                    job.prompt_ids, job.output_len, on_first_token=on_first_token)
+                    job.prompt_ids, job.output_len, **generate_kwargs)
                 end_ns = time.monotonic_ns()
                 if first is None:  # 생성기가 콜백을 부르지 않았으면 완료 시각을 첫 토큰으로 본다
                     first = end_ns
@@ -147,9 +163,66 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": f"없는 경로: {self.path}"})
 
+    def _send_sse(self, payload):
+        data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def _do_v1_generate(self, serving, body):
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt:
+            self._send_json(400, {"error": "prompt는 1개 이상의 문자열이어야 한다"})
+            return
+        max_tokens = body.get("max_tokens", _DEFAULT_OUTPUT_LEN)
+        if (not isinstance(max_tokens, int) or isinstance(max_tokens, bool)
+                or max_tokens < 1):
+            self._send_json(400, {"error": "max_tokens는 1 이상의 정수여야 한다"})
+            return
+        stream = body.get("stream", False)
+        if not isinstance(stream, bool):
+            self._send_json(400, {"error": "stream은 bool이어야 한다"})
+            return
+        tokenizer = getattr(serving.generator, "tokenizer", None)
+        if tokenizer is None:
+            self._send_json(500, {"error": "생성기에 토크나이저가 없다"})
+            return
+        try:
+            prompt_ids = tokenizer.encode(prompt)
+        except Exception as exc:  # noqa: BLE001 - 요청 단위 인코딩 오류를 돌려준다
+            self._send_json(400, {"error": f"prompt를 인코딩할 수 없다: {exc}"})
+            return
+        if not prompt_ids:
+            self._send_json(400, {"error": "prompt를 토큰으로 인코딩할 수 없다"})
+            return
+        if not stream:
+            try:
+                result = serving.submit(prompt_ids, max_tokens)
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(500, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+
+        def on_token(token):
+            piece = tokenizer.decode([token])
+            self._send_sse({"choices": [{"delta": {"content": piece}}]})
+
+        try:
+            serving.submit(prompt_ids, max_tokens, on_token=on_token)
+        except Exception as exc:  # noqa: BLE001 - 이미 SSE 헤더를 보낸 후 오류를 알린다
+            self._send_sse({"error": str(exc)})
+        self._send_sse("[DONE]")
+
     def do_POST(self):
         serving = self.server.serving
-        if self.path != "/generate":
+        if self.path not in ("/generate", "/v1/generate"):
             self._send_json(404, {"error": f"없는 경로: {self.path}"})
             return
         try:
@@ -160,6 +233,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(body, dict):
             self._send_json(400, {"error": "본문은 객체여야 한다"})
+            return
+        if self.path == "/v1/generate":
+            self._do_v1_generate(serving, body)
             return
         prompt_ids = body.get("prompt_ids")
         if prompt_ids is not None:
@@ -198,10 +274,11 @@ class GenerationEngine:
     """mie 엔진(Transformer)으로 실제로 생성하는 생성기. 요청마다 캐시를 새로 잡는다."""
 
     def __init__(self, model_name: str = "smollm2-135m", *, dtype: str = "fp32",
-                 device: str = "cpu"):
+                 device: str = "cpu", config=None):
         import torch
 
         from mie.config import ModelConfig
+        from mie.engine.engine import Engine, EngineConfig
         from mie.model.transformer import Transformer
         from mie.models import snapshot
         from mie.tokenizer import Tokenizer
@@ -215,31 +292,12 @@ class GenerationEngine:
         self.model = Transformer(self.cfg, load_weights(path, self.cfg, dtype=torch_dtype,
                                                        device=device)).eval()
         self.tokenizer = Tokenizer.from_pretrained(path)
+        self.engine = Engine(self.model, config if config is not None else EngineConfig())
 
-    def generate(self, prompt_ids, output_len, *, on_first_token=None):
+    def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None):
         """프롬프트 id 목록으로 output_len개 생성한다. (텍스트, kv_cache_usage)를 돌려준다."""
-        import torch
-
-        from mie.generate import decode_step, prefill
-        from mie.kv.contiguous import ContiguousKVCache
-        from mie.sampling import SamplingConfig, sample
-        from sim.prng import Mulberry32
-
-        prompt_ids = list(prompt_ids)
-        max_seq = len(prompt_ids) + output_len
-        cache = ContiguousKVCache(self.cfg, batch=1, dtype=self._torch_dtype,
-                                  impl="prealloc", max_seq=max_seq, device=self.device)
-        sampling = SamplingConfig(temperature=0.0, seed=0)
-        rng = Mulberry32(sampling.seed)
-
-        ids = torch.tensor([prompt_ids], dtype=torch.long, device=self.device)
-        logits = prefill(self.model, ids, cache)
-        first = sample(logits[0, -1], sampling, rng)
-        if on_first_token is not None:
-            on_first_token()
-        new_ids = [first]
-        while len(new_ids) < output_len:
-            logits = decode_step(self.model, new_ids[-1], cache)
-            new_ids.append(sample(logits[0, -1], sampling, rng))
+        new_ids = self.engine.generate(
+            prompt_ids, output_len, on_first_token=on_first_token, on_token=on_token,
+        )
         text = self.tokenizer.decode(new_ids)
-        return text, cache.seq_len / max_seq
+        return text, self.engine.last_kv_usage
