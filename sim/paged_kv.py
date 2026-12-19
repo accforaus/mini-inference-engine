@@ -115,7 +115,7 @@ def fragmentation_stats(lengths, block_size: int, *, max_lengths=None,
     }
 
 
-# 설계서의 camelCase 이름을 Python에서도 찾아볼 수 있게 별칭을 둔다.
+# ch09의 camelCase 이름을 Python에서도 찾아볼 수 있게 별칭을 둔다.
 createPool = create_pool
 allocateBlocks = allocate_blocks
 appendToken = append_token
