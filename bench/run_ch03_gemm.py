@@ -5,8 +5,6 @@
 
 import math
 
-import numpy as np
-
 from bench import harness
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 
@@ -63,6 +61,8 @@ def gemm_callable(m: int, k: int, n: int, *, n_sets: int = 1):
     """
     for name, value in (("m", m), ("k", k), ("n", n), ("n_sets", n_sets)):
         _check_int(name, value, 1)
+    import numpy as np
+
     a = [np.zeros((m, k), dtype=np.float32) for _ in range(n_sets)]
     b = [np.zeros((k, n), dtype=np.float32) for _ in range(n_sets)]
     c = [np.zeros((m, n), dtype=np.float32) for _ in range(n_sets)]

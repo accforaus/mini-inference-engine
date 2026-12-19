@@ -3,8 +3,6 @@
 측정은 bench.harness.measure(표본 ns)를 쓰고, 표는 메모 5.3의 열을 따른다.
 """
 
-import numpy as np
-
 from bench import harness
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
 
@@ -19,6 +17,8 @@ def copy_callable(nbytes: int):
     """한 번 부를 때마다 nbytes를 복사하는 호출 가능한 값을 돌려준다."""
     if type(nbytes) is not int or nbytes < 1:
         raise ValueError(f"nbytes는 1 이상의 정수여야 한다: {nbytes!r}")
+    import numpy as np
+
     src = np.empty(nbytes, dtype=np.uint8)
     dst = np.empty_like(src)
 

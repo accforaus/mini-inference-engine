@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from bench import sysinfo
-from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from bench.run_ch03_bandwidth import (
     COPY_BYTES_DEFAULT,
     COPY_BYTES_QUICK,
@@ -657,7 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 크기와 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
-    p.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_bandwidth, parser=p)
 
@@ -673,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 변과 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
-    p.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_gemm, parser=p)
 
@@ -681,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수(행 수)")
     p.add_argument("--quick", action="store_true", help="반복을 줄인다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
-    p.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_warmup, parser=p)
 
@@ -694,7 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="dtype별 M=1 연산 강도 표(2/b)를 낸다")
     p.add_argument("--table-out", default=None,
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
-    p.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="명령 일관성을 위한 스레드 수(Computed roofline은 메타를 만들지 않는다)")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
@@ -733,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="eos를 무시하고 반복 측정한 뒤 위치별 지연 표를 --table-out에 쓴다")
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--repeat", type=int, default=1)
-    p.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="생성·타이밍 측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--show-ids", action="store_true",

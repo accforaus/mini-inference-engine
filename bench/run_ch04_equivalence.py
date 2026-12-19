@@ -16,15 +16,13 @@ import argparse
 import json
 import sys
 
-import torch
-
-from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
-from mie.generate import ContiguousKVCache, generate, teacher_forced_logits
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.prompts import FIXED_PROMPT
-from mie.sampling import SamplingConfig
 
 
 def _load(name: str, dtype_name: str):
+    import torch
+
     from mie.config import ModelConfig
     from mie.model.transformer import Transformer
     from mie.models import snapshot
@@ -46,11 +44,16 @@ def main(argv=None) -> int:
     parser.add_argument("--teacher-forcing", action="store_true",
                         help="위치별 로짓 최대 절대 오차를 낸다")
     parser.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄을 낸다")
-    parser.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
 
     with pinned_threads(args.threads):
+        import torch
+
+        from mie.generate import ContiguousKVCache, generate, teacher_forced_logits
+        from mie.sampling import SamplingConfig
+
         cfg, model, tokenizer = _load(args.model, args.dtype)
         prompt_ids = tokenizer.encode(FIXED_PROMPT)
         greedy = SamplingConfig(temperature=0.0)

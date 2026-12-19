@@ -40,7 +40,7 @@ kind = "measured"
 command = "pytest tests/test_ch01_generate.py -k test_greedy_matches_hf_generate"
 unit = "match"
 columns = ["match"]
-note = "시험 기반 진입점. 일치 판정 코드는 tests/test_ch01_generate.py에 있다. match 열은 0/1 숫자."
+note = "시험 기반 진입점. 일치 판정 코드는 tests/test_ch01_generate.py에 있다. match 열은 0/1 숫자. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
 
 [[record]]
 id = "ch01-fwd-flops-smollm2-135m-model"
@@ -64,7 +64,7 @@ kind = "measured"
 command = "pytest tests/test_ch01_sampling.py -k test_sample_distribution_chi_square"
 unit = "chi2"
 columns = ["chi2"]
-note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed 고정)은 tests/test_ch01_sampling.py에 있다."
+note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed 고정)은 tests/test_ch01_sampling.py에 있다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
 
 # --- ch02 (메모 4.6절) ---
 
@@ -114,7 +114,7 @@ kind = "measured"
 command = "pytest tests/test_ch02_attention.py -k test_gqa_with_hkv_equal_h_is_mha"
 unit = "logit"
 columns = []
-note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다."
+note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
 
 # --- ch03 (메모 5.4절. 5.6절에는 레코드 표가 없다) ---
 
@@ -124,19 +124,19 @@ kind = "measured"
 command = "mie env"
 unit = "B"
 columns = []
-note = "mie env의 JSON에 sysfs에서 읽은 캐시 계층 크기가 들어 있다."
+note = "mie env의 JSON에 sysfs에서 읽은 캐시 계층 크기가 들어 있다. mie env는 스레드 고정과 메타 기록을 제공하지 않는 환경 정보 명령이다."
 
 [[record]]
 id = "ch03-copy-bw-cpu"
 kind = "measured"
-command = "mie bench bandwidth --threads 4"
+command = "mie bench bandwidth --threads 4 --table-out copy_bw.json"
 unit = "GB/s"
 columns = ["bytes", "n", "median", "GB/s"]
 
 [[record]]
 id = "ch03-gemm-sweep-llc-cpu"
 kind = "measured"
-command = "mie bench gemm --threads 4 --sweep --size-mode llc"
+command = "mie bench gemm --threads 4 --sweep --size-mode llc --table-out gemm_sweep_llc.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
 
@@ -159,7 +159,7 @@ note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모�
 [[record]]
 id = "ch03-warmup-effect-cpu"
 kind = "measured"
-command = "mie bench warmup --threads 4"
+command = "mie bench warmup --threads 4 --table-out warmup_effect.json"
 unit = "ns"
 columns = ["iteration", "ns"]
 

@@ -16,7 +16,7 @@ import argparse
 import json
 import sys
 
-from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.stats import summarize, to_evidence_stats
 
 __all__ = ["alloc_delta_record", "main"]
@@ -38,21 +38,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=30)
     parser.add_argument("--json", action="store_true", help="마지막 줄에 record JSON 한 줄을 낸다(증거 수집 도구가 읽는다)")
-    parser.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
 
-    import torch
-
-    if not torch.cuda.is_available():
-        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다. CPU 값은 GPU 레코드가 아니다",
-              file=sys.stderr)
-        return 1
-    if args.seq < 1:
-        print(f"--seq는 1 이상이어야 한다: {args.seq}", file=sys.stderr)
-        return 1
-
     with pinned_threads(args.threads):
+        import torch
+
+        if not torch.cuda.is_available():
+            print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다. CPU 값은 GPU 레코드가 아니다",
+                  file=sys.stderr)
+            return 1
+        if args.seq < 1:
+            print(f"--seq는 1 이상이어야 한다: {args.seq}", file=sys.stderr)
+            return 1
+
         from mie.config import ModelConfig
         from mie.kv.contiguous import ContiguousKVCache
         from mie.model.transformer import Transformer

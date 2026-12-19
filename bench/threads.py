@@ -1,5 +1,6 @@
 """측정 명령의 torch·BLAS·OpenMP 스레드 고정과 메타 수집."""
 
+import argparse
 import os
 from contextlib import contextmanager
 
@@ -13,7 +14,20 @@ THREAD_ENV_NAMES = (
     "VECLIB_MAXIMUM_THREADS",
 )
 
-__all__ = ["DEFAULT_THREADS", "THREAD_ENV_NAMES", "pinned_threads", "thread_metadata"]
+__all__ = ["DEFAULT_THREADS", "THREAD_ENV_NAMES", "pinned_threads", "thread_count", "thread_metadata"]
+
+
+def thread_count(value: str) -> int:
+    """argparse가 1 이상의 스레드 수를 받도록 변환한다."""
+    try:
+        threads = int(value)
+    except (TypeError, ValueError) as e:
+        raise argparse.ArgumentTypeError(
+            f"threads는 1 이상의 정수여야 한다: {value!r}"
+        ) from e
+    if threads < 1:
+        raise argparse.ArgumentTypeError(f"threads는 1 이상의 정수여야 한다: {value!r}")
+    return threads
 
 
 @contextmanager

@@ -18,22 +18,18 @@ bf16은 시험으로 고정하지 않고 레코드로만 남긴다.
 import argparse
 import json
 
-import torch
-
-from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
-from mie.config import ModelConfig
-from mie.model.transformer import Transformer
-from mie.models import snapshot
-from mie.weights import load_weights
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 
 # 고정 입력. 어텐션·로짓 대조와 greedy 시작 문맥으로 쓴다(8토큰, vocab_size=49152 안).
 IDS = [1, 499, 29892, 3189, 492, 960, 29892, 311]
 
-DTYPES = {"fp32": torch.float32, "bf16": torch.bfloat16}
+DTYPES = ("fp32", "bf16")
 
 
 def _greedy_tokens(model_fn, ids: list[int], steps: int) -> list[int]:
     """KV 캐시 없이 매 단계 전체 문맥을 다시 실행하며 argmax 토큰을 steps개 뽑는다."""
+    import torch
+
     tokens = list(ids)
     out = []
     for _ in range(steps):
@@ -44,7 +40,14 @@ def _greedy_tokens(model_fn, ids: list[int], steps: int) -> list[int]:
 
 
 def run(dtype_name: str, steps: int) -> dict:
-    dtype = DTYPES[dtype_name]
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.model.transformer import Transformer
+    from mie.models import snapshot
+    from mie.weights import load_weights
+
+    dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype_name]
     path = snapshot("smollm2-135m")
     cfg = ModelConfig.from_hf(path)
     ours = Transformer(cfg, load_weights(path, cfg, dtype=dtype)).eval()
@@ -93,7 +96,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="run_ch02_maxabs.py")
     parser.add_argument("--dtype", choices=sorted(DTYPES), default="fp32")
     parser.add_argument("--steps", type=int, default=16, help="greedy 일치율을 잴 토큰 수")
-    parser.add_argument("--threads", type=int, default=DEFAULT_THREADS,
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args()
     with pinned_threads(args.threads):
