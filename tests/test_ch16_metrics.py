@@ -11,6 +11,7 @@
 import json
 import math
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -274,7 +275,7 @@ class TestMetricsEndpoint:
         status, _body = _post(f"{base}/generate", {"prompt_ids": [], "output_len": 1})
         assert status == 400
         # 잘못된 JSON
-        req = urllib.request.Request(f"{base}/generate", data=b"{", 
+        req = urllib.request.Request(f"{base}/generate", data=b"{",
                                      headers={"Content-Type": "application/json"})
         try:
             urllib.request.urlopen(req, timeout=5)
@@ -286,6 +287,49 @@ class TestMetricsEndpoint:
         _serving, _httpd, base = http_server
         status, _ctype, _body = _get(f"{base}/nope")
         assert status == 404
+
+
+class TestTTFTBaselineIsFirstToken:
+    """TTFT 기준점이 첫 토큰인지 요청 끝인지 구별하는 시험(리뷰 M2 뮤턴트).
+
+    생성기가 첫 토큰 콜백 뒤에 고정 지연(0.3초)을 준다. TTFT는 도착~첫 토큰만
+    반영해야 하고, 전체 지연은 e2e에만 보여야 한다. 기준점을 요청 끝으로 바꾼
+    뮤턴트(ttft_s = ttft_seconds(arrival_ns, end_ns))는 이 시험에서 죽는다.
+    """
+
+    DELAY_S = 0.3
+
+    class _DelayedGenerator:
+        def generate(self, prompt_ids, output_len, *, on_first_token=None):
+            if on_first_token is not None:
+                on_first_token()
+            time.sleep(TestTTFTBaselineIsFirstToken.DELAY_S)
+            return "stub", 0.5
+
+    def test_ttft_excludes_delay_after_first_token(self):
+        serving = api.ServingEngine(self._DelayedGenerator(), metrics_enabled=True)
+        httpd = api.make_server(serving, "127.0.0.1", 0)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        host, port = httpd.server_address
+        try:
+            base = f"http://{host}:{port}"
+            status, body = _post(f"{base}/generate",
+                                 {"prompt_ids": [1, 2, 3], "output_len": 8})
+            assert status == 200
+            # 전체 지연은 e2e에 포함되지만 TTFT에는 첫 토큰 이후 지연이 없다.
+            assert body["e2e_s"] >= self.DELAY_S
+            assert body["ttft_s"] < self.DELAY_S / 2
+            # /metrics 히스토그램 관측도 첫 토큰 기준값이다.
+            _status, _ctype, text = _get(f"{base}/metrics")
+            assert "mie:ttft_seconds_count 1" in text
+            line = next(l for l in text.splitlines()
+                        if l.startswith("mie:ttft_seconds_sum "))
+            assert float(line.split()[-1]) < self.DELAY_S / 2
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            serving.shutdown()
 
 
 # ── sim 짝: bucketize와 histogram_quantile ────────────────────────────────────
@@ -331,6 +375,24 @@ class TestHistogramQuantile:
         assert math.isnan(histogram_quantile(0.5, [1.0], [1]))       # 버킷이 2개 미만
         assert math.isnan(histogram_quantile(0.5, [1.0, 2.0], [1, 2]))  # 마지막이 +Inf가 아니다
         assert math.isnan(histogram_quantile(0.5, [1.0, math.inf], [0, 0]))  # 관측값이 0
+
+    def test_zero_quantile_with_empty_first_bucket_is_nan(self):
+        # Prometheus(고정 커밋 e6684fd, promql/quantile.go BucketQuantile)는 여기서
+        # Go 부동소수 0/0 = NaN을 돌려준다. 이전 구현은 ZeroDivisionError가 났다.
+        assert math.isnan(histogram_quantile(0.0, self.BOUNDS, [0, 5, 5]))
+
+    def test_out_of_range_q_is_checked_before_bucket_validation(self):
+        # Prometheus는 버킷 검사는 물론 총 개수 검사보다 먼저 q<0→-Inf, q>1→+Inf를
+        # 돌려준다. 퇴화 입력(빈 버킷, 마지막이 +Inf 아님, 총 개수 0)에서도 같다.
+        assert histogram_quantile(-0.1, [], []) == -math.inf
+        assert histogram_quantile(1.5, [1.0, 2.0], [1, 2]) == math.inf
+        assert histogram_quantile(-0.1, [1.0, math.inf], [0, 0]) == -math.inf
+        assert histogram_quantile(1.5, [1.0, math.inf], [0, 0]) == math.inf
+
+    def test_first_bucket_with_nonpositive_upper_bound_is_not_interpolated(self):
+        # Prometheus: 첫 버킷의 위 경계가 0 이하이면 보간하지 않고 그 경계를
+        # 돌려준다(case b == 0 && buckets[0].UpperBound <= 0).
+        assert histogram_quantile(0.5, [-1.0, math.inf], [3, 3]) == -1.0
 
 
 # ── CLI 실패 경로: serve는 --http가 있어야 하고 포트가 유효해야 한다 ────────────

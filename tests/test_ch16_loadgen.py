@@ -19,6 +19,7 @@ import pytest
 from bench import loadgen
 from bench.run_ch16_saturation import SATURATION_COLUMNS, parse_rates, run_sweep
 from mie import cli
+from mie.generate import CPU_THREADS
 
 
 # ── 트레이스 읽기 ─────────────────────────────────────────────────────────────
@@ -148,6 +149,61 @@ def slow_server():
     httpd.server_close()
 
 
+class _FastHandler(BaseHTTPRequestHandler):
+    """지연 없이 즉시 응답하고 요청 도착 시각(monotonic)을 기록한다."""
+
+    request_queue_size = 64
+
+    def do_POST(self):
+        state = self.server.stub_state
+        length = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(length)
+        with state["lock"]:
+            state["arrivals"].append(time.monotonic())
+        body = json.dumps({"text": "x", "ttft_s": 0.001, "e2e_s": 0.001}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def fast_server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _FastHandler)
+    httpd.stub_state = {"arrivals": [], "lock": threading.Lock()}
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    host, port = httpd.server_address
+    yield f"http://{host}:{port}", httpd.stub_state
+    httpd.shutdown()
+    httpd.server_close()
+
+
+class TestArrivalSpacing:
+    def test_replay_preserves_arrival_spacing_on_fast_server(self, fast_server):
+        """개방 루프 도착 시각이 서버 실제 도착 간격에 그대로 찍힌다(리뷰 M4 뮤턴트).
+
+        지연 없는 서버에 rate 40(간격 0.025초)으로 16요청을 보낸다. sleep 단위
+        변환이 틀리면(s초인 지연을 ms로 나눠 sleep(delay/1000)) 요청이 거의
+        동시로 몰리고 평균 간격이 기대치에서 크게 벗어난다.
+        """
+        url, state = fast_server
+        step = 0.025  # 1/40초
+        requests = [{"id": i, "arrival": round(i * step, 6),
+                     "output_len": 1, "prompt_ids": [1]} for i in range(16)]
+        results, _elapsed = loadgen.replay(requests, url)
+        assert all(r["ok"] for r in results)
+        arrivals = sorted(state["arrivals"])
+        assert len(arrivals) == 16
+        gaps = [b - a for a, b in zip(arrivals, arrivals[1:])]
+        mean_gap = sum(gaps) / len(gaps)
+        assert mean_gap == pytest.approx(step, abs=0.015)
+
+
 class TestReplay:
     def test_replay_is_open_loop(self, slow_server):
         url, state = slow_server
@@ -198,14 +254,23 @@ class TestSummarize:
 
     def test_table_columns(self):
         assert loadgen.LOADGEN_COLUMNS == [
-            "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms"]
+            "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms",
+            "threads", "thread_env"]
+
+    def test_thread_metadata_records_threads_and_env(self):
+        # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
+        meta = loadgen.thread_metadata()
+        assert isinstance(meta["threads"], int) and meta["threads"] >= 1
+        assert set(meta["thread_env"]) == loadgen.THREAD_ENV_KEYS
+        for value in meta["thread_env"].values():
+            assert value is None or isinstance(value, str)
 
 
 # ── CLI: 성공 경로(표 쓰기)와 실패 경로 ───────────────────────────────────────
 
 
 class TestLoadgenCli:
-    def test_success_writes_table(self, slow_server, tmp_path, monkeypatch):
+    def test_success_writes_table(self, slow_server, tmp_path, monkeypatch, capsys):
         url, _state = slow_server
         trace = _write_trace(tmp_path / "t.jsonl", 4)
         monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path / "tables"))
@@ -213,9 +278,16 @@ class TestLoadgenCli:
         rc = cli.main(["loadgen", "--trace", str(trace), "--url", url,
                        "--table-out", "loadgen.json"])
         assert rc == 0
+        # 출력 JSON 요약에도 스레드 수와 스레드 관련 환경이 기록된다.
+        printed = json.loads(capsys.readouterr().out.splitlines()[0])
+        assert isinstance(printed["threads"], int) and printed["threads"] >= 1
+        assert set(printed["thread_env"]) == loadgen.THREAD_ENV_KEYS
         doc = json.loads((tmp_path / "tables" / "loadgen.json").read_text(encoding="utf-8"))
         assert [c["name"] for c in doc["columns"]] == loadgen.LOADGEN_COLUMNS
         assert len(doc["rows"]) == 1
+        row = doc["rows"][0]
+        assert isinstance(row[loadgen.LOADGEN_COLUMNS.index("threads")], int)
+        assert isinstance(row[loadgen.LOADGEN_COLUMNS.index("thread_env")], dict)
 
     def test_missing_trace_argument_exits(self):
         with pytest.raises(SystemExit) as exc:
@@ -257,7 +329,8 @@ class TestSaturationSweep:
         assert SATURATION_COLUMNS == [
             "rate", "n", "completed", "errors", "throughput_req_s",
             "p95_ttft_ms_log", "p95_ttft_ms_hist",
-            "kv_cache_usage_max", "num_preemptions", "queue_length_max"]
+            "kv_cache_usage_max", "num_preemptions", "queue_length_max",
+            "threads", "thread_env"]
 
     def test_hist_p95_interpolates_within_bucket(self):
         # 결정론적 히스토그램: 경계 (1.0, 2.0], 관측 0.5·0.5·1.5·1.5 → 누적 [2, 4, 4].
@@ -298,5 +371,8 @@ class TestSaturationSweep:
             assert row["kv_cache_usage_max"] == pytest.approx(0.5)
             assert row["num_preemptions"] == 0
             assert 0 <= row["queue_length_max"] <= 32
+            # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
+            assert row["threads"] == CPU_THREADS
+            assert set(row["thread_env"]) == loadgen.THREAD_ENV_KEYS
         # 도착률이 두 배면 같은 트레이스의 대기 열적이 다르다(열이 비어 있지는 않다).
         assert all(row["n"] == row["completed"] for row in rows)
