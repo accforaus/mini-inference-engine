@@ -9,6 +9,16 @@ license = "apache-2.0"
 gated = false
 role = "cpu-default"
 
+# ch11 투기적 디코딩의 대상 모델(초안은 smollm2-135m).
+# 출처: https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-360M 을 2026-12-19에 조회한
+#       sha, cardData.license, gated 값.
+[models.smollm2-360m]
+repo = "HuggingFaceTB/SmolLM2-360M"
+revision = "f8027fd0eaeea54caa13c31d31b9fdc459c38b49"
+license = "apache-2.0"
+gated = false
+# config_only를 두지 않는다. ch11 측정에서 가중치를 받으므로 가중치도 이 revision로 받는다.
+
 [models.qwen3-8b]
 repo = "Qwen/Qwen3-8B"
 revision = "b968826d9c46dd6066d109eabc6255188de91218"

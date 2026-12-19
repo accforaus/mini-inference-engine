@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 1e-12,
+    "rel": 1e-12
+  },
+  "cases": [
+    {
+      "name": "expected-alpha-0",
+      "input": {
+        "alpha": 0.0,
+        "gamma": 4
+      },
+      "expected": {
+        "tokens_per_verify": 1.0
+      }
+    },
+    {
+      "name": "expected-alpha-1",
+      "input": {
+        "alpha": 1.0,
+        "gamma": 4
+      },
+      "expected": {
+        "tokens_per_verify": 5.0
+      }
+    },
+    {
+      "name": "expected-gamma-0",
+      "input": {
+        "alpha": 0.7,
+        "gamma": 0
+      },
+      "expected": {
+        "tokens_per_verify": 1.0
+      }
+    },
+    {
+      "name": "expected-mid",
+      "input": {
+        "alpha": 0.5,
+        "gamma": 1
+      },
+      "expected": {
+        "tokens_per_verify": 1.5
+      }
+    },
+    {
+      "name": "expected-high-alpha",
+      "input": {
+        "alpha": 0.8,
+        "gamma": 4
+      },
+      "expected": {
+        "tokens_per_verify": 3.3616
+      }
+    },
+    {
+      "name": "expected-near-one",
+      "input": {
+        "alpha": 0.99,
+        "gamma": 7
+      },
+      "expected": {
+        "tokens_per_verify": 7.725530557207986
+      }
+    },
+    {
+      "name": "speedup-no-gain-c1",
+      "input": {
+        "alpha": 1.0,
+        "gamma": 4,
+        "c": 1.0
+      },
+      "expected": {
+        "speedup": 1.0
+      }
+    },
+    {
+      "name": "speedup-alpha-0",
+      "input": {
+        "alpha": 0.0,
+        "gamma": 4,
+        "c": 0.5
+      },
+      "expected": {
+        "speedup": 0.3333333333333333
+      }
+    },
+    {
+      "name": "speedup-typical",
+      "input": {
+        "alpha": 0.8,
+        "gamma": 4,
+        "c": 0.1
+      },
+      "expected": {
+        "speedup": 2.4011428571428572
+      }
+    },
+    {
+      "name": "speedup-cpu-pair",
+      "input": {
+        "alpha": 0.5,
+        "gamma": 2,
+        "c": 0.05
+      },
+      "expected": {
+        "speedup": 1.5909090909090908
+      }
+    },
+    {
+      "name": "simulate-low-alpha",
+      "input": {
+        "seed": 20261219,
+        "alpha": 0.2,
+        "gamma": 4,
+        "rounds": 10000
+      },
+      "expected": {
+        "tokens_per_verify": 1.2542
+      }
+    },
+    {
+      "name": "simulate-mid-alpha",
+      "input": {
+        "seed": 20261219,
+        "alpha": 0.5,
+        "gamma": 4,
+        "rounds": 10000
+      },
+      "expected": {
+        "tokens_per_verify": 1.9379
+      }
+    },
+    {
+      "name": "simulate-high-alpha",
+      "input": {
+        "seed": 20261219,
+        "alpha": 0.8,
+        "gamma": 4,
+        "rounds": 10000
+      },
+      "expected": {
+        "tokens_per_verify": 3.3688
+      }
+    },
+    {
+      "name": "simulate-alpha-0",
+      "input": {
+        "seed": 7,
+        "alpha": 0.0,
+        "gamma": 4,
+        "rounds": 100
+      },
+      "expected": {
+        "tokens_per_verify": 1.0
+      }
+    },
+    {
+      "name": "simulate-alpha-1",
+      "input": {
+        "seed": 7,
+        "alpha": 1.0,
+        "gamma": 4,
+        "rounds": 100
+      },
+      "expected": {
+        "tokens_per_verify": 5.0
+      }
+    }
+  ]
+}
