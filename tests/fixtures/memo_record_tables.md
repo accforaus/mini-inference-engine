@@ -13,6 +13,8 @@
   : 6.6절 ch04 표(kind, 형식, 열 (단위) 열)
 3. lab-plan 문서 @ 1fa050b1f6c6292521c35d2c801345cae06d64f7
   : 3.6, 4.6, 5.4절에 적힌 책 확장안 신규 id(메모가 kind를 주지 않는 id)
+4. 01-llm-inference.md @ 71fa302e87d9086e58d55e727340f74a77ec2ed6
+  : ch09 레코드 표(kind 열)
 
 옮긴 시각: 2026-12-15 (lab 브랜치 lab-record-ids, 티켓 F69 수정 1).
 
@@ -93,3 +95,15 @@
 | `ch01-sampling-dist-test-cpu` | 설계 메모 3.6절 |
 | `ch02-gqa-equivalence-cpu` | 설계 메모 4.6절 |
 | `ch03-warmup-effect-cpu` | 설계 메모 5.4절 |
+
+## series 01 문서 ch09 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch09-waste-contig-vs-paged-model` | computed | 표 레코드(S14). 길이 분포별 낭비 기댓값. 연속 할당은 reserved와 internal을 나눠 내고, 블록 할당은 블록 내부 빈칸을 낸다 | 계산 |
+| `ch09-max-concurrency-smollm2-135m-cpu` | measured | 표 레코드(S14). 같은 예산에서 최대 동시 요청 수 | CPU |
+| `ch09-waste-vs-blocksize-cpu` | measured | 표 레코드(S14). 할당기 통계로 본 낭비율(분류별) | CPU |
+| `ch09-step-latency-vs-blocksize-smollm2-135m-cpu` | measured | 표 레코드(S14). 블록 크기별 단계 지연 | CPU |
+| `ch09-cow-blocks-cpu` | measured | 표 레코드(S14). 샘플 수별 사용 블록 수 | CPU |
+| `ch09-serving-paged-qwen3-8b-gpu` | measured | 표 레코드(S14). ch08 실험에 paged 추가 | **GPU** |
+| `ch09-sim-example-illustrative` | illustrative | 표 레코드(S14). 시뮬레이터 기본 시나리오 | 계산 |
