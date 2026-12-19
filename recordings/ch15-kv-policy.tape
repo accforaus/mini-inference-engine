@@ -16,7 +16,7 @@ Enter
 Sleep 300ms
 Show
 
-Type "uv run mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 8 --json"
+Type "uv run mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json"
 Enter
 Sleep 240s
 Screenshot recordings/out/ch15-kv-policy.png
