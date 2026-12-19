@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch13")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch07", "ch13")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,12 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch07": [
+        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+        "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
+        "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
+        "pytest tests/test_ch07_memory.py",
+    ],
     "ch13": [
         "mie quantize",
         "mie generate --weights int8 --timing",
@@ -164,6 +170,11 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch07: 가상 예산 계획 두 개, CPU 단계별 메모리 표, pytest.
+    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+    "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
+    "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
+    "pytest tests/test_ch07_memory.py",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.

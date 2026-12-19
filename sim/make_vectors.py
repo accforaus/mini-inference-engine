@@ -16,6 +16,7 @@ from mie.sampling import (
     top_k_filter,
     top_p_filter,
 )
+from sim import memory_budget
 from sim.attention_matrix import apply_causal_mask, attention_output, group_kv_heads, scaled_dot_scores, softmax_rows
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.prng import Mulberry32
@@ -92,6 +93,32 @@ MAX_CONTEXT_CASES = [
 
 # Roofline 결과는 float이라 상대 오차로 대조한다(정수 벡터와 달리 언어 간 정확 일치를 전제하지 않는다).
 ROOFLINE_TOL = {"abs": 0, "rel": 1e-12}
+
+# 메모리 예산 case용 설정값(구성 필드만). 135M은 묶인 임베딩, Qwen3-8B는 묶이지 않고 qk_norm을 쓴다.
+SMOLLM2_MEM = dict(
+    vocab_size=49152, hidden_size=576, intermediate_size=1536, num_hidden_layers=30,
+    num_attention_heads=9, num_key_value_heads=3, head_dim=64,
+    tie_word_embeddings=True, qk_norm=False, attention_bias=False,
+)
+QWEN3_8B_MEM = dict(
+    vocab_size=151936, hidden_size=4096, intermediate_size=12288, num_hidden_layers=36,
+    num_attention_heads=32, num_key_value_heads=8, head_dim=128,
+    tie_word_embeddings=False, qk_norm=True, attention_bias=False,
+)
+# 메모리 예산 계산의 고정 항목값(B). 손계산과 같은 값이다.
+QWEN3_8B_PLAN = dict(
+    weight_bytes=16_381_470_720,
+    activation_bytes=2_013_265_920,
+    runtime_overhead_bytes=memory_budget.RUNTIME_OVERHEAD_BYTES,
+    layers=36, kv_heads=8, head_dim=128, dtype="bf16",
+)
+SMOLLM2_PLAN = dict(
+    weight_bytes=269_030_016,
+    activation_bytes=50_331_648,
+    runtime_overhead_bytes=memory_budget.RUNTIME_OVERHEAD_BYTES,
+    layers=30, kv_heads=3, head_dim=64, dtype="bf16",
+)
+GIB = 2**30
 
 # (이름, flops, bytes, peak_flops, bandwidth).
 # 경계: I=0, 능선점 아래, I=I*(능선점), 능선점 위, 그리고 M=1(GEMV) 두 개.
@@ -224,6 +251,84 @@ def _sampling_cases() -> list[dict]:
     return cases
 
 
+def _memory_budget_cases() -> list[dict]:
+    cases: list[dict] = []
+
+    def add(name: str, func: str, inp: dict) -> None:
+        fn = {
+            "weight_bytes": memory_budget.weight_bytes,
+            "kv_bytes_per_token": memory_budget.kv_bytes_per_token,
+            "max_resident_tokens": memory_budget.max_resident_tokens,
+            "max_concurrent_requests": memory_budget.max_concurrent_requests,
+            "memory_breakdown": memory_budget.memory_breakdown,
+        }[func]
+        cases.append({"name": name, "func": func, "input": inp, "expected": fn(**inp)})
+
+    # 가중치: 묶인 임베딩과 묶이지 않은 판, qk_norm 유무, dtype 차이.
+    add("weight-smollm2-135m-bf16-tied", "weight_bytes", dict(SMOLLM2_MEM, dtype="bf16"))
+    add("weight-smollm2-135m-fp32-tied", "weight_bytes", dict(SMOLLM2_MEM, dtype="fp32"))
+    add("weight-smollm2-135m-bf16-untied", "weight_bytes",
+        dict(SMOLLM2_MEM, dtype="bf16", tie_word_embeddings=False))
+    add("weight-qwen3-8b-bf16", "weight_bytes", dict(QWEN3_8B_MEM, dtype="bf16"))
+    add("weight-qwen3-8b-fp32", "weight_bytes", dict(QWEN3_8B_MEM, dtype="fp32"))
+    add("weight-qwen3-8b-fp8-no-qk-norm", "weight_bytes",
+        dict(QWEN3_8B_MEM, dtype="fp8", qk_norm=False))
+    add("weight-all-ones-bf16", "weight_bytes",
+        dict(vocab_size=1, hidden_size=1, intermediate_size=1, num_hidden_layers=1,
+             num_attention_heads=1, num_key_value_heads=1, head_dim=1,
+             tie_word_embeddings=True, qk_norm=False, attention_bias=False, dtype="bf16"))
+
+    # 토큰당 KV 바이트.
+    add("kv-per-token-smollm2-135m-bf16", "kv_bytes_per_token",
+        dict(layers=30, kv_heads=3, head_dim=64, dtype="bf16"))
+    add("kv-per-token-qwen3-8b-bf16", "kv_bytes_per_token",
+        dict(layers=36, kv_heads=8, head_dim=128, dtype="bf16"))
+    add("kv-per-token-qwen3-8b-fp32", "kv_bytes_per_token",
+        dict(layers=36, kv_heads=8, head_dim=128, dtype="fp32"))
+    add("kv-per-token-all-ones-int4", "kv_bytes_per_token",
+        dict(layers=1, kv_heads=1, head_dim=1, dtype="int4"))
+
+    # 최대 상주 토큰: 24GiB·2GiB, 경계(정확히 7토큰/1 부족), 예산 부족, util 0.
+    per_token_qwen = 2 * 36 * 8 * 128 * 2
+    fixed_qwen = (QWEN3_8B_PLAN["weight_bytes"] + QWEN3_8B_PLAN["activation_bytes"]
+                  + QWEN3_8B_PLAN["runtime_overhead_bytes"])
+    add("resident-qwen3-8b-24gib-0.9", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=24 * GIB, util=0.9))
+    add("resident-qwen3-8b-exact-7-tokens", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=fixed_qwen + 7 * per_token_qwen, util=1.0))
+    add("resident-qwen3-8b-one-byte-short", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=fixed_qwen + 7 * per_token_qwen - 1, util=1.0))
+    add("resident-qwen3-8b-budget-too-small", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=fixed_qwen - 1, util=1.0))
+    add("resident-qwen3-8b-util-zero", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=24 * GIB, util=0.0))
+    add("resident-smollm2-135m-2gib-0.9", "max_resident_tokens",
+        dict(SMOLLM2_PLAN, budget_bytes=2 * GIB, util=0.9))
+    # util은 십진 소수(0.5)를 정확히 Fraction으로 읽는다.
+    add("resident-qwen3-8b-24gib-util-half", "max_resident_tokens",
+        dict(QWEN3_8B_PLAN, budget_bytes=24 * GIB, util=0.5))
+
+    # 평균 길이별 동시 요청 수.
+    add("requests-qwen-28898-over-128", "max_concurrent_requests",
+        dict(max_tokens=28_898, avg_seq=128))
+    add("requests-zero-tokens", "max_concurrent_requests", dict(max_tokens=0, avg_seq=128))
+    add("requests-one-short", "max_concurrent_requests", dict(max_tokens=127, avg_seq=128))
+    add("requests-exact-one", "max_concurrent_requests", dict(max_tokens=128, avg_seq=128))
+    add("requests-smollm2-46723-over-2048", "max_concurrent_requests",
+        dict(max_tokens=46_723, avg_seq=2048))
+
+    # 항목별 분해.
+    add("breakdown-qwen3-8b-24gib-0.9", "memory_breakdown",
+        dict(QWEN3_8B_PLAN, budget_bytes=24 * GIB, util=0.9))
+    add("breakdown-smollm2-135m-2gib-0.9", "memory_breakdown",
+        dict(SMOLLM2_PLAN, budget_bytes=2 * GIB, util=0.9))
+    add("breakdown-qwen3-8b-exact-boundary", "memory_breakdown",
+        dict(QWEN3_8B_PLAN, budget_bytes=fixed_qwen + 7 * per_token_qwen, util=1.0))
+    add("breakdown-qwen3-8b-budget-too-small", "memory_breakdown",
+        dict(QWEN3_8B_PLAN, budget_bytes=fixed_qwen - 1, util=1.0))
+    return cases
+
+
 def build() -> dict[str, str]:
     prng_cases = []
     for seed in PRNG_SEEDS:
@@ -276,6 +381,7 @@ def build() -> dict[str, str]:
             [_attn_case(name, h, h_kv, seq, dim) for name, h, h_kv, seq, dim in ATTN_CASES],
             ATTN_TOL,
         )),
+        "memory_budget.json": _dump(_doc(_memory_budget_cases())),
     }
 
 

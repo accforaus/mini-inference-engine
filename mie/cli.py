@@ -15,16 +15,126 @@ from bench.run_ch03_bandwidth import (
 from bench.run_ch03_gemm import gemm_sweep_table, sweep_sides
 from mie import report
 from mie.config import ModelConfig
-from mie.cost.memory import DTYPE_BYTES, kv_bytes, max_context_for_budget
+from mie.cost.memory import (
+    DTYPE_BYTES,
+    PLAN_AVG_SEQS,
+    kv_bytes,
+    max_context_for_budget,
+    memory_plan,
+)
 from mie.prompts import FIXED_PROMPT
 from mie.stats import MEDIAN_MIN_N
 from sim.kv_cache import kv_bytes_per_token
 
 QUICK_REPEAT = 10   # --quick의 반복 수. mie.stats.MEDIAN_MIN_N(중앙값 최소 표본 수)와 같다
 
+PLAN_COLUMNS = [
+    "budget",
+    "usable",
+    "weights",
+    "activation",
+    "overhead",
+    "kv_cache",
+    "max_tokens",
+    "requests_128",
+    "requests_512",
+    "requests_1024",
+    "requests_2048",
+]
+
 
 def _cmd_env(args: argparse.Namespace) -> int:
     print(json.dumps(sysinfo.collect(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _parse_budget_bytes(text: str) -> int:
+    suffix = ""
+    for candidate in ("GiB", "MiB", "B"):
+        if text.endswith(candidate):
+            suffix = candidate
+            num = text[: -len(candidate)]
+            break
+    else:
+        num = text
+    if not num or not num.isdigit():
+        raise ValueError(f"--budget 형식이 잘못됐다: {text!r}")
+    mult = {"GiB": 2**30, "MiB": 2**20, "B": 1}.get(suffix, 1)
+    return int(num) * mult
+
+
+def _parse_budget_list(text: str) -> list[int]:
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(not part for part in parts):
+        raise ValueError(f"--budget 목록이 비어 있다: {text!r}")
+    return [_parse_budget_bytes(part) for part in parts]
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    """예산별 메모리 계획 표(항목별 바이트, 최대 상주 토큰, 평균 길이별 요청 수)."""
+    try:
+        budgets = _parse_budget_list(args.budget)
+    except ValueError as e:
+        args.parser.error(str(e))
+    if not (0 < args.util <= 1):
+        args.parser.error(f"--util은 0보다 크고 1 이하여야 한다(받은 것: {args.util})")
+    from mie.models import snapshot
+
+    try:
+        # --config-only면 models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다).
+        path = snapshot(args.model, config_only=True) if args.config_only else snapshot(args.model)
+    except Exception as e:
+        args.parser.error(f"모델을 받을 수 없다: {e}")
+    try:
+        cfg = ModelConfig.from_hf(path)
+    except (OSError, ValueError) as e:
+        args.parser.error(f"config를 읽을 수 없다: {e}")
+    rows = []
+    try:
+        for budget in budgets:
+            plan = memory_plan(cfg, budget, args.util, dtype=args.dtype)
+            rows.append(
+                [
+                    budget,
+                    plan["usable_bytes"],
+                    plan["weights_bytes"],
+                    plan["activation_bytes"],
+                    plan["runtime_overhead_bytes"],
+                    plan["kv_bytes"],
+                    plan["max_tokens"],
+                    *[plan["requests_by_avg_seq"][seq] for seq in PLAN_AVG_SEQS],
+                ]
+            )
+    except (TypeError, ValueError) as e:
+        args.parser.error(str(e))
+    byte_names = {"budget", "usable", "weights", "activation", "overhead", "kv_cache"}
+    columns = []
+    for name in PLAN_COLUMNS:
+        column = {"name": name}
+        if name in byte_names:
+            column["unit"] = "B"
+        elif name == "max_tokens":
+            column["unit"] = "token"
+        columns.append(column)
+    _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
+    return 0
+
+
+def _cmd_bench_memory(args: argparse.Namespace) -> int:
+    """적재·prefill·decode 단계별 메모리 실측과 계획값 비교 표."""
+    if args.seq < 1:
+        args.parser.error(f"--seq는 1 이상이어야 한다(받은 것: {args.seq})")
+    if args.device == "cuda":
+        import torch
+
+        if not torch.cuda.is_available():
+            print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+                  file=sys.stderr)
+            return 1
+    from bench.run_ch07_memory import memory_table
+
+    table = memory_table(args.model, seq=args.seq, dtype=args.dtype, device=args.device)
+    _emit_table(args.parser, table, args.table_out)
     return 0
 
 
@@ -535,78 +645,6 @@ def _cmd_eval_ppl(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_budget_gib(text: str) -> float:
-    """'24GiB' 또는 '24' 같은 예산 문자열을 GiB 실수로 바꾼다."""
-    if not isinstance(text, str):
-        raise ValueError(f"예산이 문자열이 아니다: {text!r}")
-    stripped = text.strip()
-    if stripped.endswith("GiB"):
-        stripped = stripped[:-3]
-    try:
-        value = float(stripped)
-    except ValueError:
-        raise ValueError(f"예산을 읽을 수 없다: {text!r}")
-    return value
-
-
-def _cmd_plan(args: argparse.Namespace) -> int:
-    import math
-
-    from mie.cost.memory import memory_plan
-    from mie.models import snapshot
-
-    if args.config is not None and args.model is not None:
-        args.parser.error("--config와 --model은 함께 쓸 수 없다")
-    try:
-        budget_gib = _parse_budget_gib(args.budget)
-    except ValueError as e:
-        args.parser.error(str(e))
-    if not math.isfinite(budget_gib) or budget_gib <= 0:
-        args.parser.error(f"--budget은 0보다 커야 한다: {args.budget!r}")
-    if not math.isfinite(args.util) or not (0 < args.util <= 1):
-        args.parser.error(f"--util은 0보다 크고 1 이하여야 한다: {args.util}")
-    try:
-        if args.config is not None:
-            cfg = ModelConfig.from_hf(args.config)
-        else:
-            name = args.model if args.model is not None else "qwen3-8b"
-            cfg = ModelConfig.from_hf(snapshot(name, config_only=True))
-    except (OSError, ValueError) as e:
-        args.parser.error(f"config를 읽을 수 없다: {e}")
-    except Exception as e:
-        args.parser.error(f"모델을 받을 수 없다: {e}")
-
-    budget_bytes = int(budget_gib * 2**30)
-    budget_value = int(budget_gib) if float(budget_gib).is_integer() else float(budget_gib)
-    kv_dtypes = [args.dtype]
-    if args.kv_dtype is not None and args.kv_dtype != args.dtype:
-        kv_dtypes.append(args.kv_dtype)
-    rows = []
-    for kv_dtype in kv_dtypes:
-        plan = memory_plan(
-            cfg, budget_bytes=budget_bytes, util=args.util,
-            weights_dtype=args.dtype, kv_dtype=kv_dtype,
-        )
-        rows.append([
-            plan["kv_dtype"], plan["weights_dtype"], budget_value, args.util,
-            plan["weight_bytes"], plan["available_bytes"], plan["per_token_bytes"],
-            plan["max_context"], plan["max_concurrent_requests"],
-        ])
-    columns = [
-        {"name": "kv_dtype"},
-        {"name": "weights_dtype"},
-        {"name": "budget_gib", "unit": "GiB"},
-        {"name": "util"},
-        {"name": "weight_bytes", "unit": "B"},
-        {"name": "available_bytes", "unit": "B"},
-        {"name": "per_token_bytes", "unit": "B"},
-        {"name": "max_context", "unit": "token"},
-        {"name": "max_concurrent_requests", "unit": "count"},
-    ]
-    _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
-    return 0
-
-
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
 
@@ -1000,6 +1038,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
+    p = bench_sub.add_parser("memory", help="적재·prefill·decode 단계별 메모리와 계획값 비교 표를 낸다", allow_abbrev=False)
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--seq", type=int, default=1024, help="prefill 입력 토큰 수(1 이상)")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
+                   help="모델·캐시·입력 텐서의 장치. cuda인데 CUDA를 못 쓰면 모델을 읽기 전에 "
+                        "이유 한 줄과 0이 아닌 종료 코드로 끝낸다(CPU로 바꾸지 않는다)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_bench_memory, parser=p)
+
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
     p.add_argument("--text", required=True)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
@@ -1066,19 +1114,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.set_defaults(func=_cmd_eval_ppl, parser=p)
 
-    p = sub.add_parser("plan", help="예산 안의 가중치·KV 메모리와 문맥·동시 요청 수를 낸다", allow_abbrev=False)
-    p.add_argument("--model", default=None, help="models.toml 키 또는 repo 이름. 기본값은 qwen3-8b")
-    p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)")
-    p.add_argument("--budget", default="24GiB", help="예산(GiB, 'GiB' 접미사 허용). 기본값은 24GiB")
-    p.add_argument("--util", type=float, default=0.9, help="예산 중 쓸 비율(0 < util <= 1)")
-    p.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16", help="가중치 dtype")
-    p.add_argument("--kv-dtype", choices=list(DTYPE_BYTES), default=None,
-                   help="KV 캐시 dtype. 기본 행에 더해 비교 행을 출력한다")
-    p.add_argument("--config-only", action="store_true",
-                   help="config만 읽는다(모델 가중치를 받지 않는다)")
-    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
-    p.set_defaults(func=_cmd_plan, parser=p)
-
     p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--prompt", default=None, help=f"기본값은 FIXED_PROMPT: {FIXED_PROMPT!r}")
@@ -1100,6 +1135,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
+
+    p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
+    p.add_argument("--model", required=True, help="models.toml 키 또는 repo 이름")
+    p.add_argument("--budget", required=True,
+                   help="예산. GiB·MiB·B 접미사 또는 정수 바이트. 쉼표 목록이면 예산별 행")
+    p.add_argument("--util", type=float, default=0.9, help="사용 비율(0보다 크고 1 이하)")
+    p.add_argument("--dtype", choices=sorted(DTYPE_BYTES), default="bf16")
+    p.add_argument("--config-only", action="store_true",
+                   help="models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다)")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_plan, parser=p)
     return parser
 
 

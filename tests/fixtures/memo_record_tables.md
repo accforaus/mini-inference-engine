@@ -82,6 +82,16 @@
 | `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
 | `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
 
+## series 01 문서 ch07 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch07-plan-smollm2-135m-model` | computed | 표 레코드(S14). 가상 예산별 메모리 계획 | 계산 |
+| `ch07-plan-qwen3-8b-24gib-model` | computed | 표 레코드(S14). 가상 24 GiB 예산 계획 | 계산 |
+| `ch07-rss-breakdown-smollm2-135m-cpu` | measured | 표 레코드(S14). 적재·prefill·decode 시 프로세스 메모리 | CPU |
+| `ch07-alloc-breakdown-qwen3-8b-gpu` | measured | 표 레코드(S14). 같은 단계별 `memory_allocated`/`reserved` | **GPU** |
+| `ch07-plan-vs-actual-qwen3-8b-gpu` | computed (측정 파생, 4.1절) | 표 레코드(S14). 위 측정과 계산값의 차이. `inputs` = `ch07-alloc-breakdown-qwen3-8b-gpu`, `ch07-plan-qwen3-8b-24gib-model` | **GPU** |
+
 ## 메모가 kind를 주지 않는 id
 
 아래 세 id는 설계 메모 3.6·4.6·5.4절에 「책 확장안 신규」로 적혀 있지만 어떤
