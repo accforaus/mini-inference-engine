@@ -251,3 +251,113 @@ def test_cli_generate_regex_end_to_end(capsys):
     assert "unconstrained" in out
     assert "constrained" in out
     assert "token" in out
+
+
+# ── r1 수정: 중첩 반복은 fail-closed로 거부한다(리뷰 2026-12-19-F153-r1 MEDIUM-2) ──
+
+
+@pytest.mark.parametrize("pattern", ["a**", "a+*", "a*+", "a??", "a?+", "a***"])
+def test_nested_repetition_rejected(pattern):
+    # 중첩 반복은 문서화된 부분집합에 없다. Python re는 multiple repeat 오류를 내고,
+    # *+·??·?+는 possessive·lazy 의미가 있어 같은 구문으로 받아들여선 안 된다.
+    with pytest.raises(FSMError):
+        compile_fsm(pattern)
+
+
+# ── r1 수정: FSM 입력은 토큰이 실제로 디코드되는 글자다(리뷰 2026-12-19-F153-r1 HIGH) ──
+
+
+@pytest.fixture(scope="module")
+def model_path():
+    from mie.models import snapshot
+    return snapshot("smollm2-135m")
+
+
+@pytest.fixture(scope="module")
+def tokenizer(model_path):
+    from mie.tokenizer import Tokenizer
+    return Tokenizer.from_pretrained(model_path)
+
+
+def test_decoded_token_texts_matches_decode(tokenizer, model_path):
+    # raw 어휘 49,152개 중 32,905개가 토큰별 decode 문자열과 다르다. raw 문자열은
+    # 바이트 수준 BPE 기호("Ġt", "Ċ", "<|endoftext|>" 등)이고, 모델의 실제 출력이
+    # 디코드되는 글자는 다르다(" t", "\n", ""). decoded_token_texts는 decode([id])와
+    # 같은 글자를 돌려야 한다(FSM 제약이 최종 출력과 어긋나지 않으려면).
+    from tokenizers import Tokenizer as RawTokenizer
+
+    texts = tokenizer.decoded_token_texts()
+    raw = RawTokenizer.from_file(str(model_path / "tokenizer.json"))
+    raw_vocab = raw.get_vocab()
+    assert len(texts) == len(raw_vocab)
+    assert tokenizer.eos_id == 0
+    assert texts[raw.token_to_id("<|endoftext|>")] == ""
+    assert texts[raw.token_to_id("Ġt")] == " t"
+    assert texts[raw.token_to_id("Ċ")] == "\n"
+    for s, i in raw_vocab.items():
+        assert texts[i] == tokenizer.decode([i]), s
+
+
+@pytest.fixture(scope="module")
+def model():
+    # bench·cli의 제약 생성 경로는 HF 모델(AutoModelForCausalLM)을 쓴다.
+    # bench의 생산 로더를 그대로 써서 시험이 생산 경로와 같은 조건에서 돈다.
+    import torch
+    from bench.run_ch14_structured import _load_model
+
+    torch.set_num_threads(4)
+    model, _tokenizer = _load_model()
+    return model
+
+
+@pytest.fixture(scope="module")
+def constrained_contexts(model, tokenizer):
+    """패턴별 (fsm, 어휘 색인, tok_str). 어휘는 생산 경로(_vocab)의 디코드 문자열이다.
+
+    (ab|cd)+는 여기서 넣지 않는다: 마스크가 완료 가능한 접두사 토큰("c" 등)을 허용하므로
+    생성이 패턴 중간에서 끝날 수 있고(전체 일치가 아니게 됨), 이는 어휘 문제와 별인
+    설계 속성이다. 형식 일치율 레코드도 중간에서 끝날 수 없는 패턴([0-9]+)을 쓴다.
+    """
+    from bench.run_ch14_structured import _vocab
+    from mie.constrained_decoding import build_vocab_index, compile_fsm
+
+    vocab_ids, vocab = _vocab(tokenizer)
+    contexts = {}
+    for pattern in [r"\s+", r".+", "[0-9]+", "[a-zA-Z_][a-zA-Z0-9_]*"]:
+        fsm = compile_fsm(pattern)
+        contexts[pattern] = (fsm, build_vocab_index(fsm, vocab),
+                             dict(zip(vocab_ids, vocab)))
+    return contexts
+
+
+@pytest.mark.parametrize(
+    "pattern", [r"\s+", r".+", "[0-9]+", "[a-zA-Z_][a-zA-Z0-9_]*"])
+@pytest.mark.parametrize("seed", [0, 1, 2, 7, 13])
+def test_constrained_generation_valid_under_full_decode(
+        model, tokenizer, constrained_contexts, pattern, seed):
+    # 수정 전에는 FSM 입력이 raw 어휘 문자열이라 .+ 출력에 줄바꿈(id 198 Ċ→"\n")이
+    # 새고 \s+는 허용 집합이 비어 ValueError가 났다. 생성된 토큰 id 전체를
+    # 데코드한 글자열이 정규식을 만족해야 한다(FSM으로 글자 단위 판정, re 모듈 아님).
+    from bench.run_ch14_structured import _text_valid, generate_stepwise
+    from mie.prompts import FIXED_PROMPT
+    from mie.sampling import SamplingConfig
+    from sim.prng import Mulberry32
+
+    fsm, index, tok_str = constrained_contexts[pattern]
+    new_ids, _step_ns = generate_stepwise(
+        model, tokenizer.encode(FIXED_PROMPT), max_new_tokens=8,
+        sampling=SamplingConfig(temperature=1.0), rng=Mulberry32(seed),
+        fsm=fsm, index=index, tok_str=tok_str,
+    )
+    text = tokenizer.decode(new_ids)
+    assert _text_valid(fsm, text), f"{pattern!r} seed={seed} text={text!r}"
+
+
+def test_cli_generate_regex_whitespace_pattern(capsys):
+    # HIGH: raw 어휘에서 \s+는 허용 토큰 0개(ValueError)였다. 디코드 문자열로는
+    # 179개가 허용되어 생성이 끝나고 형식 일치율 1.0이 나온다.
+    rc = cli.main(["generate", "--regex", r"\s+", "--samples", "1",
+                   "--max-new-tokens", "4", "--temperature", "0"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "constrained  1.0  1" in out
