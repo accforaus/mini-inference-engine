@@ -825,6 +825,34 @@ note = "계산. 시뮬레이터 기본 예시 부하(단계 비용은 가정값)
 
 # --- ch12 inference engine integration ---
 
+[[command]]
+id = "ch12-trace-chat"
+command = "mie trace make --seed 12012 --n 4 --prompt-tokens 16 --output-len 4 --out bench/traces/ch12-chat.jsonl"
+
+[[command]]
+id = "ch12-trace-sharedprefix"
+command = "mie trace make --seed 12013 --n 4 --prompt-tokens 32 --output-len 4 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
+
+[[command]]
+id = "ch12-trace-longdoc"
+command = "mie trace make --seed 12014 --n 4 --prompt-tokens 16 --output-len 4 --long-prompt-ratio 0.25 --long-prompt-len 128 --out bench/traces/ch12-longdoc.jsonl"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-chat-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_chat.json"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_sharedprefix.json"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-longdoc-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_longdoc.json"
+
+[[command]]
+id = "ch12-flags-equivalence-smollm2-135m-cpu"
+command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
+
 [[record]]
 id = "ch12-ablation-smollm2-135m-chat-cpu"
 kind = "measured"

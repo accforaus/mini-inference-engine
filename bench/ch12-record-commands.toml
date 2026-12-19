@@ -1,4 +1,4 @@
-# Task 2b가 bench/records.toml에 옮길 ch12 명령 원본.
+# ch12 생성 명령 원본. bench/records.toml에도 같은 [[command]] 행을 기록한다.
 # 트레이스는 저장소-relative 경로와 고정 seed로 다시 만들 수 있다.
 
 [[command]]
