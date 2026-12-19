@@ -133,6 +133,10 @@ jobs:
           run uv run mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB
           run uv run mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024
           run uv run pytest tests/test_ch07_memory.py
+          # ch09 실습: 연속·paged 서빙 비교와 fork 시뮬레이터. pytest는 README_ONLY에 둔다.
+          run uv run mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB
+          run uv run mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB
+          run uv run mie kv-sim --scenario fork --samples 4
           # ch11 실습 1단계: greedy 투기적 생성. 토큰열은 --draft-model 없는 실행과 같다.
           run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats
           # ch11 실습 2단계: 온도 1, γ별 수용률 표(--seed 0은 기본값이라 생략).
