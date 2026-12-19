@@ -284,3 +284,52 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+# --- ch10 prefix 적중·chunked prefill ---
+
+[[record]]
+id = "ch10-hit-rate-model"
+kind = "computed"
+command = "python bench/run_ch10_prefix.py --mode hit-rate-model --table-out ch10_hit_rate_model.json"
+unit = "ratio"
+columns = ["shared_prefix_ratio", "expected_hit_rate"]
+note = "계산. 공통 앞부분 비율별 기대 적중률 floor(shared/k)·k/prompt를 낸다. 해시는 꽉 찬 블록에만 붙으므로 공통 길이를 블록 크기로 내린 식이다."
+
+[[record]]
+id = "ch10-hit-rate-cpu"
+kind = "measured"
+command = "python bench/run_ch10_prefix.py --mode hit-rate"
+unit = "ratio"
+columns = []
+note = "실측(CPU). prefix cache를 켠 서빙에서 요청별 적중 블록 수로 잰 실제 적중률(스칼라)."
+
+[[record]]
+id = "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch10_prefix.py --mode ttft-sweep --table-out ch10_ttft_vs_prefix.json"
+unit = "s"
+columns = ["shared_prefix_ratio", "ttft_p50_s", "ttft_p95_s"]
+note = "실측(CPU). 공통 앞부분 비율을 바꿔 가며 TTFT 분위수를 낸다(prefix cache 켬)."
+
+[[record]]
+id = "ch10-itl-p95-chunked-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch10_chunked.py --mode itl-budget-sweep --budgets 128,256,512 --table-out ch10_itl_budget.json"
+unit = "s"
+columns = ["token_budget", "itl_p95_s"]
+note = "실측(CPU). 토큰 예산별 다른 요청의 p95 ITL을 낸다(긴 프롬프트가 섞인 트레이스)."
+
+[[record]]
+id = "ch10-ttft-long-chunked-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch10_chunked.py --mode ttft-long-compare --token-budget 256 --table-out ch10_ttft_long.json"
+unit = "s"
+columns = ["chunked_prefill", "ttft_long_p50_s", "ttft_long_p95_s", "itl_p95_other_s"]
+note = "실측(CPU). chunked prefill 켜기·끄기로 긴 프롬프트 TTFT와 다른 요청 p95 ITL을 비교한다."
+
+[[record]]
+id = "ch10-serving-qwen3-8b-gpu"
+kind = "measured"
+command = "python bench/run_ch10_chunked.py --mode compare --model qwen3-8b --dtype bf16 --device cuda --table-out ch10_gpu.json"
+unit = "s"
+columns = ["config", "itl_p95_s", "ttft_long_p50_s", "ttft_long_p95_s"]
+note = "실측(GPU). 같은 실험을 GPU에서 chunked prefill 켜기·끄기로 비교한다."

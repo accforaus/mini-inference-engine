@@ -28,7 +28,8 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
+# 시리즈 문서 ch10 레코드 표 6개. 총 39개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +64,12 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch10-hit-rate-model",
+    "ch10-hit-rate-cpu",
+    "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu",
+    "ch10-itl-p95-chunked-smollm2-135m-cpu",
+    "ch10-ttft-long-chunked-smollm2-135m-cpu",
+    "ch10-serving-qwen3-8b-gpu",
 ]
 
 
@@ -157,7 +164,8 @@ def _parse_memo_fixture():
             section = line[3:].strip()
             prev_columns = None
             continue
-        if not line.startswith("| `ch0"):
+        # 행의 첫 칸이 레코드 id인 행만 본다. ch10처럼 장 번호가 두 자리인 id도 잡아야 한다.
+        if not line.startswith("| `ch"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         rid = cells[0].strip().strip("`")
@@ -247,11 +255,16 @@ def test_computed_table_commands_emit_table_columns(tmp_path):
         if command == NO_COMMAND or "--table-out" not in command:
             continue
         argv = shlex.split(command)
-        assert argv[0] == "mie", f"{r['id']}: mie로 시작하는 명령이 아니다: {command}"
+        if argv[0] == "mie":
+            cmd = [sys.executable, "-m", "mie.cli", *argv[1:]]
+        elif argv[0] == "python":
+            cmd = [sys.executable, *argv[1:]]
+        else:
+            raise AssertionError(f"{r['id']}: 지원하지 않는 명령 시작: {command}")
         out_name = argv[argv.index("--table-out") + 1]
         env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
         result = subprocess.run(
-            [sys.executable, "-m", "mie.cli", *argv[1:]],
+            cmd,
             capture_output=True, text=True, cwd=ROOT, env=env, timeout=600,
         )
         assert result.returncode == 0, (

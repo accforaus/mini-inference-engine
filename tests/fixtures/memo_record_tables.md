@@ -66,6 +66,17 @@
 | `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 레코드(S14). `head_dim` 명시값과 계산값으로 각각 센 토큰당 캐시 바이트(2행) | 계산 |
 | `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 구현은 열 `mode`(`none`, `cat`, `prealloc`)로 구분한다. 04-3 편. **첫 공개 범위 밖**(대표 결정 C1, 04-3은 다음에 낸다) | CPU |
 
+## series 01 문서 ch10 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch10-hit-rate-model` | computed | 표 레코드(S14). 앞부분 비율별 기대 적중률(블록 크기로 내린 식) | 계산 |
+| `ch10-hit-rate-cpu` | measured | 실제 적중률 | CPU |
+| `ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu` | measured | 표 레코드(S14). TTFT | CPU |
+| `ch10-itl-p95-chunked-smollm2-135m-cpu` | measured | 표 레코드(S14). 토큰 예산별 p95 ITL | CPU |
+| `ch10-ttft-long-chunked-smollm2-135m-cpu` | measured | 표 레코드(S14). 긴 프롬프트 TTFT | CPU |
+| `ch10-serving-qwen3-8b-gpu` | measured | 표 레코드(S14). 같은 실험 | **GPU** |
+
 ## 설계 메모 6.6절 ch04 표
 
 | id | kind | 형식 | 열 (단위) | lab 명령(PLAN.md 8절과 같음) | 편 |
