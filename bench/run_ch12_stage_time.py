@@ -146,15 +146,13 @@ def _timed_engine(engine, clock):
     original_special = getattr(engine, "_generate_paged_special", None)
     active = []
 
-    def add_sched(elapsed):
-        records["sched"] += elapsed
-        if active:
-            active[-1]["sched"] += elapsed
-
-    def finish_frame(started, frame):
+    def finish_frame(started, frame, phase):
         active.pop()
         elapsed = clock() - started
-        add_sched(max(0.0, elapsed - frame["compute"] - frame["sched"]))
+        own = max(0.0, elapsed - frame["accounted"])
+        records[phase] += own
+        if active:
+            active[-1]["accounted"] += elapsed
 
     if callable(original_step) and callable(original_step_logits):
         def timed_logits(requests):
@@ -162,22 +160,21 @@ def _timed_engine(engine, clock):
             if requests and getattr(requests[0], "generated", []):
                 phase = "decode"
             started = clock()
+            frame = {"accounted": 0.0}
+            active.append(frame)
             try:
                 return original_step_logits(requests)
             finally:
-                elapsed = clock() - started
-                records[phase] += elapsed
-                if active:
-                    active[-1]["compute"] += elapsed
+                finish_frame(started, frame, phase)
 
         def timed_step(requests):
             started = clock()
-            frame = {"compute": 0.0, "sched": 0.0}
+            frame = {"accounted": 0.0}
             active.append(frame)
             try:
                 return original_step(requests)
             finally:
-                finish_frame(started, frame)
+                finish_frame(started, frame, "sched")
 
         engine.step = timed_step
         engine.step_logits = timed_logits
@@ -185,12 +182,12 @@ def _timed_engine(engine, clock):
     if callable(original_special):
         def timed_special_generate(*args, **kwargs):
             started = clock()
-            frame = {"compute": 0.0, "sched": 0.0}
+            frame = {"accounted": 0.0}
             active.append(frame)
             try:
                 return original_special(*args, **kwargs)
             finally:
-                finish_frame(started, frame)
+                finish_frame(started, frame, "sched")
 
         engine._generate_paged_special = timed_special_generate
 
@@ -215,16 +212,12 @@ def _timed_engine(engine, clock):
 
             def timed_special(*args, _original=original, _phase=phase, **kwargs):
                 started = clock()
+                frame = {"accounted": 0.0}
+                active.append(frame)
                 try:
                     return _original(*args, **kwargs)
                 finally:
-                    elapsed = clock() - started
-                    if _phase == "sched":
-                        add_sched(elapsed)
-                    else:
-                        records[_phase] += elapsed
-                        if active:
-                            active[-1]["compute"] += elapsed
+                    finish_frame(started, frame, _phase)
 
             setattr(paged_serve, name, timed_special)
 
@@ -233,10 +226,12 @@ def _timed_engine(engine, clock):
         if callable(original_schedule):
             def timed_schedule(*args, _original=original_schedule, **kwargs):
                 started = clock()
+                frame = {"accounted": 0.0}
+                active.append(frame)
                 try:
                     return _original(*args, **kwargs)
                 finally:
-                    add_sched(clock() - started)
+                    finish_frame(started, frame, "sched")
 
             scheduler.schedule = timed_schedule
 
