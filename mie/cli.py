@@ -26,6 +26,12 @@ QUICK_REPEAT = 10   # --quick의 반복 수. mie.stats.MEDIAN_MIN_N(중앙값 �
 _POLICIES = ("full", "window", "sink-window")
 _ROPE_SCALINGS = ("none", "linear", "yarn")
 _PASSKEY_MAX_NEW_TOKENS = 100
+_PASSKEY_INTRO = (
+    "There is an important info hidden inside a lot of irrelevant text. "
+    "Find it and memorize them. I will quiz you about the important information there. "
+)
+_PASSKEY_ENDING = "What is the pass key? The pass key is"
+_PASSKEY_FILLER = "x "
 
 
 def _parse_lengths(text: str) -> list[int]:
@@ -430,27 +436,46 @@ def _make_policy_cache(cfg, model, args, policy: str, *, device: str,
 
 def _passkey_ids(tokenizer, length: int, case: int) -> list[int]:
     key = 7351 + case
-    prefix = f"The pass key is {key}. Remember it. "
-    suffix = "What is the pass key?"
-    filler = "synthetic context "
-    ids = tokenizer.encode(prefix + suffix)
+    key_text = f"The pass key is {key}. Remember it. {key} is the pass key."
+
+    def make_ids(prefix_repeats: int, suffix_repeats: int) -> list[int]:
+        text = (
+            _PASSKEY_INTRO + _PASSKEY_FILLER * prefix_repeats + key_text
+            + " x" * suffix_repeats + " " + _PASSKEY_ENDING
+        )
+        return tokenizer.encode(text)
+
+    ids = make_ids(0, 0)
     if not ids:
         raise ValueError("passkey 프롬프트를 토큰화한 결과가 비어 있다")
     if len(ids) > length:
         raise ValueError(f"passkey 길이 {length}은 프롬프트 기본 길이 {len(ids)}보다 짧다")
 
     max_repeats = length - len(ids)
-    repeats = 0
-    while repeats < max_repeats:
-        candidate = tokenizer.encode(prefix + filler * (repeats + 1) + suffix)
-        if len(candidate) > length:
+    prefix_repeats = suffix_repeats = 0
+    for step in range(max_repeats * 2):
+        if step % 2 == 0:
+            candidates = (
+                (prefix_repeats + 1, suffix_repeats),
+                (prefix_repeats, suffix_repeats + 1),
+            )
+        else:
+            candidates = (
+                (prefix_repeats, suffix_repeats + 1),
+                (prefix_repeats + 1, suffix_repeats),
+            )
+        for candidate_prefix, candidate_suffix in candidates:
+            candidate = make_ids(candidate_prefix, candidate_suffix)
+            if len(candidate) <= length:
+                prefix_repeats, suffix_repeats = candidate_prefix, candidate_suffix
+                ids = candidate
+                break
+        else:
             break
-        repeats += 1
-        ids = candidate
 
     padding = length - len(ids)
     if padding:
-        suffix_ids = tokenizer.encode(" " + suffix)
+        suffix_ids = tokenizer.encode(" " + _PASSKEY_ENDING)
         pad_ids = tokenizer.encode(" ")
         if not suffix_ids or not pad_ids or ids[-len(suffix_ids):] != suffix_ids:
             raise ValueError("passkey 프롬프트를 지정 길이로 패딩할 수 없다")
