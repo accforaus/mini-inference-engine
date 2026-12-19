@@ -143,3 +143,16 @@ def test_gpu_command_skeleton_supports_help_without_running_a_comparison():
     assert "--model" in result.stdout
     assert "--trace" in result.stdout
     assert "--table-out" in result.stdout
+
+
+def test_gpu_command_skeleton_rejects_execution_without_running_a_comparison():
+    result = subprocess.run(
+        [sys.executable, "bench/run_ch12_vs_vllm.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "GPU comparison execution" in result.stderr
+    assert "follow-up ticket" in result.stderr
