@@ -23,7 +23,11 @@ NO_TAG = "태그 전"
 
 
 def _chapter_rows():
-    """README 「챕터 태그」 표에서 {장: [칸, …]}을 뽑는다. 칸은 태그, 장, 실습 명령, 녹화 대본 순."""
+    """README 「챕터 태그」 표에서 {장: [칸, …]}을 뽑는다. 칸은 태그, 장, 실습 명령, 녹화 대본 순.
+
+    한 장이 여러 행으로 나뉘어 있으면(표 행마다 300자 문단 한도) 실습 명령·녹화 대본 칸을
+    행 순서대로 이어 붙여 한 칸으로 만든다. 명령 고정은 이어 붙은 전체를 본다.
+    """
     readme = (ROOT / "README.md").read_text()
     assert "## 챕터 태그" in readme, "README에 「챕터 태그」 절이 없다"
     section = readme.split("## 챕터 태그", 1)[1].split("\n## ", 1)[0]
@@ -39,7 +43,12 @@ def _chapter_rows():
             continue  # 헤더와 구분 줄
         m = re.match(r"(ch\d\d)\b", cells[1])
         if m:
-            rows[m.group(1)] = cells
+            ch = m.group(1)
+            if ch in rows:
+                rows[ch][2] += "<br>" + cells[2]
+                rows[ch][3] += "<br>" + cells[3]
+            else:
+                rows[ch] = cells
     return rows
 
 
