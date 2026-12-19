@@ -241,8 +241,17 @@ def test_attn_memory_json_output(tmp_path):
         "8,16",
         "--impl",
         "naive,tiled",
+        "--threads",
+        "2",
     )
-    assert set(doc) == {"columns", "rows"}
+    assert set(doc) == {"columns", "rows", "meta"}
+    assert doc["meta"]["requested_threads"] == 2
+    assert doc["meta"]["torch_threads"] == 2
+    direct = _last_json(
+        _run_direct_memory("--seq", "8", "--impl", "naive", "--threads", "2", "--json")
+    )
+    assert direct["meta"]["requested_threads"] == 2
+    assert direct["meta"]["torch_threads"] == 2
     names = [column["name"] for column in doc["columns"]]
     assert "seq" in names and "impl" in names
     assert len(doc["rows"]) == 4

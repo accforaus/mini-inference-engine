@@ -64,6 +64,9 @@ def test_run_phases_emits_table_rows_as_lists(monkeypatch):
         batches=[1],
         repeat=1,
         warmup=0,
+        threads=2,
         engine=(object(), object(), _Tokenizer()),
     )
     assert table["rows"] == [[2, 1, 1, 10.0, 4.0, 4.0, 22.0, 100.0]]
+    assert table["meta"]["requested_threads"] == 2
+    assert table["meta"]["torch_threads"] == 2

@@ -60,6 +60,14 @@ def test_bench_threads_are_applied_and_recorded(threads, tmp_path):
 def test_measurement_parsers_default_to_four_threads(argv):
     args = cli.build_parser().parse_args(argv)
     assert getattr(args, "threads", None) == 4
+    for extra_argv in (
+        ["bench", "phases"],
+        ["bench", "memory"],
+        ["bench", "structured", "--trace", "bench/traces/ch08.jsonl"],
+        ["bench", "attn-memory", "--seq", "8"],
+    ):
+        args = cli.build_parser().parse_args(extra_argv)
+        assert getattr(args, "threads", None) == 4
 
 
 @pytest.mark.parametrize(
@@ -81,6 +89,21 @@ def test_script_entry_points_list_threads_option(script):
     )
     assert result.returncode == 0, result.stderr
     assert "--threads" in result.stdout
+    for extra_script in (
+        "run_ch05_phases.py",
+        "run_ch06_memory.py",
+        "run_ch07_memory.py",
+        "run_ch14_structured.py",
+    ):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "bench" / extra_script), "--help"],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            timeout=600,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "--threads" in result.stdout
 
 
 def test_ch01_examples_are_same_meaning_pairs():

@@ -408,6 +408,42 @@ def test_build_memory_table_columns_and_diff():
     assert cpu_table["rows"][0][5] == 1000 - 16_918_341_632
 
 
+def test_cli_and_script_bench_memory_pass_threads_and_write_meta(
+        monkeypatch, tmp_path, capsys):
+    from mie import cli
+    import bench.run_ch07_memory as runner
+
+    seen = {}
+
+    def fake_memory_table(model_name, **kwargs):
+        seen.update(kwargs)
+        threads = kwargs["threads"]
+        return {
+            "columns": [{"name": "stage"}],
+            "rows": [],
+            "meta": {"requested_threads": threads, "torch_threads": threads},
+        }
+
+    monkeypatch.setattr(runner, "memory_table", fake_memory_table)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    assert cli.main([
+        "bench", "memory", "--model", "smollm2-135m", "--seq", "8",
+        "--threads", "2", "--table-out", "memory.json",
+    ]) == 0
+    assert seen["threads"] == 2
+    doc = json.loads((tmp_path / "memory.json").read_text(encoding="utf-8"))
+    assert doc["meta"]["requested_threads"] == 2
+    assert doc["meta"]["torch_threads"] == 2
+
+    capsys.readouterr()
+    assert runner.main([
+        "--model", "smollm2-135m", "--seq", "8", "--threads", "2", "--json",
+    ]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["meta"]["requested_threads"] == 2
+    assert printed["meta"]["torch_threads"] == 2
+
+
 def test_cli_bench_memory_rejects_seq_zero(monkeypatch, capsys):
     from mie import cli
 

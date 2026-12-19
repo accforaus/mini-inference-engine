@@ -8,6 +8,7 @@ FSM 전이, 어휘 색인, 마스크 재정규화, 신규 CLI의 실패 경로�
 softmax로 재정규화한다. t∈A이면 p'(t)=p(t)/Σ_{u∈A}p(u), 아니면 p'(t)=0이다.
 """
 
+import json
 import math
 
 import pytest
@@ -251,6 +252,25 @@ def test_cli_generate_regex_end_to_end(capsys):
     assert "unconstrained" in out
     assert "constrained" in out
     assert "token" in out
+
+
+def test_structured_script_passes_threads_and_preserves_output_fields(monkeypatch, capsys):
+    import bench.run_ch14_structured as runner
+
+    def fake_valid_rate_table(regex, *, samples, max_new_tokens, threads):
+        assert threads == 2
+        return {
+            "columns": runner.VALID_RATE_COLUMNS,
+            "rows": [],
+            "meta": {"requested_threads": threads, "torch_threads": threads},
+        }
+
+    monkeypatch.setattr(runner, "valid_rate_table", fake_valid_rate_table)
+    assert runner.main(["--valid-rate", "--threads", "2", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["threads"] == 2
+    assert doc["meta"]["requested_threads"] == 2
+    assert doc["meta"]["torch_threads"] == 2
 
 
 # ── r1 수정: 중첩 반복은 fail-closed로 거부한다(리뷰 2026-12-19-F153-r1 MEDIUM-2) ──
