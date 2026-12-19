@@ -212,10 +212,10 @@ def _prepare(st: _Request, pool: PagedKVCache, pcache: PrefixCache | None,
     if pcache is not None:
         plan = pcache.lookup_and_allocate(st.prompt)
         st.plan = plan
-        table = list(plan.block_ids)
-        n_extra = max(0, _ceil_div(total, pool.block_size) - len(table))
+        n_extra = max(0, _ceil_div(total, pool.block_size) - len(plan.block_ids))
         extras = pcache.allocate_extra(n_extra) if n_extra > 0 else []
-        st.owned = list(plan.block_ids) + extras
+        table = list(plan.block_ids) + extras
+        st.owned = list(table)
         # 전체 적중(시작 위치가 프롬프트 끝)이면 마지막 토큰 하나를 다시 계산해
         # 로짓을 얻는다(KV는 같은 값으로 다시 쓰인다).
         st.prefill_from = min(plan.start_pos, len(st.prompt) - 1)
@@ -245,12 +245,18 @@ def _forward(st: _Request, model, ids: list[int], start_pos: int) -> torch.Tenso
         return model(tensor, cache=st.rcache, start_pos=start_pos)
 
 
-def _prefill_step(st: _Request, model, n: int, t0: float) -> None:
-    """prefill 토큰 n개를 돌린다. 마지막 조각이면 첫 토큰을 낸다(TTFT 시각)."""
+def _prefill_step(st: _Request, model, n: int, t0: float,
+                  pcache: PrefixCache | None = None) -> None:
+    """prefill 토큰 n개를 돌린다. 마지막 조각이면 첫 토큰을 낸다(TTFT 시각).
+
+    prefill이 끝나면 prefix cache에 해시를 등록한다(다음 요청이 적중할 수 있게).
+    """
     end = st.prefill_done + n
     logits = _forward(st, model, st.prompt[st.prefill_done:end], st.prefill_done)
     st.prefill_done = end
     if st.prefill_done >= len(st.prompt):
+        if pcache is not None and st.plan is not None:
+            pcache.register(st.plan)
         st.emitted.append(greedy(logits[0, -1]))
         st.ts.append(time.perf_counter() - t0)
         st.phase = "decode"
@@ -310,7 +316,7 @@ def serve_offline(model, cfg: ModelConfig, trace, *,
         # 요청마다 한 번에: prefill 통째로 → decode 반복.
         for st in states:
             _prepare(st, pool, pcache, plain_alloc)
-            _prefill_step(st, model, len(st.prompt) - st.prefill_done, t0)
+            _prefill_step(st, model, len(st.prompt) - st.prefill_done, t0, pcache)
             while st.phase == "decode" and len(st.emitted) < st.output_len:
                 _decode_step(st, model, t0)
             _release(st, pcache, plain_alloc)
@@ -333,7 +339,7 @@ def serve_offline(model, cfg: ModelConfig, trace, *,
             if n == 0:
                 _decode_step(st, model, t0)
             else:
-                _prefill_step(st, model, n, t0)
+                _prefill_step(st, model, n, t0, pcache)
             if st.phase == "done":
                 _release(st, pcache, plain_alloc)
         alive = [st for st in states if st.phase != "done"]
