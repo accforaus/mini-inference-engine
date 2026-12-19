@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -20,11 +21,28 @@ from pathlib import Path
 from mie import stats
 from mie.report import write_table
 
-LOADGEN_COLUMNS = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms"]
+LOADGEN_COLUMNS = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms",
+                   "threads", "thread_env"]
+
+# 스레드 수를 조이는 환경 변수(지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다).
+THREAD_ENV_KEYS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                   "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 
 
 class LoadgenError(Exception):
     """트레이스 읽기·검증 실패."""
+
+
+def thread_metadata():
+    """측정에 쓰인 스레드 수와 스레드 관련 환경. 결과를 함께 기록한다.
+
+    threads는 torch 스레드 풀의 실제 값이고, thread_env는 스레드 제한 환경 변수의
+    원값이다(설정되지 않았으면 None).
+    """
+    import torch
+
+    return {"threads": torch.get_num_threads(),
+            "thread_env": {key: os.environ.get(key) for key in THREAD_ENV_KEYS}}
 
 
 def load_trace(path):
@@ -149,7 +167,7 @@ def main(trace, url, table_out=None):
         print(f"트레이스를 읽을 수 없다: {exc}", file=sys.stderr)
         return 1
     results, elapsed = replay(requests, url)
-    summary = summarize_results(results, elapsed)
+    summary = {**summarize_results(results, elapsed), **thread_metadata()}
     print(json.dumps({"trace_rate": header.get("rate"), "elapsed_s": round(elapsed, 3),
                       **summary}, ensure_ascii=False))
     if table_out is not None:

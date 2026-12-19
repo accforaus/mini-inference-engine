@@ -261,7 +261,7 @@ class TestSummarize:
         # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
         meta = loadgen.thread_metadata()
         assert isinstance(meta["threads"], int) and meta["threads"] >= 1
-        assert set(meta["thread_env"]) == loadgen.THREAD_ENV_KEYS
+        assert set(meta["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
         for value in meta["thread_env"].values():
             assert value is None or isinstance(value, str)
 
@@ -281,7 +281,7 @@ class TestLoadgenCli:
         # 출력 JSON 요약에도 스레드 수와 스레드 관련 환경이 기록된다.
         printed = json.loads(capsys.readouterr().out.splitlines()[0])
         assert isinstance(printed["threads"], int) and printed["threads"] >= 1
-        assert set(printed["thread_env"]) == loadgen.THREAD_ENV_KEYS
+        assert set(printed["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
         doc = json.loads((tmp_path / "tables" / "loadgen.json").read_text(encoding="utf-8"))
         assert [c["name"] for c in doc["columns"]] == loadgen.LOADGEN_COLUMNS
         assert len(doc["rows"]) == 1
@@ -373,6 +373,6 @@ class TestSaturationSweep:
             assert 0 <= row["queue_length_max"] <= 32
             # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
             assert row["threads"] == CPU_THREADS
-            assert set(row["thread_env"]) == loadgen.THREAD_ENV_KEYS
+            assert set(row["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
         # 도착률이 두 배면 같은 트레이스의 대기 열적이 다르다(열이 비어 있지는 않다).
         assert all(row["n"] == row["completed"] for row in rows)

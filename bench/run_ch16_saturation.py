@@ -28,6 +28,7 @@ SATURATION_COLUMNS = [
     "rate", "n", "completed", "errors", "throughput_req_s",
     "p95_ttft_ms_log", "p95_ttft_ms_hist",
     "kv_cache_usage_max", "num_preemptions", "queue_length_max",
+    "threads", "thread_env",
 ]
 
 
@@ -67,6 +68,7 @@ def run_sweep(trace_path, rates, *, engine_factory=None):
     import torch
 
     torch.set_num_threads(CPU_THREADS)
+    meta = loadgen.thread_metadata()  # 스레드 고정 뒤의 실제 값(지시서: 결과에 기록)
     if engine_factory is None:
         engine_factory = lambda: GenerationEngine()  # noqa: E731
 
@@ -118,6 +120,8 @@ def run_sweep(trace_path, rates, *, engine_factory=None):
             "kv_cache_usage_max": peak["kv"],
             "num_preemptions": int(serving.preemptions.value),
             "queue_length_max": peak["queue"],
+            "threads": meta["threads"],
+            "thread_env": meta["thread_env"],
         })
         httpd.shutdown()
         httpd.server_close()

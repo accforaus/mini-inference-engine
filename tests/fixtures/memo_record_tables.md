@@ -72,9 +72,9 @@
 
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |
 |---|---|---|---|
-| `ch16-metrics-vs-log-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표로 추정한 TTFT 분위수와 오프라인 로그 분위수. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max` | CPU |
-| `ch16-metrics-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표 켬·끔 처리량. 열 `n`, `completed`, `errors`, `throughput_req_s`, `p50_ttft_ms`, `p95_ttft_ms` | CPU |
-| `ch16-saturation-sweep-smollm2-135m-cpu` | measured | 표 레코드(S14). 도착률별 p95 TTFT, KV 사용률, 선점 수, 대기열 길이. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max` | CPU |
+| `ch16-metrics-vs-log-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표로 추정한 TTFT 분위수와 오프라인 로그 분위수. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max`, `threads`, `thread_env` | CPU |
+| `ch16-metrics-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표 켬·끔 처리량. 열 `n`, `completed`, `errors`, `throughput_req_s`, `p50_ttft_ms`, `p95_ttft_ms`, `threads`, `thread_env` | CPU |
+| `ch16-saturation-sweep-smollm2-135m-cpu` | measured | 표 레코드(S14). 도착률별 p95 TTFT, KV 사용률, 선점 수, 대기열 길이. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max`, `threads`, `thread_env` | CPU |
 
 ## 설계 메모 6.6절 ch04 표
 
