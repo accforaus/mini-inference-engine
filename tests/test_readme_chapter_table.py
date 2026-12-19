@@ -23,7 +23,11 @@ NO_TAG = "태그 전"
 
 
 def _chapter_rows():
-    """README 「챕터 태그」 표에서 {장: [칸, …]}을 뽑는다. 칸은 태그, 장, 실습 명령, 녹화 대본 순."""
+    """README 「챕터 태그」 표에서 {장: [칸, …]}을 뽑는다. 칸은 태그, 장, 실습 명령, 녹화 대본 순.
+
+    한 장이 여러 행으로 나뉘어 있으면(표 행마다 300자 문단 한도) 실습 명령·녹화 대본 칸을
+    행 순서대로 이어 붙여 한 칸으로 만든다. 명령 고정은 이어 붙은 전체를 본다.
+    """
     readme = (ROOT / "README.md").read_text()
     assert "## 챕터 태그" in readme, "README에 「챕터 태그」 절이 없다"
     section = readme.split("## 챕터 태그", 1)[1].split("\n## ", 1)[0]
@@ -39,7 +43,12 @@ def _chapter_rows():
             continue  # 헤더와 구분 줄
         m = re.match(r"(ch\d\d)\b", cells[1])
         if m:
-            rows[m.group(1)] = cells
+            ch = m.group(1)
+            if ch in rows:
+                rows[ch][2] += "<br>" + cells[2]
+                rows[ch][3] += "<br>" + cells[3]
+            else:
+                rows[ch] = cells
     return rows
 
 
@@ -132,7 +141,10 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch04",
     ],
     "ch10": [
+        "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
         "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
+        "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
+        "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
         "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
     ],
 }
@@ -167,9 +179,12 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
-    # ch10 표 행은 CI 4단계에 아직 넣지 않는다. serve는 커밋된 트레이스를 읽고 모델 재생은
-    # 태그 단계에서 따로 돌리며, pytest 두 파일은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
+    # ch10 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
+    # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 두 시험 파일을 이미 돌린다).
+    "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
     "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
+    "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
+    "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
     "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
 ]
 CI_ONLY = [
