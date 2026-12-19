@@ -19,6 +19,23 @@ from sim.kv_cache import kv_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 
+PASSKEY_INTRO = (
+    "There is an important info hidden inside a lot of irrelevant text. "
+    "Find it and memorize them. I will quiz you about the important information there. "
+)
+PASSKEY_ENDING = "What is the pass key? The pass key is"
+
+
+def _assert_figure_3a_prompt(prompt, key):
+    key_prompt = f"The pass key is {key}. Remember it. {key} is the pass key."
+    assert prompt.startswith(PASSKEY_INTRO)
+    assert prompt.endswith(PASSKEY_ENDING)
+    assert key_prompt in prompt
+    key_start = prompt.index(key_prompt)
+    ending_start = prompt.index(PASSKEY_ENDING)
+    assert " x " in prompt[:key_start]
+    assert " x " in prompt[key_start + len(key_prompt):ending_start]
+
 
 def _eviction():
     try:
@@ -389,13 +406,25 @@ def test_eval_passkey_command_emits_measured_json(monkeypatch, capsys):
 
 def test_synthetic_passkey_prompt_is_natural_and_exact_length():
     tokenizer = _CharacterTokenizer()
-    ids, target = cli._synthetic_ids(tokenizer, 64, case=0)
+    ids, target = cli._synthetic_ids(tokenizer, 512, case=0)
     prompt = tokenizer.decode(ids)
     assert target == 7351
-    assert len(ids) == 64
-    assert prompt.startswith("The pass key is 7351. Remember it. ")
-    assert prompt.endswith("What is the pass key?")
+    assert len(ids) == 512
+    _assert_figure_3a_prompt(prompt, 7351)
     assert "synthetic passkey passkey" not in prompt
+
+
+def test_passkey_padding_preserves_figure_3a_ending():
+    tokenizer = _CharacterTokenizer()
+    key_prompt = "The pass key is 7351. Remember it. 7351 is the pass key."
+    base = PASSKEY_INTRO + key_prompt + " " + PASSKEY_ENDING
+    length = len(tokenizer.encode(base)) + 3
+    ids = cli._passkey_ids(tokenizer, length, case=0)
+    prompt = tokenizer.decode(ids)
+    assert len(ids) == length
+    assert prompt.startswith(PASSKEY_INTRO)
+    assert key_prompt in prompt
+    assert prompt.endswith(PASSKEY_ENDING)
 
 
 def test_eval_passkey_uses_full_prompt_and_first_integer_judging(monkeypatch, capsys):
@@ -415,7 +444,7 @@ def test_eval_passkey_uses_full_prompt_and_first_integer_judging(monkeypatch, ca
 
     monkeypatch.setattr("mie.generate.generate", fake_generate)
     rc = cli.main([
-        "eval", "passkey", "--lengths", "64", "--cases", "2", "--json",
+        "eval", "passkey", "--lengths", "512", "--cases", "2", "--json",
     ])
     assert rc == 0
     doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
@@ -426,10 +455,9 @@ def test_eval_passkey_uses_full_prompt_and_first_integer_judging(monkeypatch, ca
     assert len(calls) == 2
     for index, (ids, max_new_tokens) in enumerate(calls):
         assert max_new_tokens > 1
-        assert len(ids) == 64
+        assert len(ids) == 512
         prompt = tokenizer.decode(ids)
-        assert prompt.startswith("The pass key is")
-        assert prompt.endswith("What is the pass key?")
+        _assert_figure_3a_prompt(prompt, 7351 + index)
         assert str(7351 + index) in prompt
 
 
@@ -453,7 +481,7 @@ def test_eval_passkey_judges_integer_only_within_first_100_tokens(monkeypatch, c
 
     monkeypatch.setattr("mie.generate.generate", fake_generate)
     rc = cli.main([
-        "eval", "passkey", "--lengths", "64", "--cases", "2", "--json",
+        "eval", "passkey", "--lengths", "512", "--cases", "2", "--json",
     ])
     assert rc == 0
     doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
