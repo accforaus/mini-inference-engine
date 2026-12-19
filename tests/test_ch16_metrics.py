@@ -290,7 +290,7 @@ class TestMetricsEndpoint:
 
 
 class TestTTFTBaselineIsFirstToken:
-    """TTFT 기준점이 첫 토큰인지 요청 끝인지 구별하는 시험(리뷰 M2 뮤턴트).
+    """TTFT 기준점이 첫 토큰인지 요청 끝인지 구별하는 시험(M2 뮤턴트).
 
     생성기가 첫 토큰 콜백 뒤에 고정 지연(0.3초)을 준다. TTFT는 도착~첫 토큰만
     반영해야 하고, 전체 지연은 e2e에만 보여야 한다. 기준점을 요청 끝으로 바꾼

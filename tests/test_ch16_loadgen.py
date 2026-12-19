@@ -185,7 +185,7 @@ def fast_server():
 
 class TestArrivalSpacing:
     def test_replay_preserves_arrival_spacing_on_fast_server(self, fast_server):
-        """개방 루프 도착 시각이 서버 실제 도착 간격에 그대로 찍힌다(리뷰 M4 뮤턴트).
+        """개방 루프 도착 시각이 서버 실제 도착 간격에 그대로 찍힌다(M4 뮤턴트).
 
         지연 없는 서버에 rate 40(간격 0.025초)으로 16요청을 보낸다. sleep 단위
         변환이 틀리면(s초인 지연을 ms로 나눠 sleep(delay/1000)) 요청이 거의
