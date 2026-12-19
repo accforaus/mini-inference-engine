@@ -650,7 +650,7 @@ kind = "measured"
 command = "mie bench structured --threads 4 --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --table-out structured_tpot.json"
 unit = "ms"
 columns = ["constraint", "tpot_ms", "n_steps"]
-note = "제약 유무별 TPOT(H3). 트레이스 파일은 ch08-lab 브랜치의 bench/traces/ch08.jsonl이다(이 브랜치 저장소에는 없다). 캐시 없는 생성, eos로 멈추지 않고 항상 max_new_tokens개, 단계 수는 limit × (max_new_tokens - 1). 중앙값은 표본이 최소 10개일 때만 유효하다."
+note = "제약 유무별 TPOT(H3). 트레이스 파일은 저장소 안 bench/traces/ch08.jsonl을 사용한다. 캐시 없는 생성, eos로 멈추지 않고 항상 max_new_tokens개, 단계 수는 limit × (max_new_tokens - 1). 중앙값은 표본이 최소 10개일 때만 유효하다."
 [[record]]
 id = "ch16-metrics-vs-log-smollm2-135m-cpu"
 kind = "measured"
