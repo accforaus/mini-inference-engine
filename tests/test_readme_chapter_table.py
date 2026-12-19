@@ -234,6 +234,10 @@ CI_STEP4_COMMANDS = [
     "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
     "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
     "pytest tests/test_ch07_memory.py",
+    # ch09: 연속·paged 서빙 비교와 fork 시뮬레이터. pytest는 README_ONLY에 둔다.
+    "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
+    "mie kv-sim --scenario fork --samples 4",
     # ch11: 투기적 디코딩 greedy 생성, γ별 수용률 표, pytest.
     # README 행은 300자 제한이라 모델 키와 pytest tests/ -k ch11(ch04 관례)로 줄인다.
     "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
@@ -285,10 +289,7 @@ README_ONLY = [
     "mie serve --http --metrics --port 8000",
     "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
     "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
-    # ch09는 F160에서 .github/workflows/ci.yml을 고치지 않는 예외로 남긴다.
-    "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
-    "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
-    "mie kv-sim --scenario fork --samples 4",
+    # ch09 pytest는 CI 2단계 전체 pytest가 이미 돌린다.
     "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
 ]
 CI_ONLY = [
