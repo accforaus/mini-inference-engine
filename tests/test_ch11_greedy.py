@@ -162,6 +162,34 @@ def result_first_token(target) -> int:
     return out.new_ids[0]
 
 
+def test_partial_acceptance_rewinds_cache_to_confirmed_prefix():
+    # 초안 argmax가 한 번쯤 대상과 어긋나며 부분 수용(0 < accepted < gamma) 라운드가
+    # 지나고 생성이 이어지는 구성(draft 시드 19). 되감기 뒤 두 캐시 길이는
+    # 프롬프트+확정 토큰 수라야 한다. accepted=0뿐인 실행에서는 되감기 길이의
+    # 부호가 틀려도 관측이 같으므로, 부분 수용이 이 시험의 전제다.
+    target, _ = _models()
+    draft = Transformer(CFG, _weights(CFG, seed=19)).eval()
+    target_cache = _cache()
+    draft_cache = _cache()
+    with torch.no_grad():
+        result = spec_generate(
+            target, target_cache, draft, draft_cache, PROMPT_IDS,
+            gamma=4, temperature=0.0, seed=0, max_new_tokens=MAX_NEW_TOKENS, device="cpu",
+        )
+    assert 0 < result.accepted < result.proposed
+    assert target_cache.seq_len == len(PROMPT_IDS) + len(result.new_ids)
+    assert draft_cache.seq_len == len(PROMPT_IDS) + len(result.new_ids)
+    # 부분 수용이 있어도 greedy 출력은 대상 단독 greedy와 같다.
+    baseline_cache = _cache()
+    with torch.no_grad():
+        baseline = generate(
+            target.forward, PROMPT_IDS, max_new_tokens=MAX_NEW_TOKENS,
+            sampling=SamplingConfig(temperature=0.0),
+            mode="prealloc", cache=baseline_cache, device="cpu",
+        )
+    assert result.new_ids == baseline.new_ids
+
+
 def test_invalid_gamma_or_temperature_raise():
     target, draft = _models()
     with torch.no_grad():
