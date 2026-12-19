@@ -822,3 +822,86 @@ command = "python -m sim.batching --example --table-out ch08_sim_example.json"
 unit = "s"
 columns = ["scheduler", "requests", "makespan", "p50_e2e", "p95_e2e"]
 note = "계산. 시뮬레이터 기본 예시 부하(단계 비용은 가정값)에서 두 스케줄러를 비교한다."
+
+# --- ch12 inference engine integration ---
+
+[[record]]
+id = "ch12-ablation-smollm2-135m-chat-cpu"
+kind = "measured"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_chat.json"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "실측(CPU). 짧은 대화 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+
+[[record]]
+id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
+kind = "measured"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_sharedprefix.json"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "실측(CPU). 공통 앞부분이 많은 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+
+[[record]]
+id = "ch12-ablation-smollm2-135m-longdoc-cpu"
+kind = "measured"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_longdoc.json"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "실측(CPU). 긴 문서 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+
+[[record]]
+id = "ch12-flags-equivalence-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
+unit = "token"
+columns = ["combo", "match", "tokens"]
+note = "실측(CPU). 플래그 조합과 기준 판의 greedy 토큰열 일치를 combo, match, tokens 열로 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+
+[[record]]
+id = "ch12-stage-time-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch12_stage_time.py --threads 4 --table-out ch12_stage_time.json"
+unit = "s"
+columns = ["combo", "prefill", "decode", "sched", "other", "total"]
+note = "실측(CPU). 배치 1의 단계별 지연을 combo, prefill, decode, sched, other, total 열로 기록합니다. 네 단계 시간의 합이 total입니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+
+[[record]]
+id = "ch12-amdahl-smollm2-135m-cpu"
+kind = "computed"
+command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --threads 4"
+unit = "x"
+columns = ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"]
+inputs = "ch12-stage-time-smollm2-135m-cpu"
+note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 stdout JSON에 inputs와 스레드 메타를 기록합니다. 공통 pinned_threads와 thread_metadata를 사용합니다."
+
+[[record]]
+id = "ch12-ablation-qwen3-8b-chat-gpu"
+kind = "measured"
+command = "없음"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "GPU 후속 티켓. 짧은 대화 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+
+[[record]]
+id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
+kind = "measured"
+command = "없음"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "GPU 후속 티켓. 공통 앞부분 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+
+[[record]]
+id = "ch12-ablation-qwen3-8b-longdoc-gpu"
+kind = "measured"
+command = "없음"
+unit = "req/s"
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
+note = "GPU 후속 티켓. 긴 문서 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+
+[[record]]
+id = "ch12-vs-vllm-qwen3-8b-gpu"
+kind = "measured"
+command = "없음"
+unit = "req/s"
+columns = []
+note = "GPU 후속 티켓. vLLM 비교 명령과 출력 열은 후속 작업에서 확정하며 현재 실행하지 않습니다."
