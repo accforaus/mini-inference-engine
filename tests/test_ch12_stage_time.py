@@ -197,3 +197,43 @@ def test_special_path_charges_prepare_and_policy_to_sched(monkeypatch):
         "other": 0.0,
         "total": 17.0,
     }
+
+
+def test_nested_special_sched_timers_count_each_interval_once(monkeypatch):
+    from bench.run_ch12_stage_time import _timed_engine
+    from mie.engine import paged_serve
+    from mie.engine.scheduler import ChunkedPrefillPolicy
+
+    class Clock:
+        def __init__(self):
+            self.now = 0.0
+
+        def __call__(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+
+    clock = Clock()
+
+    def schedule(self, jobs):
+        clock.advance(3.0)
+        return []
+
+    def prepare(*args):
+        ChunkedPrefillPolicy(10).schedule([])
+        clock.advance(2.0)
+
+    monkeypatch.setattr(ChunkedPrefillPolicy, "schedule", schedule)
+    monkeypatch.setattr(paged_serve, "_prepare", prepare)
+
+    class Engine:
+        def _generate_paged_special(self, prompt_ids, output_len, emit):
+            paged_serve._prepare()
+            return [1]
+
+    engine = Engine()
+    with _timed_engine(engine, clock) as records:
+        engine._generate_paged_special([1], 1, lambda token: None)
+
+    assert records == {"prefill": 0.0, "decode": 0.0, "sched": 5.0}
