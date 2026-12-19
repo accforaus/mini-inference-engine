@@ -132,7 +132,7 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch04",
     ],
     "ch07": [
-        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --util 0.9 --dtype bf16 --config-only",
+        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
         "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
         "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
         "pytest tests/test_ch07_memory.py",
@@ -162,7 +162,7 @@ CI_STEP4_COMMANDS = [
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
     # ch07: 가상 예산 계획 두 개, CPU 단계별 메모리 표, pytest.
-    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --util 0.9 --dtype bf16 --config-only",
+    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
     "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
     "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
     "pytest tests/test_ch07_memory.py",

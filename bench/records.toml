@@ -284,3 +284,45 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch07 (GPU 메모리 모델) ---
+
+[[record]]
+id = "ch07-plan-smollm2-135m-model"
+kind = "computed"
+command = "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 1GiB,2GiB --config-only --table-out plan.json"
+unit = "B"
+columns = ["budget", "usable", "weights", "activation", "overhead", "kv_cache", "max_tokens", "requests_128", "requests_512", "requests_1024", "requests_2048"]
+note = "가상 예산별 메모리 계획. 예산 목록은 쉼표로 주고 예산별 한 행이다. config.json만 받는다."
+
+[[record]]
+id = "ch07-plan-qwen3-8b-24gib-model"
+kind = "computed"
+command = "mie plan --model Qwen/Qwen3-8B --budget 24GiB --util 0.9 --dtype bf16 --config-only --table-out plan.json"
+unit = "B"
+columns = ["budget", "usable", "weights", "activation", "overhead", "kv_cache", "max_tokens", "requests_128", "requests_512", "requests_1024", "requests_2048"]
+note = "가상 24GiB 예산 계획. config.json만 받는다."
+
+[[record]]
+id = "ch07-rss-breakdown-smollm2-135m-cpu"
+kind = "measured"
+command = "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024 --table-out memory_rss.json"
+unit = "B"
+columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
+note = "적재·prefill·decode 시 프로세스 RSS. CPU에서는 allocated·reserved가 0이고 diff는 rss-plan이다."
+
+[[record]]
+id = "ch07-alloc-breakdown-qwen3-8b-gpu"
+kind = "measured"
+command = "mie bench memory --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --table-out memory_alloc.json"
+unit = "B"
+columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
+note = "실측(GPU). 같은 단계별 memory_allocated·memory_reserved. diff는 allocated-plan이다."
+
+[[record]]
+id = "ch07-plan-vs-actual-qwen3-8b-gpu"
+kind = "computed"
+command = "python bench/run_ch07_memory.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json"
+unit = "B"
+columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
+note = "측정 파생(GPU). inputs = ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model. 단계별 계획값과 실제 할당량의 차이를 JSON 한 줄로 낸다."
