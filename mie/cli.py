@@ -25,6 +25,7 @@ QUICK_REPEAT = 10   # --quick의 반복 수. mie.stats.MEDIAN_MIN_N(중앙값 �
 
 _POLICIES = ("full", "window", "sink-window")
 _ROPE_SCALINGS = ("none", "linear", "yarn")
+_PASSKEY_MAX_NEW_TOKENS = 100
 
 
 def _parse_lengths(text: str) -> list[int]:
@@ -513,14 +514,15 @@ def _cmd_eval_passkey(args: argparse.Namespace) -> int:
                         result = generate(
                             model.forward,
                             ids,
-                            max_new_tokens=32,
+                            max_new_tokens=_PASSKEY_MAX_NEW_TOKENS,
                             sampling=SamplingConfig(temperature=0.0, seed=case),
                             eos_id=None,
                             mode="cat",
                             cache=cache,
                             device=args.device,
                         )
-                        match = re.search(r"[-+]?\d+", tokenizer.decode(result.new_ids))
+                        new_ids = result.new_ids[:_PASSKEY_MAX_NEW_TOKENS]
+                        match = re.search(r"[-+]?\d+", tokenizer.decode(new_ids))
                         correct += int(match is not None and int(match.group(0)) == target)
                     rows.append({
                         "length": length,
