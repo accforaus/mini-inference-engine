@@ -129,6 +129,17 @@ def test_policy_cache_bounds_length_blocks_and_bytes():
     assert cache.original_positions(0) == [0, 1, 7, 8, 9]
 
 
+def test_policy_cache_remaining_blocks_counts_original_blocks():
+    mod = _eviction()
+    cache = mod.PolicyKVCache(
+        _cfg(), policy="sink-window", window=2, sinks=1,
+        dtype=torch.float32, block_size=4,
+    )
+    _append_tokens(cache, 10)
+    assert cache.original_positions(0) == [0, 8, 9]
+    assert cache.remaining_blocks == 2
+
+
 def test_sink_window_stores_raw_keys_and_reassigns_positions():
     mod = _eviction()
     cache = mod.PolicyKVCache(
@@ -193,6 +204,19 @@ def test_transformer_position_reassignment_changes_the_attention_input():
         with torch.no_grad():
             outputs.append(model(ids, cache=cache, start_pos=0))
     assert not torch.allclose(outputs[0], outputs[1], rtol=1e-6, atol=1e-6)
+
+
+def test_attention_cached_positions_masks_future_original_positions():
+    from mie.model.attention import attention_cached_positions
+
+    q = torch.zeros(1, 1, 1, 4)
+    k = torch.zeros(1, 1, 2, 4)
+    v = torch.tensor([[[[1.0, 1.0, 1.0, 1.0], [100.0, 100.0, 100.0, 100.0]]]])
+    for k_positions in ([0, 9], [5, 9]):
+        output = attention_cached_positions(
+            q, k, v, q_positions=[5], k_positions=k_positions,
+        )
+        torch.testing.assert_close(output, v[:, :, :1])
 
 
 def test_generate_parser_accepts_policy_sweep_and_rejects_bad_values(capsys):

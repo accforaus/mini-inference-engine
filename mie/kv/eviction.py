@@ -7,7 +7,7 @@ from torch import Tensor
 
 from mie.config import ModelConfig
 from sim.kv_cache import kv_bytes
-from sim.kv_eviction import apply_sink_window, apply_window
+from sim.kv_eviction import apply_sink_window, apply_window, block_indexes
 
 __all__ = ["PolicyKVCache", "retained_positions"]
 
@@ -116,7 +116,7 @@ class PolicyKVCache:
 
     @property
     def remaining_blocks(self) -> int:
-        return (self.cached_len + self.block_size - 1) // self.block_size
+        return len(block_indexes(self.original_positions(0), self.block_size))
 
     @property
     def nbytes(self) -> int:
