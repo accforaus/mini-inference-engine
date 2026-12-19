@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 0,
+    "rel": 0
+  },
+  "cases": [
+    {
+      "name": "window-and-sinks",
+      "input": {
+        "length": 10,
+        "window": 3,
+        "sinks": 2,
+        "block_size": 2,
+        "scores": [
+          0.1,
+          0.9,
+          0.5,
+          0.7,
+          0.2,
+          0.8,
+          0.4,
+          0.6,
+          0.3,
+          0.0
+        ],
+        "k": 3
+      },
+      "expected": {
+        "window_positions": [
+          7,
+          8,
+          9
+        ],
+        "sink_window_positions": [
+          0,
+          1,
+          7,
+          8,
+          9
+        ],
+        "window_blocks": [
+          3,
+          4
+        ],
+        "sink_window_blocks": [
+          0,
+          3,
+          4
+        ],
+        "heavy_hitter": [
+          1,
+          5,
+          3
+        ]
+      }
+    },
+    {
+      "name": "overlap-boundary",
+      "input": {
+        "length": 4,
+        "window": 3,
+        "sinks": 2,
+        "block_size": 2,
+        "scores": [
+          0.1,
+          0.9,
+          0.5
+        ],
+        "k": 2
+      },
+      "expected": {
+        "window_positions": [
+          1,
+          2,
+          3
+        ],
+        "sink_window_positions": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "window_blocks": [
+          0,
+          1
+        ],
+        "sink_window_blocks": [
+          0,
+          1
+        ],
+        "heavy_hitter": [
+          1,
+          2
+        ]
+      }
+    }
+  ]
+}

@@ -293,7 +293,7 @@ kind = "computed"
 command = "python bench/run_ch15_longctx.py rope --json"
 unit = "token"
 columns = ["dimension", "wavelength"]
-note = "차원별 회전 한 주기를 계산한다. SmolLM2 설정 head_dim=64, theta=10000."
+note = "차원별 회전 한 주기를 계산한다. SmolLM2 fixture config의 head_dim과 rope_theta를 사용한다."
 
 [[record]]
 id = "ch15-passkey-smollm2-135m-cpu"

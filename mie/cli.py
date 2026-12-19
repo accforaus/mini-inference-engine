@@ -22,6 +22,35 @@ from sim.kv_cache import kv_bytes_per_token
 
 QUICK_REPEAT = 10   # --quick의 반복 수. mie.stats.MEDIAN_MIN_N(중앙값 최소 표본 수)와 같다
 
+_POLICIES = ("full", "window", "sink-window")
+_ROPE_SCALINGS = ("none", "linear", "yarn")
+
+
+def _parse_lengths(text: str) -> list[int]:
+    if not text or not text.strip():
+        raise argparse.ArgumentTypeError("lengths는 쉼표로 끊은 양의 정수 목록이어야 한다")
+    try:
+        values = [int(part) for part in text.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"lengths는 정수 목록이어야 한다: {text!r}") from exc
+    if any(value < 1 for value in values):
+        raise argparse.ArgumentTypeError("lengths의 값은 1 이상이어야 한다")
+    return values
+
+
+def _parse_policies(text: str) -> list[str]:
+    values = [part.strip() for part in text.split(",")] if text else []
+    if not values or any(value not in _POLICIES for value in values):
+        raise argparse.ArgumentTypeError(f"kv-policy는 {', '.join(_POLICIES)}의 쉼표 목록이어야 한다")
+    return values
+
+
+def _parse_scalings(text: str) -> list[str]:
+    values = [part.strip() for part in text.split(",")] if text else []
+    if not values or any(value not in _ROPE_SCALINGS for value in values):
+        raise argparse.ArgumentTypeError(f"rope-scaling은 {', '.join(_ROPE_SCALINGS)}의 쉼표 목록이어야 한다")
+    return values
+
 
 def _cmd_env(args: argparse.Namespace) -> int:
     print(json.dumps(sysinfo.collect(), ensure_ascii=False, indent=2))
@@ -379,8 +408,221 @@ def _load_engine_and_tokenizer(name: str, dtype_name: str, device: str = "cpu"):
     return model, cfg, Tokenizer.from_pretrained(path)
 
 
+def _make_policy_cache(cfg, model, args, policy: str, *, device: str,
+                       rope_scaling: str = "none", original_context: int | None = None,
+                       current_length: int | None = None):
+    from mie.kv.eviction import PolicyKVCache
+
+    return PolicyKVCache(
+        cfg,
+        policy=policy,
+        window=args.window,
+        sinks=args.sinks,
+        dtype=model.dtype,
+        device=device,
+        rope_scaling=rope_scaling,
+        original_context=original_context,
+        current_length=current_length,
+    )
+
+
+def _synthetic_ids(tokenizer, length: int, case: int = 0, kind: str = "passkey") -> tuple[list[int], int]:
+    """외부 고정 텍스트 없이 만드는 왕복 가능한 합성 토큰열과 정답 토큰."""
+    base = tokenizer.encode(f"synthetic {kind} passkey {7351 + case}")
+    if not base:
+        raise ValueError("합성 입력을 토큰화한 결과가 비어 있다")
+    ids = [base[(index + case) % len(base)] for index in range(length)]
+    target = base[(case + 1) % len(base)]
+    ids[-1] = target
+    return ids, target
+
+
+def _check_cuda_available(args: argparse.Namespace) -> bool:
+    import torch
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)", file=sys.stderr)
+        return False
+    return True
+
+
+def _cmd_eval_passkey(args: argparse.Namespace) -> int:
+    import torch
+
+    from mie.generate import CPU_THREADS, generate
+    from mie.sampling import SamplingConfig
+
+    if not _check_cuda_available(args):
+        return 1
+    torch.set_num_threads(CPU_THREADS)
+    model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
+    rows = []
+    scalings = args.rope_scaling or ["none"]
+    policies = args.kv_policy or ["full"]
+    with torch.no_grad():
+        for length in args.lengths:
+            for scaling in scalings:
+                for policy in policies:
+                    correct = 0
+                    for case in range(args.cases):
+                        ids, target = _synthetic_ids(tokenizer, length, case)
+                        cache = _make_policy_cache(
+                            cfg, model, args, policy, device=args.device,
+                            rope_scaling=scaling,
+                            original_context=args.original_context,
+                            current_length=length,
+                        )
+                        result = generate(
+                            model.forward,
+                            ids[:-1],
+                            max_new_tokens=1,
+                            sampling=SamplingConfig(temperature=0.0, seed=case),
+                            eos_id=None,
+                            mode="cat",
+                            cache=cache,
+                            device=args.device,
+                        )
+                        correct += int(result.new_ids[0] == target)
+                    rows.append({
+                        "length": length,
+                        "rope_scaling": scaling,
+                        "policy": policy,
+                        "accuracy": correct / args.cases,
+                        "correct": correct,
+                        "total": args.cases,
+                    })
+    doc = {
+        "rows": rows,
+        "synthetic": True,
+        "threads": CPU_THREADS,
+        "model": args.model,
+        "dtype": args.dtype,
+        "device": args.device,
+    }
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
+    else:
+        print("length  rope_scaling  policy  accuracy  correct  total")
+        for row in rows:
+            print("  ".join(str(row[name]) for name in
+                            ("length", "rope_scaling", "policy", "accuracy", "correct", "total")))
+    return 0
+
+
+def _cmd_eval_ppl(args: argparse.Namespace) -> int:
+    import math
+
+    import torch
+    import torch.nn.functional as F
+
+    from mie.generate import CPU_THREADS
+
+    if not _check_cuda_available(args):
+        return 1
+    torch.set_num_threads(CPU_THREADS)
+    model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
+    rows = []
+    policies = args.kv_policy or ["full"]
+    with torch.no_grad():
+        for length in args.lengths:
+            ids, _target = _synthetic_ids(tokenizer, length, kind="ppl")
+            for policy in policies:
+                cache = _make_policy_cache(
+                    cfg, model, args, policy, device=args.device, current_length=length
+                )
+                input_ids = torch.tensor([ids], dtype=torch.long, device=args.device)
+                logits = model(input_ids, cache=cache, start_pos=0)
+                targets = torch.tensor(ids[1:], dtype=torch.long, device=args.device)
+                loss = F.cross_entropy(logits[0, :-1].float(), targets)
+                ppl = math.exp(float(loss))
+                if not math.isfinite(ppl):
+                    raise ValueError(f"perplexity가 유한하지 않다: length={length}, policy={policy}")
+                rows.append({"length": length, "policy": policy, "ppl": ppl})
+    doc = {
+        "rows": rows,
+        "synthetic": True,
+        "threads": CPU_THREADS,
+        "model": args.model,
+        "dtype": args.dtype,
+        "device": args.device,
+    }
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
+    else:
+        print("length  policy  ppl")
+        for row in rows:
+            print(f"{row['length']}  {row['policy']}  {row['ppl']}")
+    return 0
+
+
+def _cmd_generate_policy(args: argparse.Namespace) -> int:
+    import torch
+
+    from mie.generate import CPU_THREADS, generate
+    from mie.sampling import SamplingConfig
+
+    if not _check_cuda_available(args):
+        return 1
+    torch.set_num_threads(CPU_THREADS)
+    model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
+    prompt = args.prompt if args.prompt is not None else "synthetic"
+    prompt_ids = tokenizer.encode(prompt)
+    if not prompt_ids:
+        args.parser.error("프롬프트의 토큰이 비어 있다")
+    rows = []
+    generations = []
+    with torch.no_grad():
+        for policy in args.kv_policy:
+            cache = _make_policy_cache(cfg, model, args, policy, device=args.device)
+            result = generate(
+                model.forward,
+                prompt_ids,
+                max_new_tokens=args.max_new_tokens,
+                sampling=SamplingConfig(
+                    temperature=args.temperature, top_k=args.top_k, top_p=args.top_p, seed=args.seed
+                ),
+                eos_id=None,
+                mode="cat",
+                cache=cache,
+                device=args.device,
+            )
+            rows.append({
+                "policy": policy,
+                "seq_len": cache.seq_len,
+                "remaining_tokens": cache.remaining_tokens,
+                "remaining_blocks": cache.remaining_blocks,
+                "nbytes": cache.nbytes,
+            })
+            generations.append({
+                "policy": policy,
+                "new_ids": result.new_ids,
+                "text": tokenizer.decode(result.new_ids),
+            })
+    doc = {
+        "rows": rows,
+        "generations": generations,
+        "threads": CPU_THREADS,
+        "model": args.model,
+        "dtype": args.dtype,
+        "device": args.device,
+    }
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
+    else:
+        for row, generation in zip(rows, generations):
+            print("  ".join(str(row[name]) for name in
+                            ("policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes")))
+            print(generation["text"])
+        # 정책 생성은 증거 수집기가 --json 없이 호출해도 마지막 줄 JSON을 읽을 수 있다.
+        print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
+
+    if args.kv_policy is not None:
+        return _cmd_generate_policy(args)
 
     from mie.generate import CPU_THREADS, generate, run_interleaved
     from mie.kv.contiguous import ContiguousKVCache
@@ -721,7 +963,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--show-ids", action="store_true",
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")
+    p.add_argument("--kv-policy", type=_parse_policies, default=None,
+                   help="full,window,sink-window의 쉼표 목록. our 엔진 정책 캐시로 생성한다")
+    p.add_argument("--window", type=int, default=512, help="window·sink-window의 최근 창 토큰 수")
+    p.add_argument("--sinks", type=int, default=4, help="sink-window가 남기는 처음 토큰 수")
+    p.add_argument("--json", action="store_true", help="정책 생성의 마지막 줄에 JSON을 출력한다")
     p.set_defaults(func=_cmd_generate, parser=p)
+
+    p = sub.add_parser("eval", help="합성 입력으로 passkey·perplexity를 측정한다", allow_abbrev=False)
+    eval_sub = p.add_subparsers(dest="eval_command", required=True)
+
+    p = eval_sub.add_parser("passkey", help="길이·RoPE 스케일·KV 정책별 합성 passkey 정답률", allow_abbrev=False)
+    p.add_argument("--model", default="smollm2-135m")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--lengths", type=_parse_lengths, required=True)
+    p.add_argument("--rope-scaling", type=_parse_scalings, default=None)
+    p.add_argument("--kv-policy", type=_parse_policies, default=None)
+    p.add_argument("--window", type=int, default=512)
+    p.add_argument("--sinks", type=int, default=4)
+    p.add_argument("--cases", type=int, default=1)
+    p.add_argument("--original-context", type=int, default=32)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_eval_passkey, parser=p)
+
+    p = eval_sub.add_parser("ppl", help="정책별 길이별 합성 teacher-forced perplexity", allow_abbrev=False)
+    p.add_argument("--model", default="smollm2-135m")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--lengths", type=_parse_lengths, required=True)
+    p.add_argument("--kv-policy", type=_parse_policies, default=None)
+    p.add_argument("--window", type=int, default=512)
+    p.add_argument("--sinks", type=int, default=4)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_eval_ppl, parser=p)
 
     p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
@@ -747,13 +1022,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_ch15_args(args: argparse.Namespace) -> None:
+    if args.command == "generate" and args.kv_policy is not None:
+        if args.engine == "hf":
+            args.parser.error("--engine hf는 --kv-policy와 함께 쓸 수 없다")
+        incompatible = (
+            args.cache or args.no_cache or args.cache_impl is not None or args.timing
+            or args.report_kv or args.interleave or args.seq_list is not None or args.table_out is not None
+        )
+        if incompatible:
+            args.parser.error("--kv-policy는 기존 cache·timing·report-kv·table-out 옵션과 함께 쓸 수 없다")
+    if args.command == "generate" and args.kv_policy is None:
+        if args.json:
+            args.parser.error("--json은 --kv-policy와 함께 쓴다")
+        return
+    if args.command not in ("generate", "eval"):
+        return
+    if args.window < 1:
+        args.parser.error("--window는 1 이상이어야 하다")
+    if args.sinks < 1:
+        args.parser.error("--sinks는 1 이상이어야 하다")
+    if args.command == "eval":
+        if hasattr(args, "cases") and args.cases < 1:
+            args.parser.error("--cases는 1 이상이어야 하다")
+        if hasattr(args, "original_context") and args.original_context < 1:
+            args.parser.error("--original-context는 1 이상이어야 하다")
+        if any(length < 2 for length in args.lengths):
+            args.parser.error("lengths의 값은 passkey·perplexity 측정에 2 이상이어야 한다")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "eval" or (args.command == "generate" and args.kv_policy is not None):
+        _validate_ch15_args(args)
     if args.command == "generate":
         if args.warmup < 0 or args.repeat < 1:
             args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 하다")
         if args.timing and not args.table_out:
             args.parser.error("--timing은 --table-out과 함께 써야 하다")
+        if args.kv_policy is None:
+            _validate_ch15_args(args)
     return args.func(args)
 
 

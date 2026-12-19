@@ -9,7 +9,7 @@ float32로 계산한 뒤 q의 dtype으로 되돌린다.
 import torch
 from torch import Tensor
 
-__all__ = ["attention_naive", "attention_cached", "repeat_kv"]
+__all__ = ["attention_cached_positions", "attention_naive", "attention_cached", "repeat_kv"]
 
 
 def repeat_kv(x: Tensor, n_rep: int) -> Tensor:
@@ -35,6 +35,43 @@ def attention_naive(q: Tensor, k: Tensor, v: Tensor, *, causal: bool = True) -> 
     if causal:
         future = torch.triu(torch.ones(seq, seq, dtype=torch.bool, device=q.device), diagonal=1)
         scores = scores.masked_fill(future, float("-inf"))
+    weights = torch.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
+    return torch.matmul(weights, v_rep)
+
+
+def attention_cached_positions(
+    q: Tensor,
+    k_all: Tensor,
+    v_all: Tensor,
+    *,
+    q_positions: list[int],
+    k_positions: list[int],
+) -> Tensor:
+    """축출된 캐시에 원문 위치 목록을 써서 causal mask를 만드는 어텐션.
+
+    q_positions는 각 q 토큰의 원문 위치, k_positions는 남은 각 key의 원문 위치다.
+    RoPE 위치와 인과 mask 위치는 다르므로 이 함수를 분리한다. sink-window의
+    위치 재부여는 RoPE에만 적용하고, causal mask는 원문 순서를 유지한다.
+    """
+    batch, n_heads, s_new, dim = q.shape
+    if k_all.shape != v_all.shape or k_all.shape[0] != batch:
+        raise ValueError(f"k·v 모양 또는 배치가 q와 다르다: {k_all.shape} vs {v_all.shape}")
+    if len(q_positions) != s_new or k_all.shape[2] != len(k_positions):
+        raise ValueError("q_positions·k_positions 길이가 텐서 길이와 다르다")
+    if any(type(position) is not int or position < 0 for position in q_positions + k_positions):
+        raise ValueError("q_positions·k_positions는 0 이상의 정수여야 한다")
+    seq_all = k_all.shape[2]
+    n_kv = k_all.shape[1]
+    if n_kv == 0 or n_heads % n_kv != 0:
+        raise ValueError(f"GQA 조건 불만족: H={n_heads}, H_kv={n_kv}")
+    group = n_heads // n_kv
+    k_rep = repeat_kv(k_all, group)
+    v_rep = repeat_kv(v_all, group)
+    scores = torch.matmul(q, k_rep.transpose(-2, -1)) * (dim**-0.5)
+    q_pos = torch.tensor(q_positions, device=q.device)
+    k_pos = torch.tensor(k_positions, device=q.device)
+    future = k_pos[None, :] > q_pos[:, None]
+    scores = scores.masked_fill(future, float("-inf"))
     weights = torch.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
     return torch.matmul(weights, v_rep)
 
