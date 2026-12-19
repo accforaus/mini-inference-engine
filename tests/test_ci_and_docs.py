@@ -111,9 +111,8 @@ def test_ci_step4_runs_ch03_exercises():
     assert len(gemm) == 1, gemm
     assert "--sweep" in gemm[0] and "--size-mode llc" in gemm[0] and "--quick" in gemm[0], gemm
     # ch03의 --quick 규칙은 ch03 bandwidth·gemm에만 적용한다.
-    # ch06 attn-memory는 --quick 옵션이 없는 별도 명령이므로 이 검사의 선택 범위에서 제외해야 한다.
-    # 현재 선택 표현은 ch06 명령까지 포함해 이 시험을 실패시킨다.
-    bench = [ln for ln in lines if "mie bench" in ln]
+    # ch06 attn-memory는 --quick 옵션이 없는 별도 명령이므로 이 검사의 선택 범위에서 제외한다.
+    bench = [ln for ln in lines if "mie bench" in ln and "mie bench attn-memory" not in ln]
     assert all("--quick" in ln for ln in bench), bench
 
 
