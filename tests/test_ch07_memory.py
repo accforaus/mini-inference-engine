@@ -256,6 +256,37 @@ def test_cli_plan_config_only_table(monkeypatch, tmp_path):
     assert row["requests_2048"] == 14
 
 
+def test_plan_columns_mark_assumptions(monkeypatch, tmp_path):
+    from mie import cli
+
+    calls = []
+    _fake_snapshot_in(monkeypatch, calls, QWEN3_8B, tmp_path)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = cli.main([
+        "plan", "--model", "Qwen/Qwen3-8B", "--budget", "24GiB",
+        "--config-only", "--table-out", "plan.json",
+    ])
+    assert rc == 0
+    doc = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
+    names = [c["name"] for c in doc["columns"]]
+    assert "activation_assumed" in names
+    assert "overhead_assumed" in names
+    assert "activation" not in names and "overhead" not in names
+
+
+def test_ch07_record_notes_mark_assumptions():
+    import tomllib
+
+    doc = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))
+    recs = [r for r in doc["record"] if r["id"].startswith("ch07-")]
+    assert len(recs) == 5
+    for r in recs:
+        note = r["note"]
+        assert "가정" in note, (r["id"], note)
+        assert "512 MiB" in note, (r["id"], note)
+        assert "활성값" in note, (r["id"], note)
+
+
 def test_cli_plan_without_config_only_requests_full_snapshot(monkeypatch, tmp_path):
     from mie import cli
 
