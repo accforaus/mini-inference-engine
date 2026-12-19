@@ -94,7 +94,7 @@ def test_compile_fsm_rejects_unsupported_syntax():
     # 이 lab의 정규식은 리터럴·문자 클래스·'|'·연결·'*'·'+'·'?'·'()'·'.'·\\d\\w\\s만 받는다.
     # 지원하지 않는 구문은 조용히/pass하지 않고 오류로 끝낸다.
     for pattern in ("", "^a", "a$", "a{2}", "a{1,3}", "(?i)a", "(?=a)", "(?!a)",
-                    "a\\1", "\\b", "[a-"]:
+                    "a\\1", "\\b", "[a-]"):
         with pytest.raises(FSMError):
             compile_fsm(pattern)
 
