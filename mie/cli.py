@@ -882,19 +882,22 @@ def _cmd_quantize(args: argparse.Namespace) -> int:
 
 
 def _cmd_eval_ppl(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_eval_ppl_impl(args)
+
+
+def _cmd_eval_ppl_impl(args: argparse.Namespace) -> int:
     if getattr(args, "lengths", None) is not None:
         return _cmd_eval_ppl_policy(args)
 
     import torch
 
     from mie.eval import perplexity
-    from mie.generate import CPU_THREADS
 
     try:
         weights = _parse_weights_list(args.weights)
     except ValueError as e:
         args.parser.error(str(e))
-    torch.set_num_threads(CPU_THREADS)
     rows = []
     for weight_name in weights:
         model, _cfg, tokenizer = _load_weight_engine_and_tokenizer(
@@ -911,6 +914,7 @@ def _cmd_eval_ppl(args: argparse.Namespace) -> int:
         ],
         "rows": rows,
     }
+    table["meta"] = thread_metadata(args.threads)
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -1119,14 +1123,18 @@ def _check_cuda_available(args: argparse.Namespace) -> bool:
 
 
 def _cmd_eval_passkey(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_eval_passkey_impl(args)
+
+
+def _cmd_eval_passkey_impl(args: argparse.Namespace) -> int:
     import torch
 
-    from mie.generate import CPU_THREADS, generate
+    from mie.generate import generate
     from mie.sampling import SamplingConfig
 
     if not _check_cuda_available(args):
         return 1
-    torch.set_num_threads(CPU_THREADS)
     model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
     rows = []
     scalings = args.rope_scaling or ["none"]
@@ -1168,10 +1176,12 @@ def _cmd_eval_passkey(args: argparse.Namespace) -> int:
                         "correct": correct,
                         "total": args.cases,
                     })
+    meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
         "synthetic": True,
-        "threads": CPU_THREADS,
+        "threads": args.threads,
+        "meta": meta,
         "model": args.model,
         "dtype": args.dtype,
         "device": args.device,
@@ -1192,11 +1202,8 @@ def _cmd_eval_ppl_policy(args: argparse.Namespace) -> int:
     import torch
     import torch.nn.functional as F
 
-    from mie.generate import CPU_THREADS
-
     if not _check_cuda_available(args):
         return 1
-    torch.set_num_threads(CPU_THREADS)
     model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
     rows = []
     policies = args.kv_policy or ["full"]
@@ -1215,10 +1222,12 @@ def _cmd_eval_ppl_policy(args: argparse.Namespace) -> int:
                 if not math.isfinite(ppl):
                     raise ValueError(f"perplexity가 유한하지 않다: length={length}, policy={policy}")
                 rows.append({"length": length, "policy": policy, "ppl": ppl})
+    meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
         "synthetic": True,
-        "threads": CPU_THREADS,
+        "threads": args.threads,
+        "meta": meta,
         "model": args.model,
         "dtype": args.dtype,
         "device": args.device,
@@ -1235,12 +1244,11 @@ def _cmd_eval_ppl_policy(args: argparse.Namespace) -> int:
 def _cmd_generate_policy(args: argparse.Namespace) -> int:
     import torch
 
-    from mie.generate import CPU_THREADS, generate
+    from mie.generate import generate
     from mie.sampling import SamplingConfig
 
     if not _check_cuda_available(args):
         return 1
-    torch.set_num_threads(CPU_THREADS)
     model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
     prompt = args.prompt if args.prompt is not None else "synthetic"
     prompt_ids = tokenizer.encode(prompt)
@@ -1275,10 +1283,12 @@ def _cmd_generate_policy(args: argparse.Namespace) -> int:
                 "new_ids": result.new_ids,
                 "text": tokenizer.decode(result.new_ids),
             })
+    meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
         "generations": generations,
-        "threads": CPU_THREADS,
+        "threads": args.threads,
+        "meta": meta,
         "model": args.model,
         "dtype": args.dtype,
         "device": args.device,
@@ -2096,6 +2106,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default="smollm2-135m")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--lengths", type=_parse_lengths, required=True)
     p.add_argument("--rope-scaling", type=_parse_scalings, default=None)
     p.add_argument("--kv-policy", type=_parse_policies, default=None)
@@ -2115,6 +2127,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--lengths", type=_parse_lengths, default=None)
     p.add_argument("--kv-policy", type=_parse_policies, default=None)
     p.add_argument("--window", type=int, default=512)

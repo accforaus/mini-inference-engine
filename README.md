@@ -29,7 +29,8 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch13 시험 | `mie eval ppl --kv-dtype int8`<br>`mie plan --kv-dtype int8 --config-only`<br>`pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py` | `recordings/ch13-quant.tape` |
 | 태그 전 | ch14 구조화 출력 | `mie generate --regex "[0-9]+"`<br>`pytest tests/test_ch14_fsm.py`<br>`mie bench structured --trace bench/traces/ch08.jsonl` | `recordings/ch14-structured-output.tape` |
 | 태그 전 | ch16 서빙 관측 | `mie serve --http --metrics --port 8000`<br>`mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json`<br>`pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py` | `recordings/ch16-observe.tape` |
-| 태그 전 | ch15 긴 문맥 | `mie eval passkey --lengths 64,128`<br>`mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json`<br>`mie eval ppl --lengths 32,64`<br>`pytest tests/ -k ch15` | `recordings/ch15-longctx-passkey.tape`, `recordings/ch15-kv-policy.tape` |
+| 태그 전 | ch15 긴 문맥 | `mie eval passkey --threads 4 --lengths 64,128` | `recordings/ch15-longctx-passkey.tape` |
+| 태그 전 | ch15 긴 문맥 | `mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json`<br>`mie eval ppl --threads 4 --lengths 32,64`<br>`pytest tests/ -k ch15` | `recordings/ch15-kv-policy.tape` |
 
 ch15의 `yarn`은 전체 YaRN 알고리즘을 재현하지 않는 개관용 스케일입니다. `sink-window`와 prefix cache는 함께 켜지 않습니다.
 

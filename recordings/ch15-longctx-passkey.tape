@@ -16,7 +16,7 @@ Enter
 Sleep 300ms
 Show
 
-Type "uv run mie eval passkey --lengths 64,128 --rope-scaling none,linear,yarn --json"
+Type "uv run mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none,linear,yarn --json"
 Enter
 Sleep 240s
 Screenshot recordings/out/ch15-longctx-passkey.png
