@@ -66,6 +66,17 @@
 | `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 레코드(S14). `head_dim` 명시값과 계산값으로 각각 센 토큰당 캐시 바이트(2행) | 계산 |
 | `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 구현은 열 `mode`(`none`, `cat`, `prealloc`)로 구분한다. 04-3 편. **첫 공개 범위 밖**(대표 결정 C1, 04-3은 다음에 낸다) | CPU |
 
+## series 01 문서 ch08 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch08-throughput-static-vs-cont-smollm2-135m-cpu` | measured | 표 레코드(S14). 같은 트레이스 두 스케줄러 | CPU |
+| `ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu` | measured | 표 레코드(S14). p50/p95 | CPU |
+| `ch08-variance-sweep-smollm2-135m-cpu` | measured | 표 레코드(S14). 출력 길이 분산 스윕 | CPU |
+| `ch08-serving-qwen3-8b-gpu` | measured | 표 레코드(S14). 같은 실험 | **GPU** |
+| `ch08-static-waste-model` | computed | 표 레코드(S14). 정적 배칭 낭비율 식 | 계산 |
+| `ch08-sim-example-illustrative` | illustrative | 표 레코드(S14). 시뮬레이터 기본 화면의 예시 부하 | 계산 |
+
 ## 설계 메모 6.6절 ch04 표
 
 | id | kind | 형식 | 열 (단위) | lab 명령(PLAN.md 8절과 같음) | 편 |

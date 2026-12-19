@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch08")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,12 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch08": [
+        "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+        "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -163,6 +169,12 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+    # ch08 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
+    # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 세 시험 파일을 이미 돌린다).
+    "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+    "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는

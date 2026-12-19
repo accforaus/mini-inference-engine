@@ -63,6 +63,12 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch08-throughput-static-vs-cont-smollm2-135m-cpu",
+    "ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu",
+    "ch08-variance-sweep-smollm2-135m-cpu",
+    "ch08-serving-qwen3-8b-gpu",
+    "ch08-static-waste-model",
+    "ch08-sim-example-illustrative",
 ]
 
 
@@ -247,11 +253,16 @@ def test_computed_table_commands_emit_table_columns(tmp_path):
         if command == NO_COMMAND or "--table-out" not in command:
             continue
         argv = shlex.split(command)
-        assert argv[0] == "mie", f"{r['id']}: mie로 시작하는 명령이 아니다: {command}"
+        if argv[0] == "mie":
+            cmd = [sys.executable, "-m", "mie.cli", *argv[1:]]
+        elif argv[0] == "python":
+            cmd = [sys.executable, *argv[1:]]
+        else:
+            raise AssertionError(f"{r['id']}: 지원하지 않는 명령 시작: {command}")
         out_name = argv[argv.index("--table-out") + 1]
         env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
         result = subprocess.run(
-            [sys.executable, "-m", "mie.cli", *argv[1:]],
+            cmd,
             capture_output=True, text=True, cwd=ROOT, env=env, timeout=600,
         )
         assert result.returncode == 0, (
