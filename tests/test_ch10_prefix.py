@@ -155,9 +155,11 @@ def test_prefix_cache_lru_evicts_oldest_entry():
     d = cache.lookup_and_allocate(list(range(400, 408)))  # b의 블록을 재사용해야 한다
     after = set(cache.block_hashes)
     # b의 해시는 사라지고(a 재사용으로 블록 반환), a·c는 남는다.
-    assert set(block_hashes(None, b)) & after == set()
-    assert set(block_hashes(None, a)) <= after
-    assert set(block_hashes(None, c)) <= after
+    # 단언의 해시도 cache의 block_size로 다시 계산해야 한다(기본값 8과 다름).
+    bs = cache.block_size
+    assert set(block_hashes(None, b, bs)) & after == set()
+    assert set(block_hashes(None, a, bs)) <= after
+    assert set(block_hashes(None, c, bs)) <= after
     assert d.new_block_ids == pb.block_ids  # b가 쓰던 블록을 그대로 집었다
 
 
@@ -175,9 +177,10 @@ def test_prefix_cache_evicts_only_unrefcounted():
     for bid in pa.block_ids:
         cache.allocator.use(bid)  # a 블록 참조 1로 고정
     cache.lookup_and_allocate(list(range(300, 308)))  # b의 블록을 재사용해야 한다
-    hashes = cache.block_hashes
-    assert set(block_hashes(None, a)) <= hashes  # a는 살아 있다
-    assert set(block_hashes(None, b)) & hashes == set()  # b는 밀려렸다
+    hashes = set(cache.block_hashes)  # 등록 순서 목록이라 집합 연산은 set으로 감싼다
+    bs = cache.block_size
+    assert set(block_hashes(None, a, bs)) <= hashes  # a는 살아 있다
+    assert set(block_hashes(None, b, bs)) & hashes == set()  # b는 밀려렸다
 
 
 def test_prefix_cache_eviction_keeps_correctness():

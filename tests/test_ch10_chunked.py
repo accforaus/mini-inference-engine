@@ -11,7 +11,7 @@ import torch
 import mie.cli as cli
 from bench.workload import make_trace, write_trace
 from mie.config import ModelConfig
-from mie.engine.paged_serve import PagedKVCache, serve_offline
+from mie.engine.paged_serve import PagedKVCache, percentile, serve_offline
 from mie.engine.scheduler import ChunkedPrefillPolicy, PrefillJob
 from mie.kv.contiguous import ContiguousKVCache
 from mie.model.transformer import Transformer
@@ -199,6 +199,29 @@ def test_serve_prefix_cache_hit_equivalence(tmp_path):
     assert [r.output_ids for r in no_cache] == [r.output_ids for r in with_cache]
     # 두 번째 요청 이후는 prefix 적중이 있어야 한다(공유 앞부분).
     assert any(r.hit_blocks > 0 for r in with_cache)
+
+
+def test_serve_full_prefix_hit_equivalence():
+    # shared_prefix_ratio=1.0 → 둘째 요청부터 프롬프트 통째로 적중(start_pos가 프롬프트 끝).
+    # 마지막 토큰을 다시 계산해 로짓을 얻고, 출력은 cache 없는 판과 같아야 한다.
+    cfg = tiny_cfg()
+    model = tiny_model()
+    trace = make_trace(seed=0, n=3, prompt_tokens=8, output_len=3,
+                       shared_prefix_ratio=1.0, vocab_limit=15)
+    no_cache = serve_offline(model, cfg, trace, prefix_cache=False,
+                             block_size=4, num_blocks=64)
+    with_cache = serve_offline(model, cfg, trace, prefix_cache=True,
+                               block_size=4, num_blocks=64)
+    assert [r.output_ids for r in no_cache] == [r.output_ids for r in with_cache]
+    assert [r.hit_blocks for r in with_cache] == [0, 2, 2]
+
+
+def test_percentile_nearest_rank():
+    # nearest-rank: r = ceil(q·n/100)(1 이상), 정렬한 표본의 r-1번째.
+    assert percentile([0.1, 0.2, 0.3], 50) == 0.2
+    assert percentile([0.3, 0.1, 0.2], 50) == 0.2  # 정렬되지 않은 입력도 같다
+    assert percentile([0.1, 0.2, 0.3], 95) == 0.3
+    assert percentile([0.5], 95) == 0.5
 
 
 # --- mie serve CLI 실패 경로 -------------------------------------------------
