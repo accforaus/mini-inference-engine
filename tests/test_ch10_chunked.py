@@ -122,7 +122,7 @@ def test_policy_only_decode_when_no_prefill():
 
 
 def test_policy_mixed_step_total_tokens_within_budget():
-    # decode 토큰도 예산에서 먼저 차감한다(설계서 ch10: decode를 먼저 넣고 남은 자리에 prefill).
+    # decode 토큰도 예산에서 먼저 차감한다(설계 메모 ch10: decode를 먼저 넣고 남은 자리에 prefill).
     # decode·prefill가 섞인 단계의 총 토큰 수(decode 한 건은 토큰 하나)가 예산을 넘으면 안 된다.
     jobs = [
         PrefillJob(id=0, decoding=True, prefill_remaining=0),
@@ -137,7 +137,7 @@ def test_policy_mixed_step_total_tokens_within_budget():
 
 def test_policy_defers_decode_beyond_budget_to_next_step():
     # decode 요청이 예산보다 많으면 예산만큼만 이번 단계에 넣고 나머지는 다음 단계로 이월한다.
-    # 설계서는 decode가 예산을 넘는 경우를 정하지 않아 이월로 보수적으로 갔다(보고서 질문).
+    # 설계 메모가 decode가 예산을 넘는 경우를 정하지 않아 이월로 보수적으로 갔다(보고서 질문).
     jobs = [PrefillJob(id=i, decoding=True, prefill_remaining=0) for i in range(4)]
     policy = ChunkedPrefillPolicy(token_budget=2)
     actions = policy.schedule(jobs)
@@ -245,7 +245,7 @@ def test_serve_full_prefix_hit_equivalence():
 def test_serve_partial_prompt_hit_blocks_excludes_partial_block():
     # 프롬프트 길이가 블록 배수가 아니면 마지막 반쪽 블록은 해시에도 적중에도 들어가지
     # 않는다(설계: 해시는 꽉 찬 블록에만). 부분 블록을 적중으로 세는 구현은 여기서
-    # 죽는다(리뷰 r1의 count-partial-as-hit 뮤턴트).
+    # 죽는다(적대적 리뷰가 살린 count-partial-as-hit 뮤턴트).
     cfg = tiny_cfg()
     model = tiny_model()
     trace = make_trace(seed=0, n=3, prompt_tokens=10, output_len=3,

@@ -44,7 +44,7 @@ class ChunkedPrefillPolicy:
         """
         decoding = [j for j in jobs if j.decoding]
         # decode는 예산만큼만 이번 단계에 넣고, 초과분은 다음 단계로 이월한다
-        # (설계서는 decode가 예산을 넘는 경우를 정하지 않았다).
+        # (설계 메모는 decode가 예산을 넘는 경우를 정하지 않았다).
         scheduled = decoding[:self.token_budget]
         actions: list[tuple[int, int]] = [(j.id, 0) for j in scheduled]
         remaining = self.token_budget - len(scheduled)
