@@ -17,6 +17,7 @@ from mie.sampling import (
     top_p_filter,
 )
 from sim.attention_matrix import apply_causal_mask, attention_output, group_kv_heads, scaled_dot_scores, softmax_rows
+from sim.constrained_decoding import ALLOWED_CASES, MASK_CASES, allowed_case, mask_case
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.prng import Mulberry32
 from sim.roofline import attainable_flops, operational_intensity, ridge_point
@@ -267,10 +268,27 @@ def build() -> dict[str, str]:
         "tolerance": FLOAT_TOLERANCE,
         "cases": _sampling_cases(),
     }
+    # ch14 제약 디코딩: allowed_tokens case는 정수(케이스별 tolerance 0),
+    # apply_mask case는 float64 실수라 문서 기본 tolerance(FLOAT_TOLERANCE)를 쓴다.
+    constrained_cases = [
+        allowed_case(name, pattern, vocab, steps)
+        for name, pattern, vocab, steps in ALLOWED_CASES
+    ]
+    constrained_cases += [
+        mask_case(name, logits, allowed, _json_logits)
+        for name, logits, allowed in MASK_CASES
+    ]
+    constrained_doc = {
+        "version": 1,
+        "generator": GENERATOR,
+        "tolerance": FLOAT_TOLERANCE,
+        "cases": constrained_cases,
+    }
     return {
         "prng.json": _dump(_doc(prng_cases)),
         "kv_cache.json": _dump(_doc(kv_cases)),
         "sampling.json": _dump(sampling_doc),
+        "constrained_decoding.json": _dump(constrained_doc),
         "roofline.json": _dump(_roofline_doc(roofline_cases)),
         "attention_matrix.json": _dump(_doc(
             [_attn_case(name, h, h_kv, seq, dim) for name, h, h_kv, seq, dim in ATTN_CASES],

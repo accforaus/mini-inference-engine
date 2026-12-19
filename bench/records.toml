@@ -284,3 +284,37 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch14 (시리즈 문서 ch14 레코드 표) ---
+
+[[record]]
+id = "ch14-regex-valid-rate-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch14_structured.py --valid-rate --regex \"[0-9]+\" --samples 8 --json"
+unit = "ratio"
+columns = ["constraint", "valid_rate", "n_samples"]
+note = "정규식 제약 유무별 형식 일치율(H1). 형식 검증은 FSM으로 데코드된 글자열을 글자 단위로 옮겨 수락 여부로 판정한다(re 모듈을 쓰지 않는다). 스레드 4 고정, seed 0, temperature 0."
+
+[[record]]
+id = "ch14-index-build-time-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch14_structured.py --index-build --json"
+unit = "ms"
+columns = ["pattern", "n_states", "build_ms"]
+note = "패턴별 어휘 색인 구축 시간(H2). 구축은 전체 어휘(모델 토크나이저의 모든 토큰)에 대해 한 번이다. 기본 패턴: [0-9]+, [a-zA-Z_][a-zA-Z0-9_]*, (ab|cd)+."
+
+[[record]]
+id = "ch14-json-valid-rate-smollm2-135m-cpu"
+kind = "measured"
+command = "없음"
+unit = "ratio"
+columns = []
+note = "명령 없음. JSON 스키마 부분 집합을 정규식으로 바꾸는 변환 규칙의 출처를 확인한 뒤 측정한다(시리즈 문서 ch14 「확인하지 못한 것」)."
+
+[[record]]
+id = "ch14-tpot-overhead-smollm2-135m-cpu"
+kind = "measured"
+command = "mie bench structured --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --table-out structured_tpot.json"
+unit = "ms"
+columns = ["constraint", "tpot_ms", "n_steps"]
+note = "제약 유무별 TPOT(H3). 트레이스 파일은 ch08-lab 브랜치의 bench/traces/ch08.jsonl이다(이 브랜치 저장소에는 없다). 캐시 없는 생성, eos로 멈추지 않고 항상 max_new_tokens개, 단계 수는 limit × (max_new_tokens - 1). 중앙값은 표본이 최소 10개일 때만 유효하다."

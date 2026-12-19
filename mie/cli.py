@@ -221,6 +221,18 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bench_structured(args: argparse.Namespace) -> int:
+    """mie bench structured: 제약 유무별 TPOT 표(ch14-tpot-overhead-… 레코드)."""
+    from bench.run_ch14_structured import tpot_table
+
+    table = tpot_table(
+        trace_path=args.trace, limit=args.limit,
+        max_new_tokens=args.max_new_tokens, regex=args.regex,
+    )
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
 def _cmd_bench_warmup(args: argparse.Namespace) -> int:
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
@@ -379,6 +391,116 @@ def _load_engine_and_tokenizer(name: str, dtype_name: str, device: str = "cpu"):
     return model, cfg, Tokenizer.from_pretrained(path)
 
 
+def _generate_sample(model, prompt_ids, max_new_tokens, sampling, rng,
+                     fsm=None, index=None, tok_str=None, device="cpu"):
+    """캐시 없는 단계별 생성. 새로 뽑은 토큰 id 목록을 돌려준다.
+
+    fsm(어휘 색인 index, 토큰 id→문자열 tok_str)이 주어지면 매 단계 허용 토큰에
+    마스크를 적용하고 FSM 상태를 글자 단위로 옮긴다. eos로 멈추지 않는다
+    (--timing과 같은 규칙: 항상 max_new_tokens개).
+    """
+    import torch
+
+    from mie.constrained_decoding import apply_mask, step_fsm
+    from mie.sampling import sample
+
+    ids = torch.tensor([list(prompt_ids)], dtype=torch.long, device=device)
+    new_ids: list[int] = []
+    states = fsm.start if fsm is not None else None
+    with torch.no_grad():
+        logits = model(input_ids=ids).logits
+        while len(new_ids) < max_new_tokens:
+            last = logits[0, -1]
+            if fsm is not None:
+                last = apply_mask(last, index.index[states])
+            token = sample(last, sampling, rng)
+            new_ids.append(token)
+            if len(new_ids) == max_new_tokens:
+                break
+            for ch in tok_str[token]:
+                states = step_fsm(fsm, states, ch)
+            ids = torch.tensor([list(prompt_ids) + new_ids], dtype=torch.long, device=device)
+            logits = model(input_ids=ids).logits
+    return new_ids
+
+
+def _cmd_generate_regex(args: argparse.Namespace) -> int:
+    """--regex: 제약 생성. 제약 유무별 형식 일치율 표와 시작 상태의 허용 토큰 표를 출력한다."""
+    import torch
+
+    from mie.constrained_decoding import (
+        allowed_tokens,
+        build_vocab_index,
+        compile_fsm,
+        is_accept,
+        step_fsm,
+    )
+    from mie.generate import CPU_THREADS
+    from mie.prompts import FIXED_PROMPT
+    from mie.sampling import SamplingConfig
+    from sim.prng import Mulberry32
+
+    torch.set_num_threads(CPU_THREADS)
+    model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype, args.device)
+    device = next(model.parameters()).device
+
+    vocab_ids = sorted(tokenizer._inverse_vocab)
+    vocab = [tokenizer._inverse_vocab[i] for i in vocab_ids]
+    tok_str = dict(zip(vocab_ids, vocab))
+    fsm = compile_fsm(args.regex)
+    # 어휘 색인은 생성 전에 한 번 구축한다(런타임은 상태별 조회만).
+    index = build_vocab_index(fsm, vocab)
+
+    prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
+    prompt_ids = tokenizer.encode(prompt)
+    sampling = SamplingConfig(
+        temperature=args.temperature, top_k=args.top_k, top_p=args.top_p, seed=args.seed
+    )
+
+    def valid(text: str) -> bool:
+        states = fsm.start
+        for ch in text:
+            states = step_fsm(fsm, states, ch)
+            if states is None:
+                return False
+        return is_accept(fsm, states)
+
+    outputs: dict[str, list[str]] = {}
+    rows = []
+    for constraint in ("unconstrained", "constrained"):
+        rng = Mulberry32(args.seed)
+        texts = []
+        for _ in range(args.samples):
+            new_ids = _generate_sample(
+                model, prompt_ids, args.max_new_tokens, sampling, rng,
+                fsm=fsm if constraint == "constrained" else None,
+                index=index if constraint == "constrained" else None,
+                tok_str=tok_str, device=device,
+            )
+            texts.append(tokenizer.decode(new_ids))
+        outputs[constraint] = texts
+        ok = sum(valid(text) for text in texts)
+        rows.append([constraint, round(ok / args.samples, 4), args.samples])
+
+    print(f"regex: {args.regex}")
+    print(f"samples: {args.samples}  max_new_tokens: {args.max_new_tokens}"
+          f"  temperature: {args.temperature}  seed: {args.seed}")
+    print("constraint  valid_rate  n_samples")
+    for constraint, rate, n in rows:
+        print(f"{constraint}  {rate}  {n}")
+    for i in range(args.samples):
+        for constraint in ("unconstrained", "constrained"):
+            print(f"sample {i} {constraint}: {outputs[constraint][i]!r}")
+    allowed = allowed_tokens(fsm, fsm.start, vocab)
+    print(f"allowed_tokens(start): {len(allowed)}")
+    print("id  token")
+    for i in allowed[:20]:
+        print(f"{vocab_ids[i]}  {vocab[i]!r}")
+    if len(allowed) > 20:
+        print(f"... (나머지 {len(allowed) - 20}개)")
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
 
@@ -393,6 +515,9 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
               file=sys.stderr)
         return 1
+    if args.regex is not None:
+        # 제약 생성(ch14)은 캐시 없는 별도 경로다. 옵션 조합 검증은 main()에서 끝냈다.
+        return _cmd_generate_regex(args)
     modes = _resolve_generate_modes(args)
     if args.engine == "hf" and (args.timing or args.report_kv or modes != ["none"]):
         # --timing·--report-kv·캐시 판은 우리 엔진(Transformer)만 쓴다. HF 모델에는 cfg가 없다.
@@ -683,6 +808,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
+    p = bench_sub.add_parser("structured", help="제약 유무별 TPOT 표(ch14 구조화 출력)", allow_abbrev=False)
+    p.add_argument("--trace", required=True, type=Path,
+                   help="요청 트레이스 JSONL(ch08 형식: 첫 줄 헤더, 그 뒤 요청 행)")
+    p.add_argument("--regex", default="[0-9]+",
+                   help="제약 정규식(기본 [0-9]+)")
+    p.add_argument("--limit", type=int, default=4,
+                   help="트레이스 중 몇 개 요청을 쓸지(기본 4)")
+    p.add_argument("--max-new-tokens", type=int, default=32,
+                   help="요청당 생성 토큰 수(기본 32). eos로 멈추지 않는다")
+    p.add_argument("--table-out", default=None,
+                   help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_bench_structured, parser=p)
+
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
     p.add_argument("--text", required=True)
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
@@ -721,6 +859,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--show-ids", action="store_true",
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")
+    p.add_argument("--regex", default=None,
+                   help="제약 생성(ch14): 이 정규식과 맞는 토큰만 남긴다. "
+                        "제약 유무별 형식 일치율 표와 시작 상태의 허용 토큰 표를 출력한다")
+    p.add_argument("--samples", type=int, default=4,
+                   help="--regex의 표본 수(기본 4)")
     p.set_defaults(func=_cmd_generate, parser=p)
 
     p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)
@@ -754,6 +897,39 @@ def main(argv: list[str] | None = None) -> int:
             args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 하다")
         if args.timing and not args.table_out:
             args.parser.error("--timing은 --table-out과 함께 써야 하다")
+        if args.regex is not None:
+            # 제약 생성 검증은 모델을 읽기 전에 끝낸다(실패 경로 시험이 기대하는 위치).
+            from mie.constrained_decoding import FSMError, compile_fsm
+
+            try:
+                compile_fsm(args.regex)
+            except FSMError as e:
+                args.parser.error(f"--regex를 FSM으로 만들 수 없다: {e}")
+            if args.samples < 1:
+                args.parser.error(f"--samples는 1 이상이어야 하다(받은 것: {args.samples})")
+            combo = [name for name, given in (
+                ("--timing", args.timing), ("--report-kv", args.report_kv),
+                ("--table-out", args.table_out is not None), ("--cache", args.cache),
+                ("--no-cache", args.no_cache), ("--cache-impl", args.cache_impl is not None),
+                ("--seq-list", args.seq_list is not None),
+            ) if given]
+            if combo:
+                args.parser.error(
+                    "--regex는 캐시·timing 경로와 함께 쓰지 않는다(제약 생성은 별도 경로): "
+                    + ", ".join(combo))
+    if args.command == "bench" and args.bench_command == "structured":
+        from mie.constrained_decoding import FSMError, compile_fsm
+
+        if not args.trace.is_file():
+            args.parser.error(f"트레이스 파일이 없다: {args.trace}")
+        if args.limit < 1:
+            args.parser.error(f"--limit은 1 이상이어야 하다(받은 것: {args.limit})")
+        if args.max_new_tokens < 1:
+            args.parser.error(f"--max-new-tokens는 1 이상이어야 하다(받은 것: {args.max_new_tokens})")
+        try:
+            compile_fsm(args.regex)
+        except FSMError as e:
+            args.parser.error(f"--regex를 FSM으로 만들 수 없다: {e}")
     return args.func(args)
 
 

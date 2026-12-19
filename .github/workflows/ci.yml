@@ -119,3 +119,7 @@ jobs:
           run env EVIDENCE_TABLE_DIR=/tmp uv run mie generate --no-cache --timing --table-out step_latency.json
           # ch04 실습 4단계: ch04 시험.
           run uv run pytest tests/ -k ch04
+          # ch14 실습 1단계: 정규식 제약 생성(형식 일치율·허용 토큰 표).
+          run uv run mie generate --regex "[0-9]+"
+          # ch14 실습 2단계: ch14 FSM 시험.
+          run uv run pytest tests/test_ch14_fsm.py
