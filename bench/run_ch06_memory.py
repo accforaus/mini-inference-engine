@@ -1,7 +1,8 @@
-"""ch06 순진·타일 어텐션의 CPU 최대 할당량과 실행 시간을 측정한다."""
+"""ch06 어텐션의 CPU 최대 할당량·실행 시간과 CUDA SDPA 백엔드 측정을 한다."""
 
 import argparse
 import json
+import statistics
 import time
 import tracemalloc
 
@@ -9,12 +10,19 @@ import numpy as np
 
 from mie.ref.numpy_attention import attention, attention_tiled
 
-__all__ = ["attention_memory_table", "main", "measure_attention"]
+__all__ = [
+    "attention_memory_table", "main", "measure_attention", "measure_sdpa",
+    "sdpa_memory_table",
+]
 
 SEED = 20261219
 DIM = 4
 DEFAULT_BLOCK = 32
 IMPLS = ("naive", "tiled")
+SDPA_DIM = 64
+SDPA_WARMUP = 3
+SDPA_REPEAT = 30
+SDPA_BACKENDS = ("flash", "math")
 
 
 def _check_seq(seq: int) -> int:
@@ -93,6 +101,90 @@ def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK) -> dict:
     return {"columns": columns, "rows": rows}
 
 
+def measure_sdpa(
+    seq: int,
+    backend: str,
+    *,
+    warmup: int = SDPA_WARMUP,
+    repeat: int = SDPA_REPEAT,
+) -> dict:
+    """CUDA SDPA 한 백엔드의 시간 중앙값과 측정 구간 최대 할당량을 잰다.
+
+    입력 텐서는 측정 구간 전에 만들고, 워밍업도 peak에서 제외한다.
+    flash가 사용할 수 없는 GPU에서는 math로 떨어지지 않고 오류로 끝낸다.
+    """
+    _check_seq(seq)
+    if backend not in SDPA_BACKENDS:
+        raise ValueError(f"backend는 flash 또는 math여야 한다: {backend!r}")
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError(f"warmup은 0 이상의 정수여야 한다: {warmup!r}")
+    if type(repeat) is not int or repeat < 1:
+        raise ValueError(f"repeat은 1 이상의 정수여야 한다: {repeat!r}")
+
+    import torch
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    if not torch.cuda.is_available():
+        raise ValueError("CUDA를 쓸 수 없다: torch.cuda.is_available()이 거짓이다")
+    backend_enum = {
+        "flash": SDPBackend.FLASH_ATTENTION,
+        "math": SDPBackend.MATH,
+    }[backend]
+    torch.manual_seed(SEED + seq)
+    q = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
+    k = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
+    v = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
+
+    def call():
+        return F.scaled_dot_product_attention(q, k, v)
+
+    samples = []
+    with sdpa_kernel(backend_enum), torch.no_grad():
+        for _ in range(warmup):
+            call()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        for _ in range(repeat):
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
+            result = call()
+            end.record()
+            torch.cuda.synchronize()
+            samples.append(start.elapsed_time(end))
+            del result
+    return {
+        "peak_memory_bytes": int(torch.cuda.max_memory_allocated()),
+        "time_ms": statistics.median(samples),
+    }
+
+
+def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT) -> dict:
+    """seq와 SDPA 백엔드 조합마다 시간·최대 할당량 행을 만든다."""
+    seqs = list(seqs)
+    backends = list(backends)
+    if not seqs or not backends:
+        raise ValueError("seq와 backend 목록은 비어 있으면 안 된다")
+    for seq in seqs:
+        _check_seq(seq)
+    for backend in backends:
+        if backend not in SDPA_BACKENDS:
+            raise ValueError(f"backend는 flash 또는 math여야 한다: {backend!r}")
+    columns = [
+        {"name": "seq", "unit": "token"},
+        {"name": "backend"},
+        {"name": "peak_memory_bytes", "unit": "B"},
+        {"name": "time_ms", "unit": "ms"},
+    ]
+    rows = []
+    for seq in seqs:
+        for backend in backends:
+            measured = measure_sdpa(seq, backend, warmup=warmup, repeat=repeat)
+            rows.append([seq, backend, measured["peak_memory_bytes"], measured["time_ms"]])
+    return {"columns": columns, "rows": rows}
+
+
 def _parse_list(text: str, name: str) -> list[str]:
     values = text.split(",")
     if not values or any(not value for value in values):
@@ -103,16 +195,29 @@ def _parse_list(text: str, name: str) -> list[str]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="ch06 어텐션 메모리·시간 측정")
     parser.add_argument("--seq", required=True, help="쉼표로 끊은 시퀀스 길이")
-    parser.add_argument("--impl", default="naive,tiled", help="naive,tiled 중 하나 이상")
+    parser.add_argument("--impl", default="naive,tiled", help="CPU 측정: naive,tiled 중 하나 이상")
     parser.add_argument("--block", type=int, default=DEFAULT_BLOCK)
+    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu", help="측정 장치. 기본값은 cpu")
+    parser.add_argument(
+        "--sdpa-backend", default=None,
+        help="CUDA SDPA 백엔드 목록(flash,math). --device cuda에서 필요하다",
+    )
     parser.add_argument("--table-out", default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         seqs = [int(value) for value in _parse_list(args.seq, "--seq")]
-        impls = _parse_list(args.impl, "--impl")
-        table = attention_memory_table(seqs, impls, block=args.block)
-    except (TypeError, ValueError) as error:
+        if args.device == "cuda":
+            if args.sdpa_backend is None:
+                raise ValueError("--device cuda에는 --sdpa-backend flash,math가 필요하다")
+            backends = _parse_list(args.sdpa_backend, "--sdpa-backend")
+            table = sdpa_memory_table(seqs, backends)
+        else:
+            if args.sdpa_backend is not None:
+                raise ValueError("--sdpa-backend는 --device cuda에서만 쓴다")
+            impls = _parse_list(args.impl, "--impl")
+            table = attention_memory_table(seqs, impls, block=args.block)
+    except (TypeError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     if args.table_out:
         from mie.report import write_table

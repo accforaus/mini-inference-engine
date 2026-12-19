@@ -284,3 +284,61 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch06 (ch06 레코드 표) ---
+
+[[record]]
+id = "ch06-tiled-maxabs-cpu"
+kind = "measured"
+command = "mie attn-check --seq 256 --block 32 --causal --json"
+unit = "output"
+columns = []
+note = "실측. JSON value는 기준 대비 최대 절대 오차다."
+
+[[record]]
+id = "ch06-peak-mem-naive-cpu"
+kind = "measured"
+command = "mie bench attn-memory --seq 256,512,1024,2048 --impl naive --table-out attn_memory_naive.json"
+unit = "B"
+columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
+note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
+
+[[record]]
+id = "ch06-peak-mem-tiled-cpu"
+kind = "measured"
+command = "mie bench attn-memory --seq 256,512,1024,2048 --impl tiled --table-out attn_memory_tiled.json"
+unit = "B"
+columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
+note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
+
+[[record]]
+id = "ch06-time-naive-vs-tiled-cpu"
+kind = "measured"
+command = "mie bench attn-memory --seq 256,512,1024,2048 --impl naive,tiled --table-out attn_memory.json"
+unit = "ms"
+columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
+note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다."
+
+[[record]]
+id = "ch06-sdpa-backend-time-gpu"
+kind = "measured"
+command = "python bench/run_ch06_memory.py --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
+unit = "ms"
+columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
+note = "실측(GPU). time_ms는 backend별 30회 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다."
+
+[[record]]
+id = "ch06-sdpa-backend-mem-gpu"
+kind = "measured"
+command = "python bench/run_ch06_memory.py --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
+unit = "B"
+columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
+note = "실측(GPU). peak_memory_bytes 열을 쓴다. 같은 명령의 time_ms 열의 단위는 ms다."
+
+[[record]]
+id = "ch06-hbm-traffic-model"
+kind = "computed"
+command = "mie cost attn-io --seq 256 --dim 4 --sram 16 --table-out hbm_traffic.json"
+unit = "access"
+columns = ["impl", "seq", "dim", "sram", "hbm_accesses"]
+note = "계산. FlashAttention Theorem 2 모델. --seq는 측정할 시퀀스 길이로 바꾼다."
