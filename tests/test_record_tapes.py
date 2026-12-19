@@ -145,3 +145,11 @@ def test_tape_commands_use_existing_cli():
                 problems.append(f"{tape.name}: mie 명령이 없다")
     assert not problems, "\n".join(problems)
     assert checked >= 4, f"검사한 mie 명령이 너무 적다: {checked}"
+
+
+def test_ch15_kv_policy_tape_uses_eviction_length():
+    commands = transcript(ROOT / "recordings" / "ch15-kv-policy.tape")
+    assert (
+        "uv run mie generate --kv-policy full,window,sink-window "
+        "--window 16 --sinks 2 --max-new-tokens 63 --json"
+    ) in commands
