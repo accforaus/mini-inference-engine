@@ -433,6 +433,38 @@ def test_eval_passkey_uses_full_prompt_and_first_integer_judging(monkeypatch, ca
         assert str(7351 + index) in prompt
 
 
+def test_eval_passkey_judges_integer_only_within_first_100_tokens(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    tokenizer = _CharacterTokenizer()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer", lambda *args: (model, cfg, tokenizer),
+    )
+    generated_texts = [
+        "x" * 86 + "7351" + "y" * 10,
+        "x" * 100 + "7352",
+    ]
+    calls = []
+
+    def fake_generate(_forward, ids, max_new_tokens, **_kwargs):
+        case = len(calls)
+        calls.append((list(ids), max_new_tokens))
+        return SimpleNamespace(new_ids=tokenizer.encode(generated_texts[case]))
+
+    monkeypatch.setattr("mie.generate.generate", fake_generate)
+    rc = cli.main([
+        "eval", "passkey", "--lengths", "64", "--cases", "2", "--json",
+    ])
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    row = doc["rows"][0]
+    assert row["correct"] == 1
+    assert row["total"] == 2
+    assert row["accuracy"] == 0.5
+    assert len(calls) == 2
+    assert [max_new_tokens for _ids, max_new_tokens in calls] == [100, 100]
+
+
 def test_eval_ppl_command_emits_measured_json(monkeypatch, capsys):
     cfg = _cfg(layers=1)
     model = _tiny_model(cfg)
