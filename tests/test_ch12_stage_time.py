@@ -54,6 +54,52 @@ def test_stage_time_row_rejects_an_inconsistent_total():
         stage_time_row("nocache", 8, 4, 2, 6, total=21)
 
 
+def test_special_generation_records_non_compute_time_as_sched(monkeypatch):
+    from bench import run_ch12_stage_time
+    from mie.engine import paged_serve
+
+    class FakeClock:
+        def __init__(self):
+            self.value = 0.0
+
+        def __call__(self):
+            return self.value
+
+        def advance(self, seconds):
+            self.value += seconds
+
+    clock = FakeClock()
+
+    def prefill(*args, **kwargs):
+        clock.advance(2.0)
+
+    def decode(*args, **kwargs):
+        clock.advance(3.0)
+
+    monkeypatch.setattr(paged_serve, "_prefill_step", prefill)
+    monkeypatch.setattr(paged_serve, "_decode_step", decode)
+
+    class FakeEngine:
+        def step(self, requests):
+            return {}
+
+        def step_logits(self, requests):
+            return {}
+
+        def _generate_paged_special(self, prompt_ids, output_len, emit):
+            clock.advance(4.0)
+            paged_serve._prefill_step()
+            paged_serve._decode_step()
+            clock.advance(1.0)
+            return [1]
+
+    engine = FakeEngine()
+    with run_ch12_stage_time._timed_engine(engine, clock) as records:
+        engine._generate_paged_special([1], 1, lambda token: None)
+
+    assert records == {"prefill": 2.0, "decode": 3.0, "sched": 5.0}
+
+
 def test_stage_time_cli_rejects_invalid_repeats_before_model_loading(monkeypatch):
     from bench import run_ch12_stage_time
     from mie import cli
@@ -94,3 +140,60 @@ def test_stage_time_cli_uses_common_threads_and_dependency_injection(monkeypatch
     output = json.loads(capsys.readouterr().out)
     assert output["rows"] == [["nocache", 8, 4, 2, 6, 20]]
     assert output["meta"]["threads"] == {"requested_threads": 2}
+
+
+def test_special_path_charges_prepare_and_policy_to_sched(monkeypatch):
+    from bench.run_ch12_stage_time import _measure_engine
+    from mie.engine import paged_serve
+    from mie.engine.scheduler import ChunkedPrefillPolicy
+
+    class Clock:
+        def __init__(self):
+            self.now = 0.0
+
+        def __call__(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+
+    clock = Clock()
+
+    def prepare(*args):
+        clock.advance(2.0)
+
+    def schedule(self, jobs):
+        clock.advance(3.0)
+        return []
+
+    def prefill(*args):
+        clock.advance(5.0)
+
+    def decode(*args):
+        clock.advance(7.0)
+
+    monkeypatch.setattr(paged_serve, "_prepare", prepare)
+    monkeypatch.setattr(ChunkedPrefillPolicy, "schedule", schedule)
+    monkeypatch.setattr(paged_serve, "_prefill_step", prefill)
+    monkeypatch.setattr(paged_serve, "_decode_step", decode)
+
+    class SpecialEngine:
+        def generate(self, prompt_ids, output_len, *, on_token=None):
+            paged_serve._prepare(None, None, None, None)
+            ChunkedPrefillPolicy(10).schedule([])
+            paged_serve._prefill_step(None, None, 1, 0.0)
+            on_token(1)
+            paged_serve._decode_step(None, None, 0.0)
+            on_token(2)
+            return [1, 2]
+
+    row = _measure_engine(SpecialEngine(), "prefix+chunked", clock, [1, 2], 2)
+
+    assert row == {
+        "combo": "prefix+chunked",
+        "prefill": 5.0,
+        "decode": 7.0,
+        "sched": 5.0,
+        "other": 0.0,
+        "total": 17.0,
+    }
