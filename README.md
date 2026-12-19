@@ -18,7 +18,9 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch02 Self-Attention 수학과 구현 | `pytest tests/test_ch02_model_vs_hf.py -v`<br>`mie generate --engine mie --temperature 0`<br>`mie attn-dump --layer 0 --head 0` | `recordings/ch02-attention.tape` |
 | 태그 전 | ch03 CPU와 GPU 연산 구조 | `mie env`<br>`mie bench bandwidth --quick`<br>`mie bench gemm --sweep --size-mode llc --quick`<br>`pytest tests/test_ch03_cost.py tests/test_ch03_harness.py` | `recordings/ch03-hardware.tape` |
 | 태그 전 | ch04 KV 캐시 구현 | `mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16`<br>`mie generate --cache --report-kv`<br>`EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json`<br>`pytest tests/ -k ch04` | `recordings/ch04-cache-timing.tape` |
-| 태그 전 | ch08 연속 배칭 | `mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl`<br>`mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8`<br>`mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8`<br>`pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py` | `recordings/ch08-offline-serving.tape`<br>`recordings/ch08-scheduler-compare.tape` |
+| 태그 전 | ch08 연속 배칭 | `mie trace make --out bench/traces/ch08.jsonl`<br>`mie serve --offline --trace bench/traces/ch08.jsonl`<br>`mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous`<br>`pytest tests/ -k ch08` | `recordings/ch08-offline-serving.tape` |
+
+ch08 표 행의 명령은 기본값(`--seed 0 --rate 2 --n 64 --len-dist lognormal`, `--scheduler static`, `--max-batch 8`)을 씁니다. 녹화 스크립트는 `recordings/ch08-offline-serving.tape`와 `recordings/ch08-scheduler-compare.tape` 두 개입니다.
 
 `mie generate --device cpu|cuda`는 모델·캐시·입력 텐서의 장치를 고릅니다(기본 `cpu`). `cuda`인데 CUDA를 못 쓰면 CPU로 바꾸지 않고 이유 한 줄과 0이 아닌 종료 코드로 끝냅니다.
 

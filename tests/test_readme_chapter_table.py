@@ -132,10 +132,10 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch04",
     ],
     "ch08": [
-        "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
-        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
-        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
-        "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
+        "mie trace make --out bench/traces/ch08.jsonl",
+        "mie serve --offline --trace bench/traces/ch08.jsonl",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous",
+        "pytest tests/ -k ch08",
     ],
 }
 
@@ -171,10 +171,10 @@ README_ONLY = [
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
     # ch08 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
     # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 세 시험 파일을 이미 돌린다).
-    "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
-    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
-    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
-    "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
+    "mie trace make --out bench/traces/ch08.jsonl",
+    "mie serve --offline --trace bench/traces/ch08.jsonl",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous",
+    "pytest tests/ -k ch08",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는

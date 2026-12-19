@@ -445,8 +445,19 @@ def test_paragraph_checker_counts_joined_lines():
 
 
 def test_readme_paragraphs_stay_short():
-    prose = [line for line in _readme_prose() if not line.strip().startswith("|")]
-    assert _long_paragraphs(prose) == []
+    assert _long_paragraphs(_readme_prose()) == []
+
+
+@pytest.mark.parametrize("row,size", [
+    ("| " + "가" * 301 + " |", 305),
+    ("| " + "가" * 200 + " | " + "나" * 200 + " |", 407),
+])
+def test_readme_paragraph_checker_flags_probe_rows(monkeypatch, row, size):
+    assert len(row) == size
+    module = sys.modules[test_readme_paragraphs_stay_short.__module__]
+    monkeypatch.setattr(module, "_readme_prose", lambda: [row])
+    with pytest.raises(AssertionError):
+        test_readme_paragraphs_stay_short()
 
 
 def test_table_unit_checker_flags_long_cell():
