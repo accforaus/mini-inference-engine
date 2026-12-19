@@ -1,0 +1,5 @@
+{"format": "mie-trace-v1", "seed": 12012, "n": 4, "prompt_tokens": 16, "output_len": 4, "shared_prefix_ratio": 0.0, "long_prompt_ratio": 0.0, "long_prompt_len": 2048, "vocab_limit": 4096}
+{"id": 0, "arrival": 0.0, "prompt_ids": [494, 1969, 2848, 2370, 511, 2992, 2443, 3595, 3353, 1228, 1457, 1467, 1704, 1270, 794, 2995], "output_len": 4, "long": false}
+{"id": 1, "arrival": 0.0, "prompt_ids": [2510, 3683, 1629, 1484, 2856, 3411, 2162, 3985, 1928, 259, 2783, 3680, 2578, 2236, 2535, 3145], "output_len": 4, "long": false}
+{"id": 2, "arrival": 0.0, "prompt_ids": [430, 1673, 2978, 2957, 857, 1979, 2412, 1976, 3458, 1507, 370, 1235, 717, 819, 678, 3484], "output_len": 4, "long": false}
+{"id": 3, "arrival": 0.0, "prompt_ids": [2594, 1937, 1354, 1488, 3017, 2930, 2026, 3918, 503, 730, 4083, 1885, 3693, 2897, 2346, 3548], "output_len": 4, "long": false}

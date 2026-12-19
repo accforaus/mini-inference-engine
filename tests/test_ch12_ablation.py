@@ -107,6 +107,47 @@ def test_ablation_table_contains_both_contribution_families():
     assert kv_row[names.index("removal_ttft_p50_s_contribution")] == 2
 
 
+def test_cumulative_configs_keep_each_flag_axis():
+    from bench.run_ch12_ablation import cumulative_configs
+
+    configs = cumulative_configs()
+
+    assert [step for step, _flags, _combo in configs] == list(STEPS)
+    assert configs[1][1] == {
+        "kv_cache": True,
+        "continuous": False,
+        "paged": False,
+        "prefix_cache": False,
+        "chunked_prefill": False,
+    }
+    assert configs[2][1]["continuous"] is True
+    assert configs[3][1]["paged"] is True
+    assert configs[4][1]["prefix_cache"] is True
+    assert configs[4][1]["chunked_prefill"] is False
+    assert configs[5][1]["chunked_prefill"] is True
+
+
+def test_removal_pairs_are_reverse_order_and_use_adjacent_configs():
+    from bench.run_ch12_ablation import removal_pairs
+
+    pairs = removal_pairs()
+
+    assert [removed for removed, _before, _after in pairs] == [
+        "chunked", "prefix", "paged", "continuous", "kv",
+    ]
+    combos = [before[2] for _removed, before, _after in pairs]
+    assert combos == [
+        "nocache+kv+continuous+paged+prefix+chunked",
+        "nocache+kv+continuous+paged+prefix",
+        "nocache+kv+continuous+paged",
+        "nocache+kv+continuous",
+        "nocache+kv",
+    ]
+    for removed, before, after in pairs:
+        assert removed in before[2].split("+")
+        assert removed not in after[2].split("+")
+
+
 def test_ablation_parser_accepts_the_design_step_axis():
     args = cli.build_parser().parse_args([
         "bench", "ablation", "--trace", "bench/traces/ch08.jsonl",
@@ -126,6 +167,41 @@ def test_ablation_cli_rejects_bad_steps_before_loading_trace(capsys):
 
     assert exc_info.value.code == 2
     assert "--steps" in capsys.readouterr().err
+
+
+def test_ablation_cli_prints_cumulative_and_removal_contributions(monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    from bench import run_ch12_ablation
+
+    table = {
+        "columns": [
+            {"name": "step"},
+            {"name": "cumulative_throughput_req_s_contribution"},
+            {"name": "removal_throughput_req_s_contribution"},
+        ],
+        "rows": [["kv", 4.0, 3.0]],
+        "meta": {},
+    }
+    monkeypatch.setattr(run_ch12_ablation, "run_ablation", lambda *args, **kwargs: table)
+    monkeypatch.setattr(run_ch12_ablation, "pinned_threads", lambda threads: nullcontext())
+    monkeypatch.setattr(run_ch12_ablation, "thread_metadata", lambda threads: {})
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer", lambda *args: (object(), object(), None)
+    )
+
+    rc = cli.main([
+        "bench", "ablation", "--trace", "bench/traces/ch12-chat.jsonl",
+        "--steps", "nocache,kv", "--limit", "1",
+    ])
+
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["rows"] == [["kv", 4.0, 3.0]]
+    assert [column["name"] for column in output["columns"]] == [
+        "step", "cumulative_throughput_req_s_contribution",
+        "removal_throughput_req_s_contribution",
+    ]
 
 
 def test_ablation_script_rejects_bad_steps():

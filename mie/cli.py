@@ -458,6 +458,13 @@ def _cmd_bench_structured(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bench_ablation(args: argparse.Namespace) -> int:
+    """Run the ch12 cumulative and reverse-removal ablation table."""
+    from bench import run_ch12_ablation
+
+    return run_ch12_ablation.run_args(args, args.parser)
+
+
 def _cmd_bench_warmup(args: argparse.Namespace) -> int:
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
@@ -2453,6 +2460,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_structured, parser=p)
+
+    p = bench_sub.add_parser("ablation", help="ch12 누적·제거 기여도 실험을 돌린다", allow_abbrev=False)
+    p.add_argument("--trace", required=True, type=Path,
+                   help="요청 트레이스 JSONL(bench/traces/*.jsonl)")
+    p.add_argument("--steps", default="nocache,kv,continuous,paged,prefix,chunked",
+                   help="누적 순서를 앞에서부터 고른다")
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="트레이스 중 몇 개 요청을 쓸지(기본값: 전체)")
+    p.add_argument("--max-batch", type=int, default=8)
+    p.add_argument("--token-budget", type=int, default=256)
+    p.add_argument("--block-size", type=int, default=16)
+    p.add_argument("--num-blocks", type=int, default=None)
+    p.add_argument("--table-out", default=None,
+                   help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.set_defaults(func=_cmd_bench_ablation, parser=p)
 
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
     p.add_argument("--text", required=True)

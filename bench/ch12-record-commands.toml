@@ -1,0 +1,30 @@
+# Task 2b가 bench/records.toml에 옮길 ch12 명령 원본.
+# 트레이스는 저장소-relative 경로와 고정 seed로 다시 만들 수 있다.
+
+[[command]]
+id = "ch12-trace-chat"
+command = "mie trace make --seed 12012 --n 4 --prompt-tokens 16 --output-len 4 --out bench/traces/ch12-chat.jsonl"
+
+[[command]]
+id = "ch12-trace-sharedprefix"
+command = "mie trace make --seed 12013 --n 4 --prompt-tokens 32 --output-len 4 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
+
+[[command]]
+id = "ch12-trace-longdoc"
+command = "mie trace make --seed 12014 --n 4 --prompt-tokens 16 --output-len 4 --long-prompt-ratio 0.25 --long-prompt-len 128 --out bench/traces/ch12-longdoc.jsonl"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-chat-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_chat.json"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_sharedprefix.json"
+
+[[command]]
+id = "ch12-ablation-smollm2-135m-longdoc-cpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_longdoc.json"
+
+[[command]]
+id = "ch12-flags-equivalence-smollm2-135m-cpu"
+command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
