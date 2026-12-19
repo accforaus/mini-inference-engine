@@ -28,7 +28,7 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개), ch05 6개. 총 39개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +63,12 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch05-ttft-vs-prompt-smollm2-135m-cpu",
+    "ch05-tpot-vs-batch-smollm2-135m-cpu",
+    "ch05-throughput-vs-batch-smollm2-135m-cpu",
+    "ch05-ttft-vs-prompt-qwen3-8b-gpu",
+    "ch05-tpot-vs-batch-qwen3-8b-gpu",
+    "ch05-intensity-prefill-decode-smollm2-135m-model",
 ]
 
 # F149 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.

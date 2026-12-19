@@ -66,6 +66,17 @@
 | `ch04-kv-bytes-qwen3-0-6b-head-dim-model` | computed | 표 레코드(S14). `head_dim` 명시값과 계산값으로 각각 센 토큰당 캐시 바이트(2행) | 계산 |
 | `ch04-cache-impl-latency-smollm2-135m-cpu` | measured | 표 레코드(S14). 위치별 단계 지연. 구현은 열 `mode`(`none`, `cat`, `prealloc`)로 구분한다. 04-3 편. **첫 공개 범위 밖**(대표 결정 C1, 04-3은 다음에 낸다) | CPU |
 
+## series 01 문서 ch05 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch05-ttft-vs-prompt-smollm2-135m-cpu` | measured | 표 레코드(S14). 프롬프트 길이별 TTFT·TPOT | CPU |
+| `ch05-tpot-vs-batch-smollm2-135m-cpu` | measured | 표 레코드(S14). 배치별 TPOT | CPU |
+| `ch05-throughput-vs-batch-smollm2-135m-cpu` | measured | 표 레코드(S14). 배치별 처리량 | CPU |
+| `ch05-ttft-vs-prompt-qwen3-8b-gpu` | measured | 표 레코드(S14). 같은 프롬프트 길이 측정 | **GPU** |
+| `ch05-tpot-vs-batch-qwen3-8b-gpu` | measured | 표 레코드(S14). 같은 배치 측정 | **GPU** |
+| `ch05-intensity-prefill-decode-smollm2-135m-model` | computed | 표 레코드(S14). prefill·decode 단계의 FLOPs·바이트·연산 강도 | 계산 |
+
 ## 설계 메모 6.6절 ch04 표
 
 | id | kind | 형식 | 열 (단위) | lab 명령(PLAN.md 8절과 같음) | 편 |

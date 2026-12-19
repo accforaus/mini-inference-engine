@@ -52,13 +52,30 @@ def _sync_if_cuda(device) -> None:
 
 
 def prefill(model, ids: Tensor, cache: ContiguousKVCache) -> Tensor:
-    """프롬프트 전체를 한 번에 넣고 넣은 위치 전부의 로짓 [1, S, V]을 돌려준다. K, V는 cache에 붙는다."""
+    """프롬프트 전체를 한 번에 넣는다. 배치 1은 `[1, S, V]`, 배치 B는 `[B, S, V]`를 돌려준다.
+
+    K, V는 cache에 붙는다. 입력의 배치 크기는 cache.batch와 같아야 한다.
+    """
+    if not isinstance(ids, Tensor) or ids.dim() != 2:
+        raise ValueError(f"ids는 [B, S] 모양이어야 한다: {getattr(ids, 'shape', None)}")
+    if ids.shape[0] != cache.batch:
+        raise ValueError(f"ids 배치 {ids.shape[0]} != cache.batch {cache.batch}")
     return model(ids, cache=cache, start_pos=0)
 
 
-def decode_step(model, token: int, cache: ContiguousKVCache) -> Tensor:
-    """새 토큰 하나만 넣고 그 한 위치의 로짓 [1, 1, V]을 돌려준다. K, V는 cache에 붙는다."""
-    ids = torch.tensor([[token]], device=cache.device)
+def decode_step(model, token: int | Tensor, cache: ContiguousKVCache) -> Tensor:
+    """새 토큰을 넣는다. 토큰 하나는 `[1, 1, V]`, 배치 텐서는 `[B, 1, V]`를 돌려준다.
+
+    K, V는 cache에 붙는다. 배치 텐서는 1차원 [B] 모양이고 cache.batch와 같아야 한다.
+    """
+    if isinstance(token, Tensor):
+        if token.dim() != 1 or token.shape[0] != cache.batch:
+            raise ValueError(f"토큰 배치는 [B] 모양이고 cache.batch와 같아야 한다: {tuple(token.shape)}")
+        ids = token.to(device=cache.device, dtype=torch.long).reshape(-1, 1)
+    else:
+        if cache.batch != 1:
+            raise ValueError(f"토큰 하나는 cache.batch가 1이어야 한다: {cache.batch}")
+        ids = torch.tensor([[token]], device=cache.device)
     return model(ids, cache=cache, start_pos=cache.seq_len)
 
 
