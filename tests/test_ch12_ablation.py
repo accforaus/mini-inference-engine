@@ -221,6 +221,21 @@ def test_committed_ch12_traces_and_generation_commands_are_reproducible():
         "ch12-sharedprefix.jsonl": 12013,
         "ch12-longdoc.jsonl": 12014,
     }
+    expected_commands = {
+        "ch12-trace-chat": (
+            "mie trace make --seed 12012 --n 4 --prompt-tokens 16 --output-len 4 "
+            "--out bench/traces/ch12-chat.jsonl"
+        ),
+        "ch12-trace-sharedprefix": (
+            "mie trace make --seed 12013 --n 4 --prompt-tokens 32 --output-len 4 "
+            "--shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
+        ),
+        "ch12-trace-longdoc": (
+            "mie trace make --seed 12014 --n 4 --prompt-tokens 16 --output-len 4 "
+            "--long-prompt-ratio 0.25 --long-prompt-len 128 "
+            "--out bench/traces/ch12-longdoc.jsonl"
+        ),
+    }
     for name, seed in expected_seeds.items():
         path = ROOT / "bench" / "traces" / name
         assert path.is_file(), name
@@ -232,9 +247,11 @@ def test_committed_ch12_traces_and_generation_commands_are_reproducible():
 
     import tomllib
 
-    with open(ROOT / "bench" / "ch12-record-commands.toml", "rb") as stream:
-        commands = tomllib.load(stream)["command"]
+    with open(ROOT / "bench" / "records.toml", "rb") as stream:
+        commands = tomllib.load(stream).get("command", [])
     by_id = {row["id"]: row["command"] for row in commands}
+    for command_id, command in expected_commands.items():
+        assert by_id.get(command_id) == command, command_id
     for name in expected_seeds:
         assert any(
             command.endswith(f"--out bench/traces/{name}")
