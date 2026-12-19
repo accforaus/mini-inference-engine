@@ -683,6 +683,35 @@ def _kv_sim_table(args: argparse.Namespace) -> dict:
     if args.block_size < 1:
         raise ValueError(f"--block-size는 1 이상이어야 하다(받은 것: {args.block_size})")
 
+    if args.scenario == "cow-blocks":
+        from mie.kv.block_table import BlockTable
+        from sim.paged_kv import create_pool, fork_sequence
+
+        columns = [
+            {"name": "samples"}, {"name": "independent_blocks"},
+            {"name": "used_blocks"},
+        ]
+        rows = []
+        pool_size = max(4, args.samples + 1)
+        for sample_count in range(1, args.samples + 1):
+            pool = create_pool(pool_size, args.block_size)
+            table = BlockTable(pool, args.block_size)
+            forks = []
+            try:
+                table.append()
+                for _ in range(sample_count - 1):
+                    forks.append(fork_sequence(pool, table))
+                independent_blocks = len(table.block_ids) + sum(
+                    len(forked.block_ids) for forked in forks
+                )
+                used_blocks = len(pool.usage())
+                rows.append([sample_count, independent_blocks, used_blocks])
+            finally:
+                for forked in forks:
+                    forked.free()
+                table.free()
+        return {"columns": columns, "rows": rows}
+
     if args.scenario == "waste":
         from sim.paged_kv import fragmentation_stats
 
@@ -1029,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_serve, parser=p)
 
     p = sub.add_parser("kv-sim", help="paged KV fork·단편화 시나리오를 표로 낸다", allow_abbrev=False)
-    p.add_argument("--scenario", choices=["fork", "waste"], required=True)
+    p.add_argument("--scenario", choices=["fork", "waste", "cow-blocks"], required=True)
     p.add_argument("--samples", type=int, required=True, help="시나리오 표본 수")
     p.add_argument("--length", type=int, default=None, help="waste 시나리오의 최종 길이(기본값 8)")
     p.add_argument("--lengths", default=None,

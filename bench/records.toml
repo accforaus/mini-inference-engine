@@ -322,10 +322,10 @@ note = "실측(CPU). 반복된 --block-size로 paged 재생을 돌리고 생성 
 [[record]]
 id = "ch09-cow-blocks-cpu"
 kind = "measured"
-command = "mie kv-sim --scenario fork --samples 4 --table-out ch09_cow_blocks.json"
+command = "mie kv-sim --scenario cow-blocks --samples 4 --table-out ch09_cow_blocks.json"
 unit = "block"
-columns = ["event", "sample", "block_table", "refcount", "free_blocks"]
-note = "시뮬레이터 fork 표를 진입점으로 쓴다. 샘플 수별 공유 블록 표와 참조 횟수를 보여 주며, 실제 모델 샘플링의 측정값은 만들지 않는다."
+columns = ["samples", "independent_blocks", "used_blocks"]
+note = "CPU에서 CoW 공유 시뮬레이터의 할당기 상태를 실행해 샘플 수별 사용 블록 수를 측정한다. independent_blocks는 각 원본·fork 표가 공유 없이 각각 블록을 보유할 때의 기준 블록 수이고, used_blocks는 fork 후 할당기에 참조가 남은 실제 물리적 블록 수다. 실제 모델 샘플링의 측정값은 만들지 않는다."
 
 [[record]]
 id = "ch09-serving-paged-qwen3-8b-gpu"
