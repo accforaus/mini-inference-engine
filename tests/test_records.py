@@ -28,7 +28,8 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
+# 시리즈 문서 ch14 레코드 표 4개. 총 37개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +64,12 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    # ch14(시리즈 문서 ch14 레코드 표): 구조화 출력. 정규식 제약 유효율, 어휘 색인
+    # 구축 시간, 스키마 요청 유효율(변환 규칙 확인 전이라 명령 "없음"), 제약 유무별 TPOT.
+    "ch14-regex-valid-rate-smollm2-135m-cpu",
+    "ch14-index-build-time-smollm2-135m-cpu",
+    "ch14-json-valid-rate-smollm2-135m-cpu",
+    "ch14-tpot-overhead-smollm2-135m-cpu",
 ]
 
 
@@ -157,7 +164,7 @@ def _parse_memo_fixture():
             section = line[3:].strip()
             prev_columns = None
             continue
-        if not line.startswith("| `ch0"):
+        if not line.startswith("| `ch"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         rid = cells[0].strip().strip("`")

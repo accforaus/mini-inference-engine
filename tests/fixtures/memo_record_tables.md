@@ -82,6 +82,15 @@
 | `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
 | `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
 
+## series 01 문서 ch14 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch14-regex-valid-rate-smollm2-135m-cpu` | measured | 표 레코드(S14). 정규식 제약 유무별 형식 일치율 | CPU |
+| `ch14-index-build-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 패턴별 어휘 색인 구축 시간 | CPU |
+| `ch14-json-valid-rate-smollm2-135m-cpu` | measured | 표 레코드(S14). 스키마 요청별 JSON 형식 일치율. 변환 규칙 확인 후 측정 | CPU |
+| `ch14-tpot-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 제약 유무별 TPOT | CPU |
+
 ## 메모가 kind를 주지 않는 id
 
 아래 세 id는 설계 메모 3.6·4.6·5.4절에 「책 확장안 신규」로 적혀 있지만 어떤

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch14")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,11 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch14": [
+        'mie generate --regex "[0-9]+"',
+        "pytest tests/test_ch14_fsm.py",
+        "mie bench structured --trace bench/traces/ch08.jsonl",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -155,6 +160,10 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch14: 정규식 제약 생성(형식 일치율·허용 토큰 표)과 FSM 시험.
+    # README 행의 `mie bench structured --trace …`는 CI에 없다(README_ONLY 참조).
+    'mie generate --regex "[0-9]+"',
+    "pytest tests/test_ch14_fsm.py",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.
@@ -163,6 +172,10 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
+    # ch14: bench structured는 트레이스 파일과 생성 측정을 함께 돈다. CI 4단계의
+    # bench 줄에는 --quick만 허용한다는 규칙(test_ci_step4_runs_ch03_exercises)이 있어
+    # --quick 없는 이 명령은 CI에 넣지 않는다. README 행에서만 돌린다.
+    "mie bench structured --trace bench/traces/ch08.jsonl",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
