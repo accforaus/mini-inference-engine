@@ -2,8 +2,13 @@
 
 정규식 구문(이 lab의 부분집합): 리터럴, 문자 클래스([0-9], [a-z], 부정 [^...]),
 '|', 연결, '*', '+', '?', '()', '.', \\d \\w \\s와 부정 \\D \\W \\S.
-지원하지 않는 구문(^, $, {m,n}, (?...), 역참조, \\b, 빈 패턴, 빈·닫히지 않은 클래스,
-클래스 끝 '-')는 FSMError로 끝낸다(조용히/pass하지 않는다).
+지원하지 않는 구문(^, $, {m,n}, (?...), 역참조, \\b, 중첩 반복(a**, a+*, a*+, a??, a?+ 등),
+빈 패턴, 빈·닫히지 않은 클래스, 클래스 끝 '-')는 FSMError로 끝낸다(조용히/pass하지 않는다).
+
+vocab 인자(allowed_tokens·build_vocab_index의 문자열 목록)는 raw 어휘 문자열이 아니라
+각 토큰이 실제로 디코드되는 글자여야 한다(Tokenizer.decoded_token_texts). 바이트 수준
+BPE의 raw 문자열("Ġt", "Ċ")은 최종 출력의 디코드 글자(" t", "\\n")와 다르므로, raw를
+FSM에 넣으면 제약이 출력과 어긋난다(리뷰 F153-r1 HIGH).
 
 문서화된 편차 두 가지(Python re와 다름):
 - '.'은 줄바꿈 '\\n'을 제외한 아무 글자나 받는다(Python re의 기본과 같다).
@@ -107,10 +112,18 @@ class _Parser:
 
     def _parse_piece(self):
         node = self._parse_atom()
+        repeated = False
         while not self._eof() and self.pattern[self.i] in ("*", "+", "?"):
+            if repeated:
+                # 중첩 반복(a**, a+*, a*+, a??, a?+ 등)은 문서화된 부분집합에 없다:
+                # Python re도 multiple repeat로 거부하고, *+·??·?+는 possessive·lazy
+                # 의미가 있어 같은 구문으로 받아들여선 안 된다(리뷰 F153-r1 MEDIUM-2).
+                raise FSMError(
+                    f"중첩 반복({self.pattern[self.i]!r})은 지원하지 않는다")
             kind = {"*": "star", "+": "plus", "?": "quest"}[self.pattern[self.i]]
             self.i += 1
             node = (kind, node)
+            repeated = True
         return node
 
     def _parse_atom(self):

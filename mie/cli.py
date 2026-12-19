@@ -444,8 +444,10 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
     model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype, args.device)
     device = next(model.parameters()).device
 
-    vocab_ids = sorted(tokenizer._inverse_vocab)
-    vocab = [tokenizer._inverse_vocab[i] for i in vocab_ids]
+    # FSM 입력은 토큰이 실제로 디코드되는 글자다(raw 어휘 문자열 아님, 리뷰 F153-r1 HIGH).
+    decoded = tokenizer.decoded_token_texts()
+    vocab_ids = sorted(decoded)
+    vocab = [decoded[i] for i in vocab_ids]
     tok_str = dict(zip(vocab_ids, vocab))
     fsm = compile_fsm(args.regex)
     # 어휘 색인은 생성 전에 한 번 구축한다(런타임은 상태별 조회만).

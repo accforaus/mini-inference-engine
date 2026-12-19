@@ -93,9 +93,14 @@ def _load_model(name: str = DEFAULT_MODEL):
 
 
 def _vocab(tokenizer):
-    """(token id 오름차순 목록, 같은 순서의 문자열 목록)."""
-    ids = sorted(tokenizer._inverse_vocab)
-    return ids, [tokenizer._inverse_vocab[i] for i in ids]
+    """(token id 오름차순 목록, 같은 순서의 문자열 목록).
+
+    문자열은 raw 어휘 문자열이 아니라 토큰이 실제로 디코드되는 글자다
+    (리뷰 F153-r1 HIGH: FSM 입력이 raw면 출력과 다른 텍스트를 제약한다).
+    """
+    decoded = tokenizer.decoded_token_texts()
+    ids = sorted(decoded)
+    return ids, [decoded[i] for i in ids]
 
 
 def generate_stepwise(model, prompt_ids, *, max_new_tokens, sampling, rng,
