@@ -6,10 +6,12 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+import bench.run_ch08_serving as ch08
 from bench.run_ch01_tokens import SENTENCES
 from mie import cli
 
@@ -116,6 +118,66 @@ def test_ch08_script_entry_point_lists_threads_option():
     )
     assert result.returncode == 0, result.stderr
     assert "--threads" in result.stdout
+
+
+@pytest.mark.parametrize("mode", ["throughput", "latency", "compare", "variance-sweep"])
+def test_ch08_measured_mode_uses_common_thread_handling(mode, monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(("pinned_threads", threads))
+        return nullcontext()
+
+    def fake_thread_metadata(threads):
+        calls.append(("thread_metadata", threads))
+        return {"requested_threads": threads, "torch_threads": threads}
+
+    monkeypatch.setattr(ch08, "pinned_threads", fake_pinned_threads)
+    monkeypatch.setattr(ch08, "thread_metadata", fake_thread_metadata)
+    monkeypatch.setattr(ch08, "_serving_table", lambda args: {
+        "columns": [{"name": "scheduler"}],
+        "rows": [["static"]],
+    })
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert ch08.main([
+        "--mode", mode, "--threads", "2", "--table-out", "ch08.json",
+    ]) == 0
+
+    assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
+    expected = {"requested_threads": 2, "torch_threads": 2}
+    doc = json.loads((tmp_path / "ch08.json").read_text(encoding="utf-8"))
+    assert doc["meta"] == expected
+    assert json.loads(capsys.readouterr().out)["meta"] == expected
+
+
+def test_ch08_waste_model_keeps_computed_schema(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(("pinned_threads", threads))
+        return nullcontext()
+
+    def fake_thread_metadata(threads):
+        calls.append(("thread_metadata", threads))
+        return {"requested_threads": threads, "torch_threads": threads}
+
+    monkeypatch.setattr(ch08, "pinned_threads", fake_pinned_threads)
+    monkeypatch.setattr(ch08, "thread_metadata", fake_thread_metadata)
+    monkeypatch.setattr(ch08, "_waste_table", lambda args: {
+        "columns": [{"name": "batch_size"}],
+        "rows": [[1]],
+    })
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert ch08.main([
+        "--mode", "waste-model", "--threads", "2", "--table-out", "waste.json",
+    ]) == 0
+
+    assert calls == [("pinned_threads", 2)]
+    doc = json.loads((tmp_path / "waste.json").read_text(encoding="utf-8"))
+    assert set(doc) == {"columns", "rows"}
+    assert set(json.loads(capsys.readouterr().out)) == {"columns", "rows"}
 
 
 def test_ch01_examples_are_same_meaning_pairs():
