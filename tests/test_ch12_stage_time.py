@@ -1,0 +1,96 @@
+"""ch12 single-request stage-time table and CLI contract tests."""
+
+from contextlib import nullcontext
+import json
+import math
+
+import pytest
+
+
+COLUMNS = ["combo", "prefill", "decode", "sched", "other", "total"]
+
+
+def _sample(combo, prefill, decode, sched, other, total=None):
+    if total is None:
+        total = math.fsum((prefill, decode, sched, other))
+    return {
+        "combo": combo,
+        "prefill": prefill,
+        "decode": decode,
+        "sched": sched,
+        "other": other,
+        "total": total,
+    }
+
+
+def test_stage_time_table_has_fixed_columns_and_four_stage_sum():
+    from bench.run_ch12_stage_time import build_stage_time_table
+
+    measurements = {
+        "nocache": [
+            _sample("nocache", 8, 4, 2, 6, 20),
+            _sample("nocache", 10, 4, 2, 6, 22),
+        ],
+        "nocache+kv": [
+            _sample("nocache+kv", 4, 2, 2, 6, 14),
+            _sample("nocache+kv", 6, 2, 2, 6, 16),
+        ],
+    }
+    table = build_stage_time_table(measurements)
+
+    assert [column["name"] for column in table["columns"]] == COLUMNS
+    assert [row[0] for row in table["rows"]] == ["nocache", "nocache+kv"]
+    assert table["meta"]["batch_size"] == 1
+    assert len(table["meta"]["measurements"]["nocache"]) == 2
+    for row in table["rows"]:
+        assert math.fsum(row[1:5]) == pytest.approx(row[5], abs=1e-12)
+        assert all(value >= 0 for value in row[1:])
+
+
+def test_stage_time_row_rejects_an_inconsistent_total():
+    from bench.run_ch12_stage_time import stage_time_row
+
+    with pytest.raises(ValueError):
+        stage_time_row("nocache", 8, 4, 2, 6, total=21)
+
+
+def test_stage_time_cli_rejects_invalid_repeats_before_model_loading(monkeypatch):
+    from bench import run_ch12_stage_time
+    from mie import cli
+
+    loaded = []
+    monkeypatch.setattr(cli, "_load_engine_and_tokenizer", lambda *args: loaded.append(args))
+    with pytest.raises(SystemExit) as exc_info:
+        run_ch12_stage_time.main(["--repeats", "0"])
+    assert exc_info.value.code == 2
+    assert loaded == []
+
+
+def test_stage_time_cli_uses_common_threads_and_dependency_injection(monkeypatch, capsys):
+    from bench import run_ch12_stage_time
+    from mie import cli
+
+    row = _sample("nocache", 8, 4, 2, 6, 20)
+    table = {
+        "columns": [{"name": name} for name in COLUMNS],
+        "rows": [[row[name] for name in COLUMNS]],
+        "meta": {"batch_size": 1, "measurements": {"nocache": [row]}},
+    }
+    monkeypatch.setattr(run_ch12_stage_time, "pinned_threads", lambda threads: nullcontext())
+    monkeypatch.setattr(
+        run_ch12_stage_time, "thread_metadata", lambda threads: {"requested_threads": threads}
+    )
+    monkeypatch.setattr(run_ch12_stage_time, "run_stage_time", lambda *args, **kwargs: table)
+
+    class FakeTokenizer:
+        def encode(self, text):
+            return [1, 2, 3]
+
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer", lambda *args: (object(), object(), FakeTokenizer())
+    )
+
+    assert run_ch12_stage_time.main(["--threads", "2", "--repeats", "1"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["rows"] == [["nocache", 8, 4, 2, 6, 20]]
+    assert output["meta"]["threads"] == {"requested_threads": 2}
