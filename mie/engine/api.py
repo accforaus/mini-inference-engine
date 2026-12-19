@@ -210,14 +210,27 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.end_headers()
 
+        pending_ids = []
+
         def on_token(token):
-            piece = tokenizer.decode([token])
+            pending_ids.append(token)
+            piece = tokenizer.decode(pending_ids)
+            if "\ufffd" in piece:
+                # 개별 디코드가 U+FFFD를 내면 글자가 완성될 때까지 토큰을 버퍼링한다.
+                piece = ""
+            else:
+                pending_ids.clear()
             self._send_sse({"choices": [{"delta": {"content": piece}}]})
 
         try:
             serving.submit(prompt_ids, max_tokens, on_token=on_token)
         except Exception as exc:  # noqa: BLE001 - 이미 SSE 헤더를 보낸 후 오류를 알린다
             self._send_sse({"error": str(exc)})
+        else:
+            if pending_ids:
+                piece = tokenizer.decode(pending_ids)
+                if piece:
+                    self._send_sse({"choices": [{"delta": {"content": piece}}]})
         self._send_sse("[DONE]")
 
     def do_POST(self):

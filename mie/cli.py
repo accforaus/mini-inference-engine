@@ -2737,6 +2737,10 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
             args.parser.error("--http는 --block-size를 하나만 받는다")
         if args.block_size[0] < 1:
             args.parser.error(f"--block-size는 1 이상이어야 하다: {args.block_size[0]}")
+    if args.kv == "contiguous" and (args.prefix_cache or args.chunked_prefill):
+        args.parser.error("--kv contiguous는 --prefix-cache나 --chunked-prefill과 함께 쓸 수 없다")
+    if args.block_size is not None and args.kv != "paged":
+        args.parser.error("--block-size는 --kv paged와 함께만 쓸 수 있다")
 
     from mie.engine.api import GenerationEngine, ServingEngine, make_server
     from mie.engine.engine import DEFAULT_TOKEN_BUDGET, EngineConfig
@@ -2748,7 +2752,9 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
         )
         if engine_flags:
             config_kwargs = {
-                "paged": args.kv == "paged",
+                "paged": args.kv == "paged" or (
+                    args.kv is None and (args.prefix_cache or args.chunked_prefill)
+                ),
                 "prefix_cache": args.prefix_cache,
                 "chunked_prefill": args.chunked_prefill,
                 "token_budget": (
