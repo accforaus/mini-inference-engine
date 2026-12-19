@@ -242,6 +242,21 @@ def test_serve_full_prefix_hit_equivalence():
     assert [r.hit_blocks for r in with_cache] == [0, 2, 2]
 
 
+def test_serve_partial_prompt_hit_blocks_excludes_partial_block():
+    # 프롬프트 길이가 블록 배수가 아니면 마지막 반쪽 블록은 해시에도 적중에도 들어가지
+    # 않는다(설계: 해시는 꽉 찬 블록에만). 부분 블록을 적중으로 세는 구현은 여기서
+    # 죽는다(리뷰 r1의 count-partial-as-hit 뮤턴트).
+    cfg = tiny_cfg()
+    model = tiny_model()
+    trace = make_trace(seed=0, n=3, prompt_tokens=10, output_len=3,
+                       shared_prefix_ratio=1.0, vocab_limit=15)
+    results = serve_offline(model, cfg, trace, prefix_cache=True,
+                            block_size=4, num_blocks=64)
+    # 10토큰 = 꽉 찬 블록 2개(4·4) + 반쪽 2토큰. 첫 요청은 적중 0,
+    # 둘째 요청부터 적중은 꽉 찬 블록 2개다(반쪽 1개 아님).
+    assert [r.hit_blocks for r in results] == [0, 2, 2]
+
+
 def test_percentile_nearest_rank():
     # nearest-rank: r = ceil(q·n/100)(1 이상), 정렬한 표본의 r-1번째.
     assert percentile([0.1, 0.2, 0.3], 50) == 0.2
