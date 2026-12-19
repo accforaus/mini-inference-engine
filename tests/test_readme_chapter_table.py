@@ -164,13 +164,13 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch11",
     ],
     "ch13": [
-        "mie quantize",
+        "mie quantize --scheme int8-rtn --group-size 128",
         "mie generate --weights int8 --timing",
         "mie eval ppl --weights fp32,bf16,int8",
         "mie generate --kv-dtype int8 --report-kv",
         "mie eval ppl --kv-dtype int8",
-        "mie plan --kv-dtype int8",
-        "pytest tests/ -k ch13",
+        "mie plan --kv-dtype int8 --config-only",
+        "pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py",
     ],
     "ch14": [
         'mie generate --regex "[0-9]+"',
@@ -235,13 +235,13 @@ README_ONLY = [
     "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
     "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
     # ch13은 CI 4단계에 아직 들어가지 않았다(실측 명령이 길고 CPU 시간이 크다).
-    "mie quantize",
+    "mie quantize --scheme int8-rtn --group-size 128",
     "mie generate --weights int8 --timing",
     "mie eval ppl --weights fp32,bf16,int8",
     "mie generate --kv-dtype int8 --report-kv",
     "mie eval ppl --kv-dtype int8",
-    "mie plan --kv-dtype int8",
-    "pytest tests/ -k ch13",
+    "mie plan --kv-dtype int8 --config-only",
+    "pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py",
     # ch14: bench structured는 트레이스 파일과 생성 측정을 함께 돈다. CI 4단계의
     # bench 줄에는 --quick만 허용한다는 규칙(test_ci_step4_runs_ch03_exercises)이 있어
     # --quick 없는 이 명령은 CI에 넣지 않는다. README 행에서만 돌린다.
