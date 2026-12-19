@@ -227,7 +227,7 @@ def main(argv=None) -> int:
                 table = _serving_table(args)
                 if table is None:
                     return 1
-                meta = None
+                meta = thread_metadata(args.threads)
     except (OSError, TypeError, ValueError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
