@@ -12,6 +12,7 @@ import time
 
 import torch
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from bench.metrics import (
     batch_throughput,
     e2e_from_timestamps,
@@ -19,7 +20,7 @@ from bench.metrics import (
     tpot,
     ttft,
 )
-from mie.generate import CPU_THREADS, decode_step, prefill
+from mie.generate import decode_step, prefill
 from mie.kv.contiguous import ContiguousKVCache
 from mie.prompts import FIXED_PROMPT
 
@@ -216,6 +217,7 @@ def run_phases(
     warmup: int = 3,
     dtype: str = "fp32",
     device: str = "cpu",
+    threads: int = DEFAULT_THREADS,
     engine=None,
 ) -> dict:
     """프롬프트 길이와 배치의 교차곱을 측정해 표를 돌려준다.
@@ -233,25 +235,26 @@ def run_phases(
     if device == "cuda" and not torch.cuda.is_available():
         raise ValueError("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다")
     _dtype(dtype)
-    torch.set_num_threads(CPU_THREADS)
-    if engine is None:
-        engine = _load_engine(name, dtype, device)
-    model, cfg, tokenizer = engine
-    rows = []
-    for prompt_len in prompt_lens:
-        prompt_ids = prompt_ids_for_length(tokenizer, prompt_len)
-        for batch in batches:
-            summary = _measure_phase(
-                model, cfg, prompt_ids, batch=batch, max_new_tokens=max_new_tokens,
-                repeat=repeat, warmup=warmup, dtype_name=dtype, device=device,
-            )
-            rows.append([
-                prompt_len,
-                batch,
-                summary["n"],
-                *(summary[key] for key in METRIC_KEYS),
-            ])
-    return {"columns": _columns(), "rows": rows}
+    with pinned_threads(threads):
+        if engine is None:
+            engine = _load_engine(name, dtype, device)
+        model, cfg, tokenizer = engine
+        rows = []
+        for prompt_len in prompt_lens:
+            prompt_ids = prompt_ids_for_length(tokenizer, prompt_len)
+            for batch in batches:
+                summary = _measure_phase(
+                    model, cfg, prompt_ids, batch=batch, max_new_tokens=max_new_tokens,
+                    repeat=repeat, warmup=warmup, dtype_name=dtype, device=device,
+                )
+                rows.append([
+                    prompt_len,
+                    batch,
+                    summary["n"],
+                    *(summary[key] for key in METRIC_KEYS),
+                ])
+        meta = thread_metadata(threads)
+    return {"columns": _columns(), "rows": rows, "meta": meta}
 
 
 def prompt_sweep(name: str, prompt_lens, **kwargs) -> dict:
@@ -276,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--table-out", default=None)
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
     try:
         table = run_phases(
@@ -287,11 +292,12 @@ def main(argv: list[str] | None = None) -> int:
             warmup=args.warmup,
             dtype=args.dtype,
             device=args.device,
+            threads=args.threads,
         )
         if args.table_out:
             from mie.report import write_table
 
-            write_table(args.table_out, table["columns"], table["rows"])
+            write_table(args.table_out, table["columns"], table["rows"], table.get("meta"))
         else:
             print(json.dumps(table, ensure_ascii=False))
     except (OSError, ValueError, KeyError) as exc:

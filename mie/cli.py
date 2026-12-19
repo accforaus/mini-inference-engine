@@ -209,7 +209,8 @@ def _cmd_bench_memory(args: argparse.Namespace) -> int:
             return 1
     from bench.run_ch07_memory import memory_table
 
-    table = memory_table(args.model, seq=args.seq, dtype=args.dtype, device=args.device)
+    table = memory_table(args.model, seq=args.seq, dtype=args.dtype, device=args.device,
+                         threads=args.threads)
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -413,7 +414,7 @@ def _cmd_bench_structured(args: argparse.Namespace) -> int:
 
     table = tpot_table(
         trace_path=args.trace, limit=args.limit,
-        max_new_tokens=args.max_new_tokens, regex=args.regex,
+        max_new_tokens=args.max_new_tokens, regex=args.regex, threads=args.threads,
     )
     _emit_table(args.parser, table, args.table_out)
     return 0
@@ -472,6 +473,7 @@ def _cmd_bench_phases(args: argparse.Namespace) -> int:
             warmup=args.warmup,
             dtype=args.dtype,
             device=args.device,
+            threads=args.threads,
         )
     except (OSError, ValueError, KeyError) as exc:
         args.parser.error(str(exc))
@@ -1534,7 +1536,7 @@ def _cmd_bench_attn_memory(args: argparse.Namespace) -> int:
             raise ValueError(f"--impl은 naive,tiled 목록이어야 한다: {args.impl!r}")
         if args.block < 1:
             raise ValueError(f"--block은 1 이상이어야 한다: {args.block}")
-        table = attention_memory_table(seqs, impls, block=args.block)
+        table = attention_memory_table(seqs, impls, block=args.block, threads=args.threads)
     except (TypeError, ValueError) as error:
         args.parser.error(str(error))
     _emit_table(args.parser, table, args.table_out)
@@ -1644,6 +1646,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_phases, parser=p)
 
     p = sub.add_parser("cost", help="모델 단계 비용을 계산한다", allow_abbrev=False)
@@ -1667,6 +1671,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="모델·캐시·입력 텐서의 장치. cuda인데 CUDA를 못 쓰면 모델을 읽기 전에 "
                         "이유 한 줄과 0이 아닌 종료 코드로 끝낸다(CPU로 바꾸지 않는다)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_memory, parser=p)
 
     p = bench_sub.add_parser("structured", help="제약 유무별 TPOT 표(ch14 구조화 출력)", allow_abbrev=False)
@@ -1680,6 +1686,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="요청당 생성 토큰 수(기본 32). eos로 멈추지 않는다")
     p.add_argument("--table-out", default=None,
                    help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_structured, parser=p)
 
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
@@ -1852,6 +1860,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--impl", default="naive,tiled", help="naive,tiled 중 하나 이상")
     p.add_argument("--block", type=int, default=32)
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_attn_memory, parser=p)
 
     p = cost_sub.add_parser("attn-io", help="ch06 HBM 접근량 모델을 계산한다", allow_abbrev=False)

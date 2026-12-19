@@ -306,7 +306,7 @@ note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. �
 [[record]]
 id = "ch05-ttft-vs-prompt-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt.json"
+command = "mie bench phases --threads 4 --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt.json"
 unit = "ms"
 columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
 note = "실측(CPU). 배치 1에서 프롬프트 길이별 TTFT·TPOT과 함께 ITL·E2E·처리량을 낸다."
@@ -314,7 +314,7 @@ note = "실측(CPU). 배치 1에서 프롬프트 길이별 TTFT·TPOT과 함께 
 [[record]]
 id = "ch05-tpot-vs-batch-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch.json"
+command = "mie bench phases --threads 4 --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch.json"
 unit = "ms"
 columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
 note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 TPOT을 낸다."
@@ -322,7 +322,7 @@ note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 TPOT을 낸�
 [[record]]
 id = "ch05-throughput-vs-batch-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_throughput_batch.json"
+command = "mie bench phases --threads 4 --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_throughput_batch.json"
 unit = "tokens/s"
 columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
 note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 전체 tokens/s를 낸다."
@@ -330,7 +330,7 @@ note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 전체 token
 [[record]]
 id = "ch05-ttft-vs-prompt-qwen3-8b-gpu"
 kind = "measured"
-command = "mie bench phases --model Qwen/Qwen3-8B --device cuda --dtype bf16 --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt_gpu.json"
+command = "mie bench phases --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt_gpu.json"
 unit = "ms"
 columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
 note = "실측(GPU). CPU 프롬프트 길이 스윕과 같은 조건을 bf16으로 달리한다."
@@ -338,7 +338,7 @@ note = "실측(GPU). CPU 프롬프트 길이 스윕과 같은 조건을 bf16으�
 [[record]]
 id = "ch05-tpot-vs-batch-qwen3-8b-gpu"
 kind = "measured"
-command = "mie bench phases --model Qwen/Qwen3-8B --device cuda --dtype bf16 --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch_gpu.json"
+command = "mie bench phases --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch_gpu.json"
 unit = "ms"
 columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
 note = "실측(GPU). 같은 프롬프트 길이 128에서 배치별 TPOT을 bf16으로 낸다."
@@ -364,7 +364,7 @@ note = "실측. JSON value는 기준 대비 최대 절대 오차다."
 [[record]]
 id = "ch06-peak-mem-naive-cpu"
 kind = "measured"
-command = "mie bench attn-memory --seq 256,512,1024,2048 --impl naive --table-out attn_memory_naive.json"
+command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl naive --table-out attn_memory_naive.json"
 unit = "B"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
 note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
@@ -372,7 +372,7 @@ note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다.
 [[record]]
 id = "ch06-peak-mem-tiled-cpu"
 kind = "measured"
-command = "mie bench attn-memory --seq 256,512,1024,2048 --impl tiled --table-out attn_memory_tiled.json"
+command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl tiled --table-out attn_memory_tiled.json"
 unit = "B"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
 note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
@@ -380,7 +380,7 @@ note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다.
 [[record]]
 id = "ch06-time-naive-vs-tiled-cpu"
 kind = "measured"
-command = "mie bench attn-memory --seq 256,512,1024,2048 --impl naive,tiled --table-out attn_memory.json"
+command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl naive,tiled --table-out attn_memory.json"
 unit = "ms"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
 note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다."
@@ -388,7 +388,7 @@ note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다."
 [[record]]
 id = "ch06-sdpa-backend-time-gpu"
 kind = "measured"
-command = "python bench/run_ch06_memory.py --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
+command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
 unit = "ms"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
 note = "실측(GPU). time_ms는 backend별 30회 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다."
@@ -396,7 +396,7 @@ note = "실측(GPU). time_ms는 backend별 30회 중앙값이다. 같은 명령�
 [[record]]
 id = "ch06-sdpa-backend-mem-gpu"
 kind = "measured"
-command = "python bench/run_ch06_memory.py --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
+command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --table-out sdpa_attention.json"
 unit = "B"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
 note = "실측(GPU). peak_memory_bytes 열을 쓴다. 같은 명령의 time_ms 열의 단위는 ms다."
@@ -430,7 +430,7 @@ note = "가상 24GiB 예산 계획. config.json만 받는다. 활성값(2*batch*
 [[record]]
 id = "ch07-rss-breakdown-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024 --table-out memory_rss.json"
+command = "mie bench memory --threads 4 --model HuggingFaceTB/SmolLM2-135M --seq 1024 --table-out memory_rss.json"
 unit = "B"
 columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
 note = "적재·prefill·decode 시 프로세스 RSS. CPU에서는 allocated·reserved가 0이고 diff는 rss-plan이다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
@@ -438,7 +438,7 @@ note = "적재·prefill·decode 시 프로세스 RSS. CPU에서는 allocated·re
 [[record]]
 id = "ch07-alloc-breakdown-qwen3-8b-gpu"
 kind = "measured"
-command = "mie bench memory --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --table-out memory_alloc.json"
+command = "mie bench memory --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --table-out memory_alloc.json"
 unit = "B"
 columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
 note = "실측(GPU). 같은 단계별 memory_allocated·memory_reserved. diff는 allocated-plan이다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
@@ -446,7 +446,7 @@ note = "실측(GPU). 같은 단계별 memory_allocated·memory_reserved. diff는
 [[record]]
 id = "ch07-plan-vs-actual-qwen3-8b-gpu"
 kind = "computed"
-command = "python bench/run_ch07_memory.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json"
+command = "python bench/run_ch07_memory.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json"
 unit = "B"
 columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
 note = "측정 파생(GPU). inputs = ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model. 단계별 계획값과 실제 할당량의 차이를 JSON 한 줄로 낸다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
@@ -647,7 +647,7 @@ note = "명령 없음. JSON 스키마 부분 집합을 정규식으로 바꾸는
 [[record]]
 id = "ch14-tpot-overhead-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench structured --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --table-out structured_tpot.json"
+command = "mie bench structured --threads 4 --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --table-out structured_tpot.json"
 unit = "ms"
 columns = ["constraint", "tpot_ms", "n_steps"]
 note = "제약 유무별 TPOT(H3). 트레이스 파일은 ch08-lab 브랜치의 bench/traces/ch08.jsonl이다(이 브랜치 저장소에는 없다). 캐시 없는 생성, eos로 멈추지 않고 항상 max_new_tokens개, 단계 수는 limit × (max_new_tokens - 1). 중앙값은 표본이 최소 10개일 때만 유효하다."

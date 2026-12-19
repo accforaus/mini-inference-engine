@@ -8,6 +8,7 @@ import tracemalloc
 
 import numpy as np
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.ref.numpy_attention import attention, attention_tiled
 
 __all__ = [
@@ -75,7 +76,8 @@ def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
     return {"peak_memory_bytes": peak, "time_ms": elapsed_ns * 1e-6}
 
 
-def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK) -> dict:
+def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK,
+                           threads: int = DEFAULT_THREADS) -> dict:
     """seq와 impl 조합마다 메모리·시간 행을 만든다."""
     seqs = list(seqs)
     impls = list(impls)
@@ -94,11 +96,13 @@ def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK) -> dict:
         {"name": "time_ms", "unit": "ms"},
     ]
     rows = []
-    for seq in seqs:
-        for impl in impls:
-            measured = measure_attention(seq, impl, block)
-            rows.append([seq, impl, measured["peak_memory_bytes"], measured["time_ms"]])
-    return {"columns": columns, "rows": rows}
+    with pinned_threads(threads):
+        for seq in seqs:
+            for impl in impls:
+                measured = measure_attention(seq, impl, block)
+                rows.append([seq, impl, measured["peak_memory_bytes"], measured["time_ms"]])
+        meta = thread_metadata(threads)
+    return {"columns": columns, "rows": rows, "meta": meta}
 
 
 def measure_sdpa(
@@ -160,7 +164,8 @@ def measure_sdpa(
     }
 
 
-def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT) -> dict:
+def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT,
+                      threads: int = DEFAULT_THREADS) -> dict:
     """seq와 SDPA 백엔드 조합마다 시간·최대 할당량 행을 만든다."""
     seqs = list(seqs)
     backends = list(backends)
@@ -178,11 +183,13 @@ def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int 
         {"name": "time_ms", "unit": "ms"},
     ]
     rows = []
-    for seq in seqs:
-        for backend in backends:
-            measured = measure_sdpa(seq, backend, warmup=warmup, repeat=repeat)
-            rows.append([seq, backend, measured["peak_memory_bytes"], measured["time_ms"]])
-    return {"columns": columns, "rows": rows}
+    with pinned_threads(threads):
+        for seq in seqs:
+            for backend in backends:
+                measured = measure_sdpa(seq, backend, warmup=warmup, repeat=repeat)
+                rows.append([seq, backend, measured["peak_memory_bytes"], measured["time_ms"]])
+        meta = thread_metadata(threads)
+    return {"columns": columns, "rows": rows, "meta": meta}
 
 
 def _parse_list(text: str, name: str) -> list[str]:
@@ -203,6 +210,8 @@ def main(argv=None) -> int:
         help="CUDA SDPA 백엔드 목록(flash,math). --device cuda에서 필요하다",
     )
     parser.add_argument("--table-out", default=None)
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -211,19 +220,19 @@ def main(argv=None) -> int:
             if args.sdpa_backend is None:
                 raise ValueError("--device cuda에는 --sdpa-backend flash,math가 필요하다")
             backends = _parse_list(args.sdpa_backend, "--sdpa-backend")
-            table = sdpa_memory_table(seqs, backends)
+            table = sdpa_memory_table(seqs, backends, threads=args.threads)
         else:
             if args.sdpa_backend is not None:
                 raise ValueError("--sdpa-backend는 --device cuda에서만 쓴다")
             impls = _parse_list(args.impl, "--impl")
-            table = attention_memory_table(seqs, impls, block=args.block)
+            table = attention_memory_table(seqs, impls, block=args.block, threads=args.threads)
     except (TypeError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     if args.table_out:
         from mie.report import write_table
 
         try:
-            write_table(args.table_out, table["columns"], table["rows"])
+            write_table(args.table_out, table["columns"], table["rows"], table.get("meta"))
         except ValueError as error:
             parser.error(str(error))
     if args.json:

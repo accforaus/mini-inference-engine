@@ -18,6 +18,7 @@ import os
 import sys
 from pathlib import Path
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.cost.memory import (
     RUNTIME_OVERHEAD_BYTES,
     activation_peak_estimate,
@@ -109,43 +110,47 @@ def _read(device: str) -> dict:
     return {"rss": _rss_bytes(), "allocated": allocated, "reserved": reserved}
 
 
-def memory_table(model_name: str, *, seq: int, dtype: str, device: str) -> dict:
+def memory_table(model_name: str, *, seq: int, dtype: str, device: str,
+                 threads: int = DEFAULT_THREADS) -> dict:
     """모델을 적재하고 prefill·decode를 거치며 단계별 메모리를 잰다."""
-    import torch
-
-    from mie.config import ModelConfig
-    from mie.generate import CPU_THREADS
-    from mie.kv.contiguous import ContiguousKVCache
-    from mie.model.transformer import Transformer
-    from mie.models import snapshot
-    from mie.weights import load_weights
-
     if type(seq) is not int or seq < 1:
         raise ValueError(f"seq는 1 이상이어야 한다: {seq!r}")
     if dtype not in ("fp32", "bf16"):
         raise ValueError(f"dtype은 fp32 또는 bf16이어야 한다: {dtype!r}")
     if device not in ("cpu", "cuda"):
         raise ValueError(f"device는 cpu 또는 cuda여야 한다: {device!r}")
-    torch.set_num_threads(CPU_THREADS)
-    torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype]
-    path = snapshot(model_name)
-    cfg = ModelConfig.from_hf(path)
-    weights = load_weights(path, cfg, dtype=torch_dtype, device=device)
-    model = Transformer(cfg, weights).eval()
-    del weights
-    readings = {"loaded": _read(device)}
-    cache = ContiguousKVCache(
-        cfg, batch=1, dtype=torch_dtype, impl="prealloc", max_seq=seq + 1, device=device,
-    )
-    ids = torch.zeros((1, seq), dtype=torch.long, device=device)
-    with torch.no_grad():
-        model(ids, cache=cache, start_pos=0)
-    readings["prefill"] = _read(device)
-    next_id = torch.zeros((1, 1), dtype=torch.long, device=device)
-    with torch.no_grad():
-        model(next_id, cache=cache, start_pos=seq)
-    readings["decode"] = _read(device)
-    return build_memory_table(cfg, seq=seq, dtype=dtype, device=device, readings=readings)
+
+    with pinned_threads(threads):
+        import torch
+
+        from mie.config import ModelConfig
+        from mie.kv.contiguous import ContiguousKVCache
+        from mie.model.transformer import Transformer
+        from mie.models import snapshot
+        from mie.weights import load_weights
+
+        torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype]
+        path = snapshot(model_name)
+        cfg = ModelConfig.from_hf(path)
+        weights = load_weights(path, cfg, dtype=torch_dtype, device=device)
+        model = Transformer(cfg, weights).eval()
+        del weights
+        readings = {"loaded": _read(device)}
+        cache = ContiguousKVCache(
+            cfg, batch=1, dtype=torch_dtype, impl="prealloc", max_seq=seq + 1, device=device,
+        )
+        ids = torch.zeros((1, seq), dtype=torch.long, device=device)
+        with torch.no_grad():
+            model(ids, cache=cache, start_pos=0)
+        readings["prefill"] = _read(device)
+        next_id = torch.zeros((1, 1), dtype=torch.long, device=device)
+        with torch.no_grad():
+            model(next_id, cache=cache, start_pos=seq)
+        readings["decode"] = _read(device)
+        table = build_memory_table(cfg, seq=seq, dtype=dtype, device=device, readings=readings)
+        meta = thread_metadata(threads)
+    table["meta"] = meta
+    return table
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -155,7 +160,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
-    parser.add_argument("--json", action="store_true", help="표 한 줄 JSON(columns·rows)을 출력한다")
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    parser.add_argument("--json", action="store_true", help="표 한 줄 JSON(columns·rows·meta)을 출력한다")
     args = parser.parse_args(argv)
     if args.seq < 1:
         parser.error(f"--seq는 1 이상이어야 한다(받은 것: {args.seq})")
@@ -167,18 +174,19 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
     try:
-        table = memory_table(args.model, seq=args.seq, dtype=args.dtype, device=args.device)
+        table = memory_table(args.model, seq=args.seq, dtype=args.dtype, device=args.device,
+                             threads=args.threads)
     except (TypeError, ValueError) as e:
         parser.error(str(e))
     if args.table_out:
         from mie import report
 
         try:
-            report.write_table(args.table_out, table["columns"], table["rows"])
+            report.write_table(args.table_out, table["columns"], table["rows"], table.get("meta"))
         except ValueError as e:
             parser.error(str(e))
     if args.json:
-        print(json.dumps({"columns": table["columns"], "rows": table["rows"]}, ensure_ascii=False))
+        print(json.dumps(table, ensure_ascii=False))
         return 0
     names = [column["name"] for column in table["columns"]]
     print("  ".join(names))

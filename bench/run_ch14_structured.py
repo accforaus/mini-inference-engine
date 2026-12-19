@@ -5,8 +5,8 @@
 - --index-build: 패턴별 어휘 색인 구축 시간과 상태 수(ch14-index-build-time-… 표 레코드).
 - --tpot: 제약 유무별 스텝당 지연(`mie bench structured` CLI가 이 함수를 쓴다).
 
-CPU 레코드는 스크립트 안에서 torch.set_num_threads(4)로 스레드 수를 고정한다
-(mie.generate.CPU_THREADS). 생성은 캐시 없고, TPOT은 eos로 멈추지 않는다
+CPU 레코드는 공통 pinned_threads로 스레드 수를 고정하고 meta에 기록한다.
+생성은 캐시 없고, TPOT은 eos로 멈추지 않는다
 (항상 고정 길이, --timing과 같은 규칙). 형식 검증은 FSM으로 데코드된 글자열을
 글자 단위로 옮겨 수락 여부로 판정한다(re 모듈을 쓰지 않는다).
 """
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import torch
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.constrained_decoding import (
     apply_mask,
     build_vocab_index,
@@ -26,7 +27,6 @@ from mie.constrained_decoding import (
     is_accept,
     step_fsm,
 )
-from mie.generate import CPU_THREADS
 from mie.prompts import FIXED_PROMPT
 from mie.sampling import SamplingConfig, sample
 from mie.stats import MEDIAN_MIN_N, summarize
@@ -149,100 +149,106 @@ def _text_valid(fsm, text: str) -> bool:
     return is_accept(fsm, states)
 
 
-def valid_rate_table(regex: str, *, samples: int = 8, max_new_tokens: int = 32) -> dict:
+def valid_rate_table(regex: str, *, samples: int = 8, max_new_tokens: int = 32,
+                     threads: int = DEFAULT_THREADS) -> dict:
     """제약 유무별 형식 일치율 표. 행: [constraint, valid_rate, n_samples]."""
-    torch.set_num_threads(CPU_THREADS)
-    model, tokenizer = _load_model()
-    vocab_ids, vocab = _vocab(tokenizer)
-    tok_str = dict(zip(vocab_ids, vocab))
-    fsm = compile_fsm(regex)
-    index = build_vocab_index(fsm, vocab)
+    with pinned_threads(threads):
+        model, tokenizer = _load_model()
+        vocab_ids, vocab = _vocab(tokenizer)
+        tok_str = dict(zip(vocab_ids, vocab))
+        fsm = compile_fsm(regex)
+        index = build_vocab_index(fsm, vocab)
 
-    prompt_ids = tokenizer.encode(FIXED_PROMPT)
-    rows = []
-    for constraint in ("unconstrained", "constrained"):
-        rng = Mulberry32(0)
-        ok = 0
-        for _ in range(samples):
-            new_ids, _step_ns = generate_stepwise(
-                model, prompt_ids, max_new_tokens=max_new_tokens,
-                sampling=SamplingConfig(temperature=0.0), rng=rng,
-                fsm=fsm if constraint == "constrained" else None,
-                index=index if constraint == "constrained" else None,
-                tok_str=tok_str,
-            )
-            if _text_valid(fsm, tokenizer.decode(new_ids)):
-                ok += 1
-        rows.append([constraint, round(ok / samples, 4), samples])
-    return {"columns": VALID_RATE_COLUMNS, "rows": rows}
+        prompt_ids = tokenizer.encode(FIXED_PROMPT)
+        rows = []
+        for constraint in ("unconstrained", "constrained"):
+            rng = Mulberry32(0)
+            ok = 0
+            for _ in range(samples):
+                new_ids, _step_ns = generate_stepwise(
+                    model, prompt_ids, max_new_tokens=max_new_tokens,
+                    sampling=SamplingConfig(temperature=0.0), rng=rng,
+                    fsm=fsm if constraint == "constrained" else None,
+                    index=index if constraint == "constrained" else None,
+                    tok_str=tok_str,
+                )
+                if _text_valid(fsm, tokenizer.decode(new_ids)):
+                    ok += 1
+            rows.append([constraint, round(ok / samples, 4), samples])
+        meta = thread_metadata(threads)
+    return {"columns": VALID_RATE_COLUMNS, "rows": rows, "meta": meta}
 
 
-def index_build_table(patterns: list[str] | None = None) -> dict:
+def index_build_table(patterns: list[str] | None = None, *,
+                      threads: int = DEFAULT_THREADS) -> dict:
     """패턴별 어휘 색인 구축 시간 표. 행: [pattern, n_states, build_ms].
 
     구축은 전체 어휘(모델 토크나이저의 모든 토큰)에 대해 한 번이다.
     """
-    torch.set_num_threads(CPU_THREADS)
-    from mie.models import snapshot
-    from mie.tokenizer import Tokenizer
+    with pinned_threads(threads):
+        from mie.models import snapshot
+        from mie.tokenizer import Tokenizer
 
-    tokenizer = Tokenizer.from_pretrained(snapshot(DEFAULT_MODEL))
-    _ids, vocab = _vocab(tokenizer)
-    patterns = DEFAULT_PATTERNS if patterns is None else patterns
-    rows = []
-    for pattern in patterns:
-        fsm = compile_fsm(pattern)
-        t0 = time.perf_counter_ns()
-        index = build_vocab_index(fsm, vocab)
-        build_ms = (time.perf_counter_ns() - t0) / 1e6
-        rows.append([pattern, len(index.states), round(build_ms, 1)])
-    return {"columns": INDEX_BUILD_COLUMNS, "rows": rows}
+        tokenizer = Tokenizer.from_pretrained(snapshot(DEFAULT_MODEL))
+        _ids, vocab = _vocab(tokenizer)
+        patterns = DEFAULT_PATTERNS if patterns is None else patterns
+        rows = []
+        for pattern in patterns:
+            fsm = compile_fsm(pattern)
+            t0 = time.perf_counter_ns()
+            index = build_vocab_index(fsm, vocab)
+            build_ms = (time.perf_counter_ns() - t0) / 1e6
+            rows.append([pattern, len(index.states), round(build_ms, 1)])
+        meta = thread_metadata(threads)
+    return {"columns": INDEX_BUILD_COLUMNS, "rows": rows, "meta": meta}
 
 
 def tpot_table(trace_path: Path, *, limit: int = 4, max_new_tokens: int = 32,
-               regex: str = "[0-9]+") -> dict:
+               regex: str = "[0-9]+", threads: int = DEFAULT_THREADS) -> dict:
     """제약 유무별 TPOT 표. 행: [constraint, tpot_ms, n_steps].
 
     트레이스의 앞쪽 limit개 요청에 대해 제약 유무로 각각 생성하고, decode
     단계 시간의 중앙값(ms)을 TPOT로 보고한다. 중앙값은 표본이 최소
     MEDIAN_MIN_N개일 때만 유효하다(mie.stats.summarize).
     """
-    torch.set_num_threads(CPU_THREADS)
     prompts = load_trace(trace_path, limit)
     n_steps_expected = limit * (max_new_tokens - 1)
     if n_steps_expected < MEDIAN_MIN_N:
         raise ValueError(
             f"TPOT 표본이 최소 {MEDIAN_MIN_N}개 필요한데 {n_steps_expected}개다"
             f"(--limit × (--max-new-tokens - 1)): {limit} × {max_new_tokens - 1}")
-    model, tokenizer = _load_model()
-    vocab_ids, vocab = _vocab(tokenizer)
-    tok_str = dict(zip(vocab_ids, vocab))
-    fsm = compile_fsm(regex)
-    index = build_vocab_index(fsm, vocab)
+    with pinned_threads(threads):
+        model, tokenizer = _load_model()
+        vocab_ids, vocab = _vocab(tokenizer)
+        tok_str = dict(zip(vocab_ids, vocab))
+        fsm = compile_fsm(regex)
+        index = build_vocab_index(fsm, vocab)
 
-    rows = []
-    for constraint in ("unconstrained", "constrained"):
-        rng = Mulberry32(0)
-        steps: list[int] = []
-        for prompt_ids in prompts:
-            _new_ids, step_ns = generate_stepwise(
-                model, prompt_ids, max_new_tokens=max_new_tokens,
-                sampling=SamplingConfig(temperature=0.0), rng=rng,
-                fsm=fsm if constraint == "constrained" else None,
-                index=index if constraint == "constrained" else None,
-                tok_str=tok_str, timed=True,
-            )
-            steps.extend(step_ns)
-        median_ms = summarize(steps).median / 1e6
-        rows.append([constraint, round(median_ms, 3), len(steps)])
-    return {"columns": TPOT_COLUMNS, "rows": rows}
+        rows = []
+        for constraint in ("unconstrained", "constrained"):
+            rng = Mulberry32(0)
+            steps: list[int] = []
+            for prompt_ids in prompts:
+                _new_ids, step_ns = generate_stepwise(
+                    model, prompt_ids, max_new_tokens=max_new_tokens,
+                    sampling=SamplingConfig(temperature=0.0), rng=rng,
+                    fsm=fsm if constraint == "constrained" else None,
+                    index=index if constraint == "constrained" else None,
+                    tok_str=tok_str, timed=True,
+                )
+                steps.extend(step_ns)
+            median_ms = summarize(steps).median / 1e6
+            rows.append([constraint, round(median_ms, 3), len(steps)])
+        meta = thread_metadata(threads)
+    return {"columns": TPOT_COLUMNS, "rows": rows, "meta": meta}
 
 
-def _print_table(table: dict, as_json: bool) -> None:
+def _print_table(table: dict, as_json: bool, threads: int) -> None:
     if as_json:
-        print(json.dumps(
-            {"columns": table["columns"], "rows": table["rows"], "threads": CPU_THREADS},
-            ensure_ascii=False))
+        doc = {"columns": table["columns"], "rows": table["rows"], "threads": threads}
+        if table.get("meta") is not None:
+            doc["meta"] = table["meta"]
+        print(json.dumps(doc, ensure_ascii=False))
         return
     names = [column["name"] for column in table["columns"]]
     print("  ".join(names))
@@ -265,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace", type=Path, default=None, help="--tpot의 트레이스 JSONL")
     parser.add_argument("--limit", type=int, default=4, help="--tpot의 요청 수")
     parser.add_argument("--json", action="store_true", help="JSON 한 줄로 출력한다")
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
 
     if args.samples < 1:
@@ -286,16 +294,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.valid_rate:
             table = valid_rate_table(args.regex, samples=args.samples,
-                                     max_new_tokens=args.max_new_tokens)
+                                     max_new_tokens=args.max_new_tokens, threads=args.threads)
         elif args.index_build:
-            table = index_build_table()
+            table = index_build_table(threads=args.threads)
         else:
             table = tpot_table(args.trace, limit=args.limit,
-                               max_new_tokens=args.max_new_tokens, regex=args.regex)
+                               max_new_tokens=args.max_new_tokens, regex=args.regex,
+                               threads=args.threads)
     except ValueError as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
-    _print_table(table, args.json)
+    _print_table(table, args.json, args.threads)
     return 0
 
 
