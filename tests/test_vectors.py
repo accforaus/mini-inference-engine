@@ -15,7 +15,7 @@ def test_committed_vectors_match_regeneration():
 
 
 def test_check_fails_after_one_byte_change(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "rope.json", "kv_eviction.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     p = tmp_path / "kv_cache.json"
@@ -275,7 +275,7 @@ def check_tolerance(tol):
 
 def test_vector_file_format():
     # 최상위 tolerance는 필수, case별 tolerance는 선택이다. 생성 커밋은 넣지 않는다(넣으면 --check가 커밋마다 실패한다).
-    for name, min_cases in (("prng.json", 5), ("kv_cache.json", 8)):
+    for name, min_cases in (("prng.json", 5), ("kv_cache.json", 8), ("rope.json", 2), ("kv_eviction.json", 2)):
         doc = json.loads((ROOT / "vectors" / name).read_text())
         assert set(doc) == {"version", "generator", "tolerance", "cases"}
         assert doc["version"] == 1
@@ -330,7 +330,7 @@ def test_prng_vectors_match_reference():
 
 
 def test_check_fails_on_extra_file(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "rope.json", "kv_eviction.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     (tmp_path / "stale.json").write_text("{}\n")

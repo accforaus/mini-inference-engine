@@ -82,6 +82,16 @@
 | `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
 | `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
 
+## series 01 문서 ch15 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch15-rope-wavelength-smollm2-135m-model` | computed | 표 레코드(S14). 차원별 RoPE 파장. 열 `dimension`, `wavelength`(token) | 계산 |
+| `ch15-passkey-smollm2-135m-cpu` | measured | 표 레코드(S14). 길이와 위치 스케일별 합성 passkey 정답률. 열 `length`, `rope_scaling`, `policy`, `accuracy`, `correct`, `total` | CPU |
+| `ch15-ppl-vs-length-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 길이별 합성 텍스트 퍼플렉서티. 열 `length`, `policy`, `ppl` | CPU |
+| `ch15-kv-bytes-policy-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 KV 바이트와 남은 블록 수. 열 `policy`, `seq_len`, `remaining_tokens`, `remaining_blocks`, `nbytes`(B) | CPU |
+| `ch15-passkey-policy-smollm2-135m-cpu` | measured | 표 레코드(S14). 정책별 합성 passkey 정답률. 열 `length`, `rope_scaling`, `policy`, `accuracy`, `correct`, `total` | CPU |
+
 ## 메모가 kind를 주지 않는 id
 
 아래 세 id는 설계 메모 3.6·4.6·5.4절에 「책 확장안 신규」로 적혀 있지만 어떤

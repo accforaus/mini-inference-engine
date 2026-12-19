@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch15")
 NO_TAG = "태그 전"
 
 
@@ -131,6 +131,12 @@ README_ROW_COMMANDS = {
         "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
         "pytest tests/ -k ch04",
     ],
+    "ch15": [
+        "mie eval passkey --lengths 64,128",
+        "mie generate --kv-policy full,window,sink-window",
+        "mie eval ppl --lengths 32,64",
+        "pytest tests/ -k ch15",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -155,6 +161,11 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch15: 합성 passkey, KV 정책 생성, 정책별 퍼플렉서티, ch15 시험.
+    "mie eval passkey --lengths 64,128",
+    "mie generate --kv-policy full,window,sink-window",
+    "mie eval ppl --lengths 32,64",
+    "pytest tests/ -k ch15",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.

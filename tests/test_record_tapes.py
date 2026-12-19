@@ -14,7 +14,8 @@ import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch01", "ch02", "ch03", "ch04")
+CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch15")
+EXPECTED_TAPE_COUNTS = {"ch01": 1, "ch02": 1, "ch03": 1, "ch04": 1, "ch15": 2}
 
 # 대본에서 허용하는 셸 준비·표시 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
 # ch04는 --timing 표가 파일로만 나와서(cat으로 화면에 낸다) cat을 허용한다.
@@ -34,7 +35,9 @@ meta = _load_meta()
 def chapter_tapes():
     """{장: [tape 경로]}. ch00-hello.tape는 패키지 골격 예시라 검사 대상이 아니다."""
     tapes = {}
-    for p in sorted((ROOT / "recordings").glob("ch0[1-4]-*.tape")):
+    for p in sorted((ROOT / "recordings").glob("ch[0-9][0-9]-*.tape")):
+        if p.name.startswith("ch00-"):
+            continue
         tapes.setdefault(p.name[:4], []).append(p)
     return tapes
 
@@ -104,12 +107,12 @@ def test_validate_mie_checks_leaf_subcommand_options():
     assert not errs, f"올바른 두 단계 명령이 오류로 잡혔다: {errs}"
 
 
-def test_each_chapter_has_exactly_one_tape():
+def test_chapter_tape_counts_match_the_public_plan():
     tapes = chapter_tapes()
     missing = [c for c in CHAPTERS if c not in tapes]
     assert not missing, f"대본 없음: {missing}"
-    dup = {c: [p.name for p in v] for c, v in tapes.items() if len(v) > 1}
-    assert not dup, f"장당 대본 하나가 아니다: {dup}"
+    counts = {c: len(tapes.get(c, [])) for c in CHAPTERS}
+    assert counts == EXPECTED_TAPE_COUNTS, counts
 
 
 def test_tape_commands_use_existing_cli():

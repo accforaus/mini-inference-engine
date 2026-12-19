@@ -284,3 +284,45 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch15 (긴 문맥) ---
+
+[[record]]
+id = "ch15-rope-wavelength-smollm2-135m-model"
+kind = "computed"
+command = "python bench/run_ch15_longctx.py rope --json"
+unit = "token"
+columns = ["dimension", "wavelength"]
+note = "차원별 회전 한 주기를 계산한다. SmolLM2 설정 head_dim=64, theta=10000."
+
+[[record]]
+id = "ch15-passkey-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval passkey --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --json"
+unit = "accuracy"
+columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
+note = "새로 작성한 합성 토큰열에서 길이와 위치 스케일별 정답률을 실측한다. yarn은 개관용 스케일이다."
+
+[[record]]
+id = "ch15-ppl-vs-length-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval ppl --lengths 32,64 --kv-policy full,window,sink-window --window 16 --sinks 2 --json"
+unit = "ppl"
+columns = ["length", "policy", "ppl"]
+note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책별로 실측한다."
+
+[[record]]
+id = "ch15-kv-bytes-policy-smollm2-135m-cpu"
+kind = "measured"
+command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 8 --prompt synthetic --json"
+unit = "B"
+columns = ["policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"]
+note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다."
+
+[[record]]
+id = "ch15-passkey-policy-smollm2-135m-cpu"
+kind = "measured"
+command = "mie eval passkey --lengths 64,128 --rope-scaling none --kv-policy full,window,sink-window --window 16 --sinks 2 --cases 2 --original-context 32 --json"
+unit = "accuracy"
+columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
+note = "같은 합성 passkey 입력을 KV 정책별로 실측한다."

@@ -1,0 +1,374 @@
+"""ch15 KV 정책, 위치 재부여와 새 CLI 시험."""
+
+import importlib
+import json
+import math
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+import torch
+
+import mie.cli as cli
+from mie.config import ModelConfig
+from mie.model.transformer import Transformer
+from sim.kv_cache import kv_bytes
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _eviction():
+    try:
+        return importlib.import_module("mie.kv.eviction")
+    except ModuleNotFoundError as exc:
+        pytest.fail(f"mie.kv.eviction을 찾을 수 없다: {exc}")
+
+
+def _cfg(layers=1):
+    return ModelConfig(
+        vocab_size=64,
+        hidden_size=8,
+        intermediate_size=16,
+        num_hidden_layers=layers,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=4,
+        rms_norm_eps=1e-5,
+        rope_theta=10000.0,
+        tie_word_embeddings=True,
+        max_position_embeddings=64,
+        qk_norm=False,
+        attention_bias=False,
+    )
+
+
+def _tiny_model(cfg):
+    torch.manual_seed(15)
+    weights = {
+        "model.embed_tokens.weight": torch.randn(cfg.vocab_size, cfg.hidden_size),
+        "model.norm.weight": torch.ones(cfg.hidden_size),
+        "lm_head.weight": torch.randn(cfg.vocab_size, cfg.hidden_size),
+    }
+    for i in range(cfg.num_hidden_layers):
+        prefix = f"model.layers.{i}."
+        weights.update({
+            prefix + "input_layernorm.weight": torch.ones(cfg.hidden_size),
+            prefix + "post_attention_layernorm.weight": torch.ones(cfg.hidden_size),
+            prefix + "self_attn.q_proj.weight": torch.randn(
+                cfg.num_attention_heads * cfg.head_dim, cfg.hidden_size
+            ),
+            prefix + "self_attn.k_proj.weight": torch.randn(
+                cfg.num_key_value_heads * cfg.head_dim, cfg.hidden_size
+            ),
+            prefix + "self_attn.v_proj.weight": torch.randn(
+                cfg.num_key_value_heads * cfg.head_dim, cfg.hidden_size
+            ),
+            prefix + "self_attn.o_proj.weight": torch.randn(
+                cfg.hidden_size, cfg.num_attention_heads * cfg.head_dim
+            ),
+            prefix + "mlp.gate_proj.weight": torch.randn(cfg.intermediate_size, cfg.hidden_size),
+            prefix + "mlp.up_proj.weight": torch.randn(cfg.intermediate_size, cfg.hidden_size),
+            prefix + "mlp.down_proj.weight": torch.randn(cfg.hidden_size, cfg.intermediate_size),
+        })
+    return Transformer(cfg, weights).eval()
+
+
+def _append_tokens(cache, count):
+    for i in range(count):
+        k = torch.full((1, 1, 1, 4), float(i + 1))
+        v = torch.full((1, 1, 1, 4), float(100 + i + 1))
+        cache.append(0, k, v)
+
+
+class _SyntheticTokenizer:
+    eos_id = None
+
+    def encode(self, _text):
+        return [1, 2, 3, 4, 5, 6]
+
+    def decode(self, ids):
+        return " ".join(str(i) for i in ids)
+
+    def token_strings(self, ids):
+        return [str(i) for i in ids]
+
+
+def test_retained_positions_cover_full_window_and_sink_window():
+    mod = _eviction()
+    assert mod.retained_positions(10, "full", 3, 2) == list(range(10))
+    assert mod.retained_positions(10, "window", 3, 2) == [7, 8, 9]
+    assert mod.retained_positions(10, "sink-window", 3, 2) == [0, 1, 7, 8, 9]
+    assert mod.retained_positions(4, "sink-window", 3, 2) == [0, 1, 2, 3]
+
+
+def test_policy_parameters_are_validated():
+    mod = _eviction()
+    with pytest.raises(ValueError):
+        mod.retained_positions(10, "bogus", 3, 2)
+    with pytest.raises(ValueError):
+        mod.retained_positions(10, "window", 0, 2)
+    with pytest.raises(ValueError):
+        mod.retained_positions(10, "sink-window", 3, 0)
+
+
+def test_policy_cache_bounds_length_blocks_and_bytes():
+    mod = _eviction()
+    cache = mod.PolicyKVCache(
+        _cfg(), policy="sink-window", window=3, sinks=2,
+        dtype=torch.float32, block_size=2,
+    )
+    _append_tokens(cache, 10)
+    assert cache.seq_len == 10
+    assert cache.cached_len == 5
+    assert cache.remaining_blocks == 3
+    assert cache.nbytes == kv_bytes(
+        layers=1, kv_heads=1, head_dim=4, seq=5, batch=1, dtype="fp32"
+    )
+    assert cache.original_positions(0) == [0, 1, 7, 8, 9]
+
+
+def test_sink_window_stores_raw_keys_and_reassigns_positions():
+    mod = _eviction()
+    cache = mod.PolicyKVCache(
+        _cfg(), policy="sink-window", window=2, sinks=1,
+        dtype=torch.float32, reassign_positions=True,
+    )
+    _append_tokens(cache, 4)
+    assert cache.raw_keys is True
+    assert cache.original_positions(0) == [0, 2, 3]
+    assert cache.position_ids(0) == [0, 1, 2]
+    keys, _values = cache.view(0)
+    assert torch.equal(keys[:, :, -1, :], torch.full((1, 1, 4), 4.0))
+
+
+def test_position_reassignment_has_a_no_reassignment_contrast():
+    mod = _eviction()
+    kwargs = dict(policy="sink-window", window=2, sinks=1, dtype=torch.float32)
+    reassigned = mod.PolicyKVCache(_cfg(), reassign_positions=True, **kwargs)
+    original = mod.PolicyKVCache(_cfg(), reassign_positions=False, **kwargs)
+    _append_tokens(reassigned, 6)
+    _append_tokens(original, 6)
+    assert reassigned.original_positions(0) == original.original_positions(0) == [0, 4, 5]
+    assert reassigned.position_ids(0) == [0, 1, 2]
+    assert original.position_ids(0) == [0, 4, 5]
+
+
+def test_sink_window_refuses_prefix_cache_at_cache_layer():
+    mod = _eviction()
+    with pytest.raises(ValueError, match="prefix cache"):
+        mod.PolicyKVCache(
+            _cfg(), policy="sink-window", window=3, sinks=2,
+            dtype=torch.float32, prefix_cache=object(),
+        )
+
+
+def test_transformer_policy_cache_runs_and_stays_bounded():
+    mod = _eviction()
+    cfg = _cfg(layers=2)
+    model = _tiny_model(cfg)
+    cache = mod.PolicyKVCache(
+        cfg, policy="sink-window", window=3, sinks=2, dtype=torch.float32,
+    )
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+    with torch.no_grad():
+        logits = model(ids, cache=cache, start_pos=0)
+    assert logits.shape == (1, 8, cfg.vocab_size)
+    assert torch.isfinite(logits).all()
+    assert cache.cached_len <= 5
+
+
+def test_transformer_position_reassignment_changes_the_attention_input():
+    mod = _eviction()
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+    outputs = []
+    for reassign in (True, False):
+        cache = mod.PolicyKVCache(
+            cfg, policy="sink-window", window=3, sinks=2,
+            dtype=torch.float32, reassign_positions=reassign,
+        )
+        with torch.no_grad():
+            outputs.append(model(ids, cache=cache, start_pos=0))
+    assert not torch.allclose(outputs[0], outputs[1], rtol=1e-6, atol=1e-6)
+
+
+def test_generate_parser_accepts_policy_sweep_and_rejects_bad_values(capsys):
+    args = cli.build_parser().parse_args([
+        "generate", "--kv-policy", "full,window,sink-window", "--window", "4", "--sinks", "2",
+    ])
+    assert args.kv_policy == ["full", "window", "sink-window"]
+    for argv, text in [
+        (["generate", "--kv-policy", "bogus"], "kv-policy"),
+        (["generate", "--kv-policy", "window", "--window", "0"], "window"),
+        (["generate", "--kv-policy", "sink-window", "--sinks", "0"], "sinks"),
+        (["generate", "--engine", "hf", "--kv-policy", "full"], "hf"),
+    ]:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(argv)
+        assert exc.value.code != 0
+        assert text in capsys.readouterr().err
+
+
+def test_generate_policy_command_emits_result_json(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+
+    class Tokenizer:
+        eos_id = None
+
+        def encode(self, _text):
+            return [1, 2, 3, 4, 5, 6]
+
+        def decode(self, ids):
+            return " ".join(str(i) for i in ids)
+
+        def token_strings(self, ids):
+            return [str(i) for i in ids]
+
+    monkeypatch.setattr(cli, "_load_engine_and_tokenizer", lambda *args: (model, cfg, Tokenizer()))
+    rc = cli.main([
+        "generate", "--kv-policy", "window", "--window", "2", "--sinks", "1",
+        "--max-new-tokens", "2", "--prompt", "synthetic",
+    ])
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert doc["rows"][0]["policy"] == "window"
+    assert doc["rows"][0]["seq_len"] == 7
+    assert doc["rows"][0]["remaining_tokens"] == 2
+    assert doc["rows"][0]["remaining_blocks"] == 2
+    assert doc["generations"][0]["new_ids"]
+
+
+def test_eval_ppl_parser_and_failure_paths(capsys):
+    args = cli.build_parser().parse_args([
+        "eval", "ppl", "--lengths", "32,64", "--kv-policy", "full,window",
+    ])
+    assert args.lengths == [32, 64]
+    assert args.kv_policy == ["full", "window"]
+    for argv, text in [
+        (["eval", "ppl", "--lengths", ""], "lengths"),
+        (["eval", "ppl", "--lengths", "32", "--kv-policy", "bogus"], "kv-policy"),
+        (["eval", "ppl", "--lengths", "32", "--window", "0"], "window"),
+    ]:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(argv)
+        assert exc.value.code != 0
+        assert text in capsys.readouterr().err
+
+
+def test_kv_eviction_vectors_match_simulator():
+    from sim import kv_eviction as sim
+
+    path = ROOT / "vectors" / "kv_eviction.json"
+    assert path.is_file()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["cases"]
+    for case in doc["cases"]:
+        inp = case["input"]
+        expected = case["expected"]
+        positions = list(range(inp["length"]))
+        window = sim.apply_window(positions, inp["window"])
+        sink_window = sim.apply_sink_window(positions, inp["window"], inp["sinks"])
+        assert window == expected["window_positions"]
+        assert sink_window == expected["sink_window_positions"]
+        assert sim.block_indexes(window, inp["block_size"]) == expected["window_blocks"]
+        assert sim.block_indexes(sink_window, inp["block_size"]) == expected["sink_window_blocks"]
+        assert sim.heavy_hitter_scores(inp["scores"], inp["k"]) == expected["heavy_hitter"]
+
+
+def test_ch15_record_entries_have_commands_and_kinds():
+    records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
+    by_id = {record["id"]: record for record in records}
+    expected = {
+        "ch15-rope-wavelength-smollm2-135m-model": "computed",
+        "ch15-passkey-smollm2-135m-cpu": "measured",
+        "ch15-ppl-vs-length-smollm2-135m-cpu": "measured",
+        "ch15-kv-bytes-policy-smollm2-135m-cpu": "measured",
+        "ch15-passkey-policy-smollm2-135m-cpu": "measured",
+    }
+    for rid, kind in expected.items():
+        assert rid in by_id
+        assert by_id[rid]["kind"] == kind
+        assert by_id[rid]["command"] != "없음"
+
+
+def test_rope_record_command_emits_json():
+    result = subprocess.run(
+        [sys.executable, "bench/run_ch15_longctx.py", "rope", "--json"],
+        cwd=ROOT, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout.strip().splitlines()[-1])
+    assert doc["rows"]
+    assert [column["name"] for column in doc["columns"]] == ["dimension", "wavelength"]
+    for row in doc["rows"]:
+        assert row["wavelength"] > 0
+        assert math.isfinite(row["wavelength"])
+
+
+def test_eval_passkey_command_emits_measured_json(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    rc = cli.main([
+        "eval", "passkey", "--lengths", "8,16",
+        "--rope-scaling", "none,linear", "--kv-policy", "full",
+        "--cases", "1", "--original-context", "4", "--json",
+    ])
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert len(doc["rows"]) == 4
+    for row in doc["rows"]:
+        assert row["length"] in (8, 16)
+        assert row["rope_scaling"] in ("none", "linear")
+        assert 0.0 <= row["accuracy"] <= 1.0
+        assert row["total"] == 1
+
+
+def test_eval_ppl_command_emits_measured_json(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    rc = cli.main([
+        "eval", "ppl", "--lengths", "8,16",
+        "--kv-policy", "full,window,sink-window", "--window", "2", "--sinks", "1",
+        "--json",
+    ])
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert len(doc["rows"]) == 6
+    assert {row["policy"] for row in doc["rows"]} == {"full", "window", "sink-window"}
+    for row in doc["rows"]:
+        assert math.isfinite(row["ppl"])
+        assert row["ppl"] > 0
+
+
+def test_simulator_eviction_examples_are_explicit():
+    from sim import kv_eviction as sim
+
+    positions = list(range(6))
+    assert sim.apply_window(positions, 2) == [4, 5]
+    assert sim.apply_sink_window(positions, 2, 1) == [0, 4, 5]
+    assert sim.block_indexes([0, 1, 4, 5], 2) == [0, 2]
+    assert sim.heavy_hitter_scores([0.1, 0.9, 0.5], 2) == [1, 2]
+
+
+def test_measured_record_commands_request_json():
+    records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
+    by_id = {record["id"]: record for record in records}
+    for rid in (
+        "ch15-passkey-smollm2-135m-cpu",
+        "ch15-ppl-vs-length-smollm2-135m-cpu",
+        "ch15-kv-bytes-policy-smollm2-135m-cpu",
+        "ch15-passkey-policy-smollm2-135m-cpu",
+    ):
+        assert "--json" in by_id[rid]["command"], rid
