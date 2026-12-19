@@ -86,7 +86,7 @@ def test_script_entry_points_list_threads_option(script):
 def test_ch01_examples_are_same_meaning_pairs():
     expected = {
         "ko-1": "인공 지능은 텍스트를 토큰으로 나누어 처리한다.",
-        "ko-2": "KV 캐시는 자기 회귀 디코딩을 빠르게 만든다.",
+        "ko-2": "KV 캐시는 자기 회귀 디코딩을 빠르게 한다.",
         "ko-3": "서울에서 부산까지의 거리는 약 사백 킬로미터이다.",
         "en-1": "Artificial intelligence splits text into tokens for processing.",
         "en-2": "KV caching speeds up autoregressive decoding.",
