@@ -65,7 +65,7 @@ MEMO_IDS = [
     "ch04-step-latency-qwen3-8b-cache-gpu",
 ]
 
-# F149(D43) 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.
+# F149 후속: 메모 표 밖에서 티켓이 정한 레코드 id 두 개.
 F149_IDS = [
     "ch02-greedy-same-context-smollm2-135m-bf16-cpu",
     "ch02-layer-error-smollm2-135m-bf16-cpu",
