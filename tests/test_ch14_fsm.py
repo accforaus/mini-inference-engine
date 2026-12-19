@@ -53,41 +53,41 @@ def test_step_fsm_digit_plus():
 
 def test_step_fsm_alternation():
     fsm = compile_fsm("yes|no")
-    assert is_accept(_walk(fsm, "yes"))
-    assert is_accept(_walk(fsm, "no"))
+    assert is_accept(fsm, _walk(fsm, "yes"))
+    assert is_accept(fsm, _walk(fsm, "no"))
     # "y"까지만 옮긴 상태는 아직 수락하지 않는다.
-    assert not is_accept(_walk(fsm, "y"))
+    assert not is_accept(fsm, _walk(fsm, "y"))
     assert _walk(fsm, "x") is None
     assert _walk(fsm, "ye") is not None
 
 
 def test_step_fsm_dot_and_star_and_question():
     fsm = compile_fsm("a.c")
-    assert is_accept(_walk(fsm, "abc"))
+    assert is_accept(fsm, _walk(fsm, "abc"))
     # '.'은 줄바꿈에 대응하지 않는다.
     assert step_fsm(fsm, step_fsm(fsm, fsm.start, "a"), "\n") is None
 
     star = compile_fsm("ab*c")
-    assert is_accept(_walk(star, "ac"))
-    assert is_accept(_walk(star, "abbbc"))
-    assert not is_accept(_walk(star, "a"))
+    assert is_accept(star, _walk(star, "ac"))
+    assert is_accept(star, _walk(star, "abbbc"))
+    assert not is_accept(star, _walk(star, "a"))
 
     question = compile_fsm("ab?c")
-    assert is_accept(_walk(question, "ac"))
-    assert is_accept(_walk(question, "abc"))
-    assert not is_accept(_walk(question, "abbc"))
+    assert is_accept(question, _walk(question, "ac"))
+    assert is_accept(question, _walk(question, "abc"))
+    assert not is_accept(question, _walk(question, "abbc"))
 
 
 def test_step_fsm_escapes():
     digits = compile_fsm("\\d+")
-    assert is_accept(_walk(digits, "42"))
+    assert is_accept(digits, _walk(digits, "42"))
     assert _walk(digits, "a4") is None
 
     word = compile_fsm("\\w+")
-    assert is_accept(_walk(word, "ab1_2"))
+    assert is_accept(word, _walk(word, "ab1_2"))
 
     space = compile_fsm("\\s+")
-    assert is_accept(_walk(space, " \t"))
+    assert is_accept(space, _walk(space, " \t"))
 
 
 def test_compile_fsm_rejects_unsupported_syntax():
@@ -150,11 +150,25 @@ def test_build_vocab_index_is_deterministic():
     assert a.index == b.index
 
 
+def test_build_vocab_index_is_bfs_ordered():
+    # 구축은 BFS다: 허용 토큰 순서대로 도달하는 상태가 먼저 색인에 들어간다.
+    fsm = compile_fsm("a|b")
+    vocab = ["a", "b"]
+    index = build_vocab_index(fsm, vocab)
+    after_a = step_fsm(fsm, fsm.start, "a")
+    after_b = step_fsm(fsm, fsm.start, "b")
+    assert after_a in index.index and after_b in index.index
+    # 첫 번째 허용 토큰("a")의 상태가 두 번째("b")의 상태보다 색인에서 앞선다.
+    assert index.states.index(after_a) < index.states.index(after_b)
+
+
 # ── 마스크 재정규화 ───────────────────────────────────────────────────────
 
 
 def test_apply_mask_renormalizes_over_allowed_set():
-    logits = torch.tensor([2.0, 1.0, 0.5, 0.0, -1.0])
+    # 재정규화 등식(p'=p/Σ_A p)을 1e-12로 검증하려면 float64 입력이 필요하다
+    # (float32 softmax는 합이 1에서 약 6e-8 벗어나므로 sim 벡터와 같은 float64를 쓴다).
+    logits = torch.tensor([2.0, 1.0, 0.5, 0.0, -1.0], dtype=torch.float64)
     out = apply_mask(logits, [0, 2])
     probs = out.softmax(dim=-1)
     # 허용 집합 밖은 확률 0이다.
