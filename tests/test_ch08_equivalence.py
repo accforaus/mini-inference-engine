@@ -83,6 +83,18 @@ def test_mixed_iteration_logits_match_standalone_and_causal():
     torch.testing.assert_close(mixed[new_short.id][0], first_short[0], atol=1e-4, rtol=1e-4)
 
 
+def test_greedy_token_matches_model_argmax():
+    model = tiny_model()
+    req = Request(0, 0.0, [3, 1, 4], output_len=1)
+    with torch.no_grad():
+        direct = int(torch.argmax(_full_logits(model, req.prompt_ids)[-1]).item())
+    engine = Engine(model)
+    chosen = engine.step([req])
+    assert req.status == FINISHED
+    assert chosen == {0: direct}
+    assert req.generated == [direct]
+
+
 def test_greedy_batched_matches_standalone():
     model = tiny_model()
     reqs = [
