@@ -81,6 +81,28 @@ def test_interpolate_positions_scales_each_position():
     ) == [0, 4, 8]
 
 
+def test_sim_rope_position_scale():
+    from sim import rope as mod
+
+    assert mod.position_scale("none", 4, 16) == 1.0
+    assert mod.position_scale("linear", 4, 16) == pytest.approx(0.25)
+    assert mod.position_scale("yarn", 4, 16) == pytest.approx(0.5)
+
+
+def test_sim_rope_interpolate_positions():
+    from sim import rope as mod
+
+    assert mod.interpolate_positions(
+        [0, 4, 8], "linear", original_context=4, current_length=8
+    ) == pytest.approx([0.0, 2.0, 4.0])
+    assert mod.interpolate_positions(
+        [0, 4, 8], "none", original_context=4, current_length=8
+    ) == [0, 4, 8]
+    assert mod.interpolate_positions(
+        [0, 4, 8], "yarn", original_context=4, current_length=16
+    ) == pytest.approx([0.0, 2.0, 4.0])
+
+
 def test_eval_passkey_parser_accepts_length_and_scaling_sweep():
     args = cli.build_parser().parse_args([
         "eval", "passkey", "--lengths", "64,128",
