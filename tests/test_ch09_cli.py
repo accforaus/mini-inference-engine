@@ -361,3 +361,267 @@ def test_cli_serve_step_latency_sweeps_block_sizes(monkeypatch, tmp_path):
     assert [row[1] for row in document["rows"]] == [1, 1]
     assert [row[2] for row in document["rows"]] == [4, 4]
     assert all(row[3] >= 0 and row[4] >= row[3] for row in document["rows"])
+
+
+def test_p95_nearest_rank_literal():
+    from mie.engine.offline import _p95
+
+    values = [7, 20, 3, 15, 1, 18, 10, 5, 12, 2, 19, 8, 14, 4, 17, 6, 13, 9, 16, 11]
+    assert _p95(values) == 19.0
+
+
+def test_pool_size_literal_sum_and_byte_floor():
+    from mie.engine.offline import _pool_size
+    from mie.engine.request import Request
+
+    requests = [
+        Request(0, 0.0, [1, 2, 3], output_len=1),
+        Request(1, 0.0, [1, 2, 3, 4, 5], output_len=1),
+    ]
+    common = {
+        "requests": requests, "kv": "paged", "block_size": 4, "num_blocks": None,
+    }
+    assert _pool_size(**common, budget=50, budget_kind="bytes", per_token=3) == 4
+    assert _pool_size(**common, budget=10, budget_kind="tokens", per_token=None) == 2
+    assert _pool_size(**common, budget=None, budget_kind="none", per_token=None) == 3
+
+
+def test_parse_byte_size_units_and_zero():
+    from mie.cli import _parse_byte_size
+
+    assert _parse_byte_size("2B") == 2
+    assert _parse_byte_size("1KB") == 1000
+    assert _parse_byte_size("1KiB") == 1024
+    assert _parse_byte_size("1MiB") == 1048576
+    assert _parse_byte_size("1GB") == 1000000000
+    assert _parse_byte_size("1GiB") == 1073741824
+    assert _parse_byte_size("0.5KiB") == 512
+    with pytest.raises(ValueError):
+        _parse_byte_size("0B")
+    with pytest.raises(ValueError):
+        _parse_byte_size("0KiB")
+
+
+def test_scheduler_need_reserved_and_exact_budget_literals():
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    request = Request(0, 0.0, [1, 2, 3], output_len=2)
+    paged = ContinuousScheduler(
+        max_batch=2, kv_budget=100, kv_bytes_per_token=2,
+        block_size=4, kv="paged",
+    )
+    assert paged._need_bytes(request) == 16
+    contiguous = ContinuousScheduler(
+        max_batch=2, kv_budget=100, kv_bytes_per_token=2,
+        block_size=4, kv="contiguous",
+    )
+    assert contiguous._need_bytes(request) == 10
+
+    first = Request(0, 0.0, [1, 2], output_len=1)
+    second = Request(1, 0.0, [1], output_len=2)
+    waiting = Request(2, 0.0, [1, 2, 3, 4], output_len=1)
+    scheduler = ContinuousScheduler(
+        max_batch=2, kv_budget=100, kv_bytes_per_token=1,
+        block_size=4, kv="contiguous",
+    )
+    for item in (first, second, waiting):
+        scheduler.submit(item)
+    assert [item.id for item in scheduler.schedule()] == [0, 1]
+    assert [item.id for item in scheduler.waiting] == [2]
+    assert scheduler._reserved_tokens() == 6
+    assert scheduler._reserved_bytes() == 6
+
+
+def test_scheduler_fit_literal_axis_and_exact_budget():
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    running = Request(0, 0.0, [1, 2], output_len=1)
+    exact = Request(1, 0.0, [1, 2], output_len=1)
+    over = Request(2, 0.0, [1, 2, 3, 4], output_len=1)
+    token_scheduler = ContinuousScheduler(max_batch=3, max_total_tokens=6)
+    token_scheduler.running = [running]
+    assert token_scheduler._fits(exact) is True
+    assert token_scheduler._fits(over) is False
+
+    byte_scheduler = ContinuousScheduler(
+        max_batch=3, kv_budget=7, kv_bytes_per_token=1,
+        block_size=4, kv="contiguous",
+    )
+    byte_scheduler.running = [running]
+    assert byte_scheduler._fits(Request(3, 0.0, [1, 2, 3], output_len=1)) is True
+    assert byte_scheduler._fits(over) is False
+    assert byte_scheduler._fits(Request(4, 0.0, [1, 2], output_len=1)) is True
+
+
+def test_scheduler_admit_respects_max_batch():
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    first = Request(0, 0.0, [1], output_len=2)
+    second = Request(1, 0.0, [2], output_len=2)
+    scheduler = ContinuousScheduler(max_batch=1)
+    scheduler.submit(first)
+    scheduler.submit(second)
+    assert [item.id for item in scheduler.schedule()] == [0]
+    assert scheduler._admit() == 0
+    assert [item.id for item in scheduler.running] == [0]
+    assert [item.id for item in scheduler.waiting] == [1]
+
+
+def test_scheduler_admit_rollback_restores_running_order(monkeypatch):
+    from mie.engine.request import RUNNING, WAITING, Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    first = Request(0, 0.0, [1], output_len=2)
+    second = Request(1, 1.0, [2], output_len=2)
+    impossible = Request(2, 2.0, [1, 2, 3], output_len=2)
+    scheduler = ContinuousScheduler(
+        max_batch=3, kv_budget=1, kv_bytes_per_token=1,
+        preempt_on_pressure=True,
+    )
+    for item in (first, second, impossible):
+        scheduler.submit(item)
+    scheduler.waiting[:] = [impossible]
+    scheduler.running.extend([first, second])
+    first.status = RUNNING
+    second.status = RUNNING
+    callbacks = []
+    scheduler._on_preempt = callbacks.append
+    monkeypatch.setattr(scheduler, "_fits", lambda request: False)
+
+    assert scheduler._admit() == 0
+    assert [item.id for item in scheduler.running] == [0, 1]
+    assert [item.id for item in scheduler.waiting] == [2]
+    assert first.status == RUNNING
+    assert second.status == RUNNING
+    assert impossible.status == WAITING
+    assert scheduler.preemptions == 0
+    assert callbacks == []
+
+
+@pytest.mark.parametrize("kv,expected_paged_internal", [("paged", 13), ("contiguous", 0)])
+def test_replay_summary_literal_with_fake_engine(monkeypatch, kv, expected_paged_internal):
+    from mie.engine import offline
+    from mie.engine.request import FINISHED, Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    class FakeEngine:
+        def __init__(self, model, *, kv, block_size, num_blocks):
+            self.num_blocks = num_blocks
+
+        def step(self, requests):
+            chosen = {}
+            for request in requests:
+                request.generated.append(7)
+                chosen[request.id] = 7
+                if len(request.generated) >= request.output_len:
+                    request.status = FINISHED
+            return chosen
+
+        def release(self, request_id):
+            pass
+
+    monkeypatch.setattr(offline, "_OfflineEngine", FakeEngine)
+    monkeypatch.setattr(
+        offline, "fragmentation_stats",
+        lambda *args, **kwargs: {
+            "reserved": 7, "internal": 11, "external": 0, "paged_internal": 13,
+        },
+    )
+    requests = [
+        Request(0, 0.0, [1], output_len=1),
+        Request(1, 0.0, [2], output_len=1),
+        Request(2, 1.0, [3], output_len=1),
+    ]
+    scheduler = ContinuousScheduler(max_batch=2, block_size=4, kv=kv)
+    result = offline.replay_offline(
+        _tiny_model(), requests, scheduler, step_cost_ns=1_000_000_000,
+        kv=kv, block_size=4,
+    )
+    summary = result["summary"]
+    assert summary["iterations"] == 2
+    assert summary["max_concurrency"] == 2
+    assert summary["reserved"] == 7
+    assert summary["internal"] == 11
+    assert summary["external"] == 0
+    assert summary["paged_internal"] == expected_paged_internal
+
+
+def test_offline_engine_step_literal_token_and_completion():
+    from mie.engine.offline import _OfflineEngine
+    from mie.engine.request import FINISHED, Request
+
+    engine = _OfflineEngine(
+        _tiny_model(seed=0), kv="contiguous", block_size=2, num_blocks=None,
+    )
+    request = Request(0, 0.0, [1, 2], output_len=3)
+    for expected_length in (1, 2, 3):
+        assert engine.step([request]) == {0: 5}
+        assert request.generated == [5] * expected_length
+    assert request.status == FINISHED
+    assert engine.caches == {}
+    with pytest.raises(ValueError):
+        engine.step([request])
+    assert request.generated == [5, 5, 5]
+
+
+def test_cli_kv_sim_waste_default_length_and_columns(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = cli.main([
+        "kv-sim", "--scenario", "waste", "--samples", "2",
+        "--table-out", "default.json",
+    ])
+    assert rc == 0
+    document = json.loads((tmp_path / "default.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]] == [
+        "samples", "length", "max_length", "current_length", "reserved",
+        "internal", "external", "paged_internal",
+    ]
+    assert document["rows"] == [[2, 8, 8, 8, 0, 0, 0, 0]]
+
+
+def test_cli_serve_step_latency_median_repeat_and_sort(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda name, dtype, device="cpu": (model, model.cfg, None),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+    calls = {}
+    durations = {2: [100, 1, 2, 10], 4: [100, 4, 5, 6]}
+
+    def fake_replay(model, requests, scheduler, **kwargs):
+        block_size = kwargs["block_size"]
+        run = calls.get(block_size, 0)
+        calls[block_size] = run + 1
+        values = durations[block_size]
+        duration = values[run] if run < len(values) else 999
+        return {
+            "step_timings": [
+                {"duration_s": duration, "positions": {0: 1, 1: 2}},
+            ],
+        }
+
+    monkeypatch.setattr(offline, "replay_offline", fake_replay)
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "paged",
+        "--block-size", "4", "--block-size", "2", "--kv-budget", "1KiB",
+        "--step-latency", "--warmup", "1", "--repeat", "3",
+        "--table-out", "steps.json",
+    ])
+    assert rc == 0
+    assert calls == {4: 4, 2: 4}
+    document = json.loads((tmp_path / "steps.json").read_text(encoding="utf-8"))
+    assert document["rows"] == [
+        [2, 1, 3, 2, 10],
+        [2, 2, 3, 2, 10],
+        [4, 1, 3, 5, 6],
+        [4, 2, 3, 5, 6],
+    ]

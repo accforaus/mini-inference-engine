@@ -332,3 +332,253 @@ def test_set_block_table_partial_acquire_failure_restores_free_order(monkeypatch
     with pytest.raises(RuntimeError):
         cache.set_block_table([1, 2], start_len=8)
     assert _cache_state(cache) == before
+
+
+def test_simulator_allocate_blocks_literal_order():
+    from mie.kv.block_allocator import NoFreeBlocksError
+    from sim.paged_kv import allocate_blocks, create_pool
+
+    pool = create_pool(num_blocks=2, block_size=4)
+    assert allocate_blocks(pool, 0) == []
+    assert pool.free_blocks == (0, 1)
+    assert allocate_blocks(pool, 2) == [0, 1]
+    assert pool.free_count == 0
+
+    rollback = create_pool(num_blocks=2, block_size=4)
+    with pytest.raises(NoFreeBlocksError):
+        allocate_blocks(rollback, 3)
+    assert rollback.refcounts == (0, 0)
+    assert rollback.usage() == {}
+    assert rollback.free_blocks == (1, 0)
+    assert allocate_blocks(rollback, 2) == [1, 0]
+
+
+def test_from_pool_literal_table_length_and_references():
+    from mie.kv.block_table import BlockTable
+    from mie.kv.paged_cache import PagedKVCache
+
+    pool = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    view = PagedKVCache.from_pool(pool, [0, 1], start_len=None)
+    assert view.block_table == [0, 1]
+    assert view.seq_len == 8
+    assert view._table_obj.block_ids == [0, 1]
+    assert pool.allocator.refcounts == (1, 1, 0, 0)
+    assert pool.allocator.free_blocks == (2, 3)
+
+    table_pool = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    table = BlockTable(table_pool.allocator, block_size=4)
+    assert table.ensure_capacity(2) == [0, 1]
+    table.set_length(5)
+    before = table_pool.allocator.refcounts
+    table_view = PagedKVCache.from_pool(table_pool, table, start_len=None)
+    assert table_view.seq_len == 5
+    assert table_view.block_table == [0, 1]
+    assert table_view._table_obj is table
+    assert table_pool.allocator.refcounts == before
+    assert table_pool.allocator.refcounts == (1, 1, 0, 0)
+
+
+def test_from_pool_failure_restores_free_order():
+    from mie.kv.paged_cache import PagedKVCache
+
+    pool = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    with pytest.raises(ValueError):
+        PagedKVCache.from_pool(pool, [0, 1], start_len=9)
+    assert pool.allocator.refcounts == (0, 0, 0, 0)
+    assert pool.allocator.free_blocks == (2, 3, 1, 0)
+
+
+def test_set_block_table_literal_order_and_validation():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([2, 0, 1], start_len=5)
+    assert cache.block_table == [2, 0, 1]
+    assert cache.seq_len == 5
+    assert cache._managed_ids == [2, 0, 1]
+    assert cache.allocator.refcounts == (1, 1, 1, 0)
+    assert cache.allocator.free_blocks == (3,)
+
+    with pytest.raises(ValueError) as exc:
+        cache.set_block_table([99, 100])
+    assert str(exc.value) == "블록 id가 범위를 벗어났다: 99"
+
+
+def test_managed_cache_expands_capacity_in_allocation_order():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache._ensure_capacity(2)
+    assert cache.block_table == [0, 1]
+    assert cache._managed_ids == [0, 1]
+    assert cache.seq_len == 0
+    assert cache.allocator.refcounts == (1, 1, 0, 0)
+    assert cache.allocator.free_blocks == (2, 3)
+    cache._ensure_capacity(2)
+    assert cache.block_table == [0, 1]
+    assert cache.allocator.free_blocks == (2, 3)
+    cache._ensure_capacity(3)
+    assert cache.block_table == [0, 1, 2]
+    assert cache._managed_ids == [0, 1, 2]
+    assert cache.allocator.refcounts == (1, 1, 1, 0)
+    assert cache.allocator.free_blocks == (3,)
+
+
+def test_table_backed_cache_equal_capacity_is_noop(monkeypatch):
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+    from mie.kv.paged_cache import PagedKVCache
+
+    allocator = BlockAllocator(num_blocks=3, block_size=4)
+    table = BlockTable(allocator)
+    assert table.ensure_capacity(2) == [0, 1]
+    cache = PagedKVCache(
+        _cfg(), block_size=4, num_blocks=3, dtype=torch.float32, block_table=table,
+    )
+    calls = []
+    original = table.ensure_capacity
+
+    def record_capacity(n_blocks):
+        calls.append(n_blocks)
+        return original(n_blocks)
+
+    monkeypatch.setattr(table, "ensure_capacity", record_capacity)
+    cache._ensure_capacity(2)
+    assert calls == []
+    assert cache.block_table == [0, 1]
+
+
+def test_managed_cache_capacity_failure_restores_free_order(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=3, dtype=torch.float32)
+    original_allocate = cache.allocator.allocate
+    calls = 0
+
+    def fail_third_allocate():
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("DUMMY injected managed capacity failure")
+        return original_allocate()
+
+    monkeypatch.setattr(cache.allocator, "allocate", fail_third_allocate)
+    with pytest.raises(RuntimeError):
+        cache._ensure_capacity(3)
+    assert calls == 3
+    assert cache.block_table == []
+    assert cache._managed_ids == []
+    assert cache.allocator.refcounts == (0, 0, 0)
+    assert cache.allocator.free_blocks == (2, 1, 0)
+
+
+def test_managed_cow_replaces_one_slot_and_preserves_shared_block():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0, 1], start_len=4)
+    for layer in range(cache.cfg.num_hidden_layers):
+        cache._k[layer][0].fill_(10 + layer)
+        cache._v[layer][0].fill_(20 + layer)
+        cache._k[layer][2].fill_(-999)
+        cache._v[layer][2].fill_(-999)
+    cache.allocator.use(0)
+    assert cache.allocator.refcount(0) == 2
+
+    cache._cow_if_needed(0)
+
+    assert cache.block_table == [2, 1]
+    assert cache._managed_ids == [2, 1]
+    assert cache.allocator.refcounts == (1, 1, 1, 0)
+    assert cache.allocator.usage() == {0: 1, 1: 1, 2: 1}
+    for layer in range(cache.cfg.num_hidden_layers):
+        assert torch.all(cache._k[layer][2] == 10 + layer)
+        assert torch.all(cache._v[layer][2] == 20 + layer)
+        assert torch.all(cache._k[layer][0] == 10 + layer)
+        assert torch.all(cache._v[layer][0] == 20 + layer)
+
+
+def test_paged_append_exact_block_boundary_allocates_one_block():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    k = torch.full((1, 2, 4, 4), 3.0)
+    v = torch.full((1, 2, 4, 4), 5.0)
+    cache.append(0, k, v)
+    assert cache.seq_len == 4
+    assert cache.block_table == [0]
+    assert cache._managed_ids == [0]
+    assert cache.allocator.refcounts == (1, 0, 0, 0)
+    assert cache.allocator.free_blocks == (1, 2, 3)
+
+
+def test_paged_gather_exact_boundary_does_not_touch_unused_block():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=2, dtype=torch.float32)
+    cache.set_block_table([0], start_len=4)
+    cache._k[0][0].fill_(7)
+    cache._v[0][0].fill_(9)
+    k, v = cache.gather(0, block_table=[0, 999], seq_len=4)
+    assert k.shape == (1, 2, 4, 4)
+    assert v.shape == (1, 2, 4, 4)
+    assert torch.all(k == 7)
+    assert torch.all(v == 9)
+
+
+def test_paged_fork_literal_table_length_and_references():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0, 1], start_len=5)
+    forked = cache.fork()
+    assert forked.seq_len == 5
+    assert forked.block_table == [0, 1]
+    assert cache.seq_len == 5
+    assert cache.allocator.refcounts == (2, 2, 0, 0)
+    assert cache.allocator.free_blocks == (2, 3)
+    forked.free()
+    assert cache.allocator.refcounts == (1, 1, 0, 0)
+    cache.free()
+    assert cache.allocator.free_count == 4
+
+
+def test_paged_fork_failure_releases_in_reverse_order(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    cache.set_block_table([0, 1, 2], start_len=8)
+    original_use = cache.allocator.use
+    original_release = cache.allocator.release
+    released = []
+
+    def fail_third_use(bid):
+        if bid == 2:
+            raise RuntimeError("DUMMY injected paged fork failure")
+        original_use(bid)
+
+    def record_release(bid):
+        released.append(bid)
+        original_release(bid)
+
+    monkeypatch.setattr(cache.allocator, "use", fail_third_use)
+    monkeypatch.setattr(cache.allocator, "release", record_release)
+    with pytest.raises(RuntimeError):
+        cache.fork()
+    assert released == [1, 0]
+    assert cache.block_table == [0, 1, 2]
+    assert cache.seq_len == 8
+    assert cache.allocator.usage() == {0: 1, 1: 1, 2: 1}
+    assert cache.allocator.free_blocks == (3,)
+
+
+def test_gather_paged_pool_exact_boundary_does_not_touch_unused_block():
+    from mie.model.attention import _gather_paged_pool
+
+    pool = torch.arange(8, dtype=torch.float32).reshape(2, 2, 2, 1)
+    result = _gather_paged_pool(
+        pool, [0, 999], batch=1, block_size=2, length=2,
+    )
+    assert result.shape == (1, 2, 2, 1)
+    assert result[0, 0, :, 0].tolist() == [0.0, 2.0]
+    assert result[0, 1, :, 0].tolist() == [1.0, 3.0]

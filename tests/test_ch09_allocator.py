@@ -124,3 +124,102 @@ def test_block_table_fork_failure_restores_reference_state(monkeypatch):
     assert table.seq_len == 5
     assert alloc.usage() == {0: 1, 1: 1}
     assert alloc.free_count == 3
+
+
+def test_allocator_release_appends_free_blocks_in_release_order():
+    from mie.kv.block_allocator import BlockAllocator
+
+    alloc = BlockAllocator(num_blocks=3, block_size=2)
+    assert [alloc.allocate() for _ in range(3)] == [0, 1, 2]
+    alloc.release(0)
+    alloc.release(1)
+    assert alloc.free_blocks == (0, 1)
+    assert alloc.allocate() == 0
+    assert alloc.free_blocks == (1,)
+
+
+def test_block_table_append_tokens_zero_is_noop():
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=2, block_size=4)
+    table = BlockTable(alloc)
+    before = (table.block_ids, table.seq_len, alloc.free_blocks, alloc.refcounts)
+    assert table.append_tokens(0) == []
+    assert (table.block_ids, table.seq_len, alloc.free_blocks, alloc.refcounts) == before
+
+
+def test_block_table_ensure_capacity_literal_return():
+    from mie.kv.block_allocator import BlockAllocator, NoFreeBlocksError
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=3, block_size=4)
+    table = BlockTable(alloc)
+    assert table.ensure_capacity(0) == []
+    assert table.ensure_capacity(2) == [0, 1]
+    assert table.block_ids == [0, 1]
+    assert table.seq_len == 0
+    assert alloc.free_blocks == (2,)
+    assert table.ensure_capacity(2) == []
+    assert table.ensure_capacity(3) == [2]
+    assert table.block_ids == [0, 1, 2]
+    assert alloc.free_count == 0
+
+    rollback_alloc = BlockAllocator(num_blocks=2, block_size=4)
+    rollback = BlockTable(rollback_alloc)
+    with pytest.raises(NoFreeBlocksError):
+        rollback.ensure_capacity(3)
+    assert rollback.block_ids == []
+    assert rollback_alloc.refcounts == (0, 0)
+    assert rollback_alloc.free_blocks == (1, 0)
+
+
+def test_block_table_replace_literal_index_and_boundary():
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=4, block_size=4)
+    table = BlockTable(alloc)
+    assert table.ensure_capacity(3) == [0, 1, 2]
+    assert alloc.allocate() == 3
+    table._replace(1, 3)
+    assert table.block_ids == [0, 3, 2]
+    assert alloc.refcounts == (1, 0, 1, 1)
+    assert alloc.usage() == {0: 1, 2: 1, 3: 1}
+    assert alloc.free_blocks == (1,)
+
+    before = (table.block_ids, alloc.refcounts, alloc.free_blocks)
+    with pytest.raises(IndexError) as exc:
+        table._replace(len(table.block_ids), 3)
+    assert str(exc.value) == "블록 표 인덱스가 범위를 벗어났다: 3"
+    assert (table.block_ids, alloc.refcounts, alloc.free_blocks) == before
+
+
+def test_block_table_fork_failure_releases_in_reverse_order(monkeypatch):
+    from mie.kv.block_allocator import BlockAllocator
+    from mie.kv.block_table import BlockTable
+
+    alloc = BlockAllocator(num_blocks=4, block_size=4)
+    table = BlockTable(alloc)
+    assert table.ensure_capacity(3) == [0, 1, 2]
+    original_use = alloc.use
+    original_release = alloc.release
+    released = []
+
+    def fail_third_use(bid):
+        if bid == 2:
+            raise RuntimeError("DUMMY injected fork failure")
+        original_use(bid)
+
+    def record_release(bid):
+        released.append(bid)
+        original_release(bid)
+
+    monkeypatch.setattr(alloc, "use", fail_third_use)
+    monkeypatch.setattr(alloc, "release", record_release)
+    with pytest.raises(RuntimeError):
+        table.fork()
+    assert released == [1, 0]
+    assert table.block_ids == [0, 1, 2]
+    assert alloc.usage() == {0: 1, 1: 1, 2: 1}
+    assert alloc.free_blocks == (3,)
