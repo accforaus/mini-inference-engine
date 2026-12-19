@@ -471,3 +471,42 @@ class TestServeCliFailure:
         assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
         printed = json.loads(capsys.readouterr().out.splitlines()[-1])
         assert printed == {"meta": {"requested_threads": 2, "torch_threads": 2}}
+
+    def test_serve_http_rejects_dtype_and_device(self, monkeypatch, capsys):
+        # --http는 --dtype·--device를 받지 않는다(생성 서버는 fp32·cpu로 고정이다).
+        # 실패 경로 시험은 모델 로딩을 기다리지 않게 한다: fake 엔진으로 걸러지는지 본다.
+        from contextlib import nullcontext
+
+        from mie import cli
+
+        class FakeServing:
+            def __init__(self, engine, metrics_enabled=False):
+                pass
+
+            def shutdown(self):
+                pass
+
+        class FakeServer:
+            server_address = ("127.0.0.1", 0)
+
+            def serve_forever(self):
+                pass
+
+            def shutdown(self):
+                pass
+
+            def server_close(self):
+                pass
+
+        monkeypatch.setattr(api, "GenerationEngine", lambda model: object())
+        monkeypatch.setattr(api, "ServingEngine", FakeServing)
+        monkeypatch.setattr(api, "make_server", lambda serving, host, port: FakeServer())
+        monkeypatch.setattr(cli, "pinned_threads", lambda threads: nullcontext())
+        monkeypatch.setattr(cli, "thread_metadata", lambda threads: {})
+
+        for flag, value in (("--dtype", "fp32"), ("--device", "cpu")):
+            with pytest.raises(SystemExit) as exc:
+                cli.main(["serve", "--http", flag, value])
+            assert exc.value.code == 2, f"{flag}는 argparse 종료 코드 2로 거부해야 한다"
+            err = capsys.readouterr().err
+            assert f"--http는 {flag}을 받지 않는다" in err
