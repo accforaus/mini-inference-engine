@@ -143,7 +143,19 @@ def _timed_engine(engine, clock):
     records = {"prefill": 0.0, "decode": 0.0, "sched": 0.0}
     original_step = getattr(engine, "step", None)
     original_step_logits = getattr(engine, "step_logits", None)
+    original_special = getattr(engine, "_generate_paged_special", None)
     active = []
+
+    def add_sched(elapsed):
+        records["sched"] += elapsed
+        if active:
+            active[-1]["sched"] += elapsed
+
+    def finish_frame(started, frame):
+        active.pop()
+        elapsed = clock() - started
+        add_sched(max(0.0, elapsed - frame["compute"] - frame["sched"]))
+
     if callable(original_step) and callable(original_step_logits):
         def timed_logits(requests):
             phase = "prefill"
@@ -160,25 +172,42 @@ def _timed_engine(engine, clock):
 
         def timed_step(requests):
             started = clock()
-            frame = {"compute": 0.0}
+            frame = {"compute": 0.0, "sched": 0.0}
             active.append(frame)
             try:
                 return original_step(requests)
             finally:
-                active.pop()
-                elapsed = clock() - started
-                records["sched"] += max(0.0, elapsed - frame["compute"])
+                finish_frame(started, frame)
 
         engine.step = timed_step
         engine.step_logits = timed_logits
 
+    if callable(original_special):
+        def timed_special_generate(*args, **kwargs):
+            started = clock()
+            frame = {"compute": 0.0, "sched": 0.0}
+            active.append(frame)
+            try:
+                return original_special(*args, **kwargs)
+            finally:
+                finish_frame(started, frame)
+
+        engine._generate_paged_special = timed_special_generate
+
     module_originals = {}
+    scheduler = None
+    original_schedule = None
     try:
         from mie.engine import paged_serve
     except ImportError:
         paged_serve = None
     if paged_serve is not None:
-        for name, phase in (("_prefill_step", "prefill"), ("_decode_step", "decode")):
+        for name, phase in (
+            ("_prefill_step", "prefill"),
+            ("_decode_step", "decode"),
+            ("_prepare", "sched"),
+            ("_release", "sched"),
+        ):
             original = getattr(paged_serve, name, None)
             if not callable(original):
                 continue
@@ -189,9 +218,27 @@ def _timed_engine(engine, clock):
                 try:
                     return _original(*args, **kwargs)
                 finally:
-                    records[_phase] += clock() - started
+                    elapsed = clock() - started
+                    if _phase == "sched":
+                        add_sched(elapsed)
+                    else:
+                        records[_phase] += elapsed
+                        if active:
+                            active[-1]["compute"] += elapsed
 
             setattr(paged_serve, name, timed_special)
+
+        scheduler = getattr(paged_serve, "ChunkedPrefillPolicy", None)
+        original_schedule = getattr(scheduler, "schedule", None)
+        if callable(original_schedule):
+            def timed_schedule(*args, _original=original_schedule, **kwargs):
+                started = clock()
+                try:
+                    return _original(*args, **kwargs)
+                finally:
+                    add_sched(clock() - started)
+
+            scheduler.schedule = timed_schedule
 
     try:
         yield records
@@ -200,9 +247,13 @@ def _timed_engine(engine, clock):
             engine.step = original_step
         if callable(original_step_logits):
             engine.step_logits = original_step_logits
+        if callable(original_special):
+            engine._generate_paged_special = original_special
         if paged_serve is not None:
             for name, original in module_originals.items():
                 setattr(paged_serve, name, original)
+        if scheduler is not None and callable(original_schedule):
+            scheduler.schedule = original_schedule
 
 
 def _measure_engine(engine, combo: str, clock, prompt_ids, output_len: int) -> dict:
