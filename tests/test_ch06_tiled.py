@@ -132,6 +132,22 @@ def test_hbm_traffic_models_match_hand_calculation():
     assert hbm_traffic_tiled(4, 2, 8) == pytest.approx(4**2 * 2**2 / 8)
 
 
+@pytest.mark.parametrize("m", [0, -1, 1.5, True])
+def test_hbm_traffic_naive_rejects_invalid_m(m):
+    from sim.online_softmax import hbm_traffic_naive
+
+    with pytest.raises((TypeError, ValueError)):
+        hbm_traffic_naive(8, 4, m)
+
+
+@pytest.mark.parametrize("m", [0, -1, 1.5, True])
+def test_hbm_traffic_tiled_rejects_invalid_m(m):
+    from sim.online_softmax import hbm_traffic_tiled
+
+    with pytest.raises((TypeError, ValueError)):
+        hbm_traffic_tiled(8, 4, m)
+
+
 def _run_cli(*args, env=None):
     return subprocess.run(
         [sys.executable, "-m", "mie.cli", *args],
