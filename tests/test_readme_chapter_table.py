@@ -132,10 +132,7 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch04",
     ],
     "ch10": [
-        "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
         "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
-        "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
-        "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
         "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
     ],
 }
@@ -170,12 +167,9 @@ README_ONLY = [
     # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
-    # ch10 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
-    # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 두 시험 파일을 이미 돌린다).
-    "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
+    # ch10 표 행은 CI 4단계에 아직 넣지 않는다. serve는 커밋된 트레이스를 읽고 모델 재생은
+    # 태그 단계에서 따로 돌리며, pytest 두 파일은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
     "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
-    "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
-    "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
     "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
 ]
 CI_ONLY = [
