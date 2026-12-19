@@ -389,14 +389,21 @@ def test_readme_sentences_end_with_seupnida():
     assert _bad_endings(_readme_prose()) == []
 
 
+def _without_inline_code(text):
+    """백틱 인라인 코드(`...`)를 뺀 글. 코드는 문장이 아니므로 길이에서 세지 않는다."""
+    return re.sub(r"`[^`]*`", "", text)
+
+
 def _long_paragraphs(lines, limit=300):
     """빈 줄, 목록 항목, 표 줄, 제목을 경계로 묶은 문단 중 limit 자를 넘는 것."""
     out, buf, start = [], [], 0
 
     def flush():
         nonlocal buf
-        if buf and len("".join(buf)) > limit:
-            out.append((start, len("".join(buf))))
+        if buf:
+            plain = _without_inline_code("".join(buf))
+            if len(plain) > limit:
+                out.append((start, len(plain)))
         buf = []
 
     for no, line in enumerate(lines, 1):
@@ -420,8 +427,7 @@ TABLE_UNIT_LIMIT = 300
 def _long_table_units(lines, limit=TABLE_UNIT_LIMIT):
     """표 행의 '|' 셀과 '<br>'로 나눈 항목마다 limit 자를 넘는 것.
 
-    표 행 전체는 명령 여러 개를 담아 길어질 수 있다. 대신 셀 안의 항목 하나가
-    limit 자를 넘지 않게 따로 검사한다.
+    문단과 마찬가지로 백틱 인라인 코드는 길이에서 세지 않는다.
     """
     out = []
     for no, line in enumerate(lines, 1):
@@ -430,7 +436,7 @@ def _long_table_units(lines, limit=TABLE_UNIT_LIMIT):
             continue
         for cell in stripped.strip("|").split("|"):
             for unit in cell.split("<br>"):
-                text = unit.strip()
+                text = _without_inline_code(unit).strip()
                 if len(text) > limit:
                     out.append((no, len(text)))
     return out
@@ -473,6 +479,23 @@ def test_long_paragraph_checker_still_flags_table_rows():
 
 def test_readme_table_units_stay_short():
     assert _long_table_units(_readme_prose()) == []
+
+
+def test_inline_code_is_not_counted_in_paragraph_or_row_length():
+    long_code = "`" + "가" * 350 + "`"
+    assert _long_paragraphs([long_code]) == []
+    assert _long_paragraphs(["| `" + "가" * 350 + "` |"]) == []
+    assert _long_table_units(["| `" + "가" * 350 + "` |"]) == []
+    assert _long_paragraphs(["가" * 301 + " " + long_code]) != []
+
+
+def test_readme_ch08_row_passes_with_inline_code_excluded():
+    rows = [line.strip() for line in _readme_prose() if "ch08 연속 배칭" in line]
+    assert len(rows) == 1
+    row = rows[0]
+    assert len(row) > 300
+    assert _long_paragraphs([row]) == []
+    assert _long_table_units([row]) == []
 
 
 HISTORY_JUSTIFICATION = re.compile(r"(?:이력|히스토리|history).{0,12}(?:정리|재작성|rewrit)|(?:정리|재작성).{0,8}(?:이력|히스토리)", re.I)

@@ -126,15 +126,22 @@ def test_ch08_recording_tapes_use_known_cli():
     from mie import cli
 
     parser = cli.build_parser()
-    tapes = [
-        ROOT / "recordings" / "ch08-offline-serving.tape",
-        ROOT / "recordings" / "ch08-scheduler-compare.tape",
-    ]
+    expected = {
+        "ch08-offline-serving.tape": [
+            "uv run mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+            "uv run mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+        ],
+        "ch08-scheduler-compare.tape": [
+            "uv run mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+            "uv run mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+        ],
+    }
     checked = 0
-    for tape in tapes:
+    for name, want in expected.items():
+        tape = ROOT / "recordings" / name
         assert tape.is_file(), tape
         _, commands = meta.parse_tape(tape.read_text(encoding="utf-8"))
-        assert commands
+        assert commands == want, (name, commands)
         for command in commands:
             tokens = shlex.split(command)
             if tokens[:3] == ["uv", "run", "mie"]:
