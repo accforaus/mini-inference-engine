@@ -36,11 +36,18 @@ class ChunkedPrefillPolicy:
         """이번 단계에 실행할 (요청 id, prefill 토큰 수) 목록.
 
         decode 중이면 (id, 0)(새 토큰 하나를 만든다), prefill 조각이면 (id, n).
-        decode를 먼저 배치하고, 남은 예산으로 prefill을 요청 순서대로(FIFO) 채운다.
-        예산에 못 오른 prefill 요청은 이번 목록에 없다.
+        decode를 먼저 배치하고 그 토큰 수를 예산에서 먼저 차감한 뒤, 남은 예산으로
+        prefill을 요청 순서대로(FIFO) 채운다. decode 한 건은 토큰 하나이므로
+        decode·prefill가 섞인 단계의 총 토큰 수는 예산을 넘지 않는다.
+        예산에 못 오른 prefill 요청과 예산보다 많은 decode 요청의 뒤쪽은
+        이번 목록에 없다(다음 단계에서 다시 심사한다).
         """
-        actions: list[tuple[int, int]] = [(j.id, 0) for j in jobs if j.decoding]
-        remaining = self.token_budget
+        decoding = [j for j in jobs if j.decoding]
+        # decode는 예산만큼만 이번 단계에 넣고, 초과분은 다음 단계로 이월한다
+        # (설계서는 decode가 예산을 넘는 경우를 정하지 않았다).
+        scheduled = decoding[:self.token_budget]
+        actions: list[tuple[int, int]] = [(j.id, 0) for j in scheduled]
+        remaining = self.token_budget - len(scheduled)
         for j in jobs:
             if j.decoding:
                 continue
