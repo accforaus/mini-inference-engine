@@ -16,6 +16,7 @@ import torch
 from torch import Tensor
 
 from mie.sampling import sample_index
+from mie.spec.verify import point_mass
 from sim.prng import Mulberry32
 
 __all__ = ["DraftProposal", "draft_probabilities", "propose_draft"]
@@ -40,9 +41,7 @@ def draft_probabilities(logits: Tensor, temperature: float) -> Tensor:
         raise ValueError(f"온도는 0 이상이어야 하다: {temperature}")
     logits = logits.float()
     if temperature == 0:
-        out = torch.zeros(logits.numel(), dtype=torch.float32)
-        out[int(torch.argmax(logits))] = 1.0
-        return out
+        return point_mass(int(torch.argmax(logits)), logits.numel())
     return (logits / temperature).softmax(dim=-1)
 
 

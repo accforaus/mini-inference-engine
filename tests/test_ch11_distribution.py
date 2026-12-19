@@ -17,7 +17,7 @@ import pytest
 import torch
 
 from mie.sampling import sample_index
-from mie.spec.verify import accept_reject, residual_distribution
+from mie.spec.verify import accept_reject, point_mass, residual_distribution
 from sim.prng import Mulberry32
 
 # 대상 분포 p와 초안 제안 분포 q. 둘이 다르므로 수용-거절이 실제로 일어난다.
@@ -121,6 +121,21 @@ def test_greedy_point_masses():
     assert accepted == [2] and replacement is None
     accepted, replacement = accept_reject([target], [draft_other], [1], rng)
     assert accepted == [] and replacement == 2
+
+
+def test_draft_probabilities_temperature_scaling():
+    # 로짓 [0, 2]: 온도가 낮을수록 날카롭고, 높을수록 평평해진다.
+    # 온도 0은 argmax의 점 질량이다. 이 시험은 온도 나눗셈의 부호와
+    # greedy 경로의 상수화를 잡는다(온도 1에서는 /와 *가 같은 값이라 못 잡는다).
+    from mie.spec.draft import draft_probabilities
+
+    logits = torch.tensor([0.0, 2.0])
+    sharp = draft_probabilities(logits, 0.5)
+    flat = draft_probabilities(logits, 2.0)
+    assert 0.5 < float(flat[1]) < float(sharp[1]) < 1.0
+    assert torch.equal(draft_probabilities(logits, 0.0), point_mass(1, 2))
+    with pytest.raises(ValueError):
+        draft_probabilities(logits, -1.0)
 
 
 def test_residual_distribution_sums_to_one():
