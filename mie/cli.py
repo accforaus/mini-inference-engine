@@ -32,8 +32,8 @@ PLAN_COLUMNS = [
     "budget",
     "usable",
     "weights",
-    "activation",
-    "overhead",
+    "activation_assumed",
+    "overhead_assumed",
     "kv_cache",
     "max_tokens",
     "requests_128",
@@ -107,7 +107,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             )
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
-    byte_names = {"budget", "usable", "weights", "activation", "overhead", "kv_cache"}
+    byte_names = {"budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache"}
     columns = []
     for name in PLAN_COLUMNS:
         column = {"name": name}

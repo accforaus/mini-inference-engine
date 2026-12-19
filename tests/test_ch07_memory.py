@@ -34,8 +34,8 @@ PLAN_COLUMNS = [
     "budget",
     "usable",
     "weights",
-    "activation",
-    "overhead",
+    "activation_assumed",
+    "overhead_assumed",
     "kv_cache",
     "max_tokens",
     "requests_128",
@@ -248,8 +248,8 @@ def test_cli_plan_config_only_table(monkeypatch, tmp_path):
     assert row["budget"] == 24 * GIB
     assert row["usable"] == 23_192_823_398
     assert row["weights"] == 16_381_470_720
-    assert row["activation"] == 2_013_265_920
-    assert row["overhead"] == RUNTIME_OVERHEAD_BYTES
+    assert row["activation_assumed"] == 2_013_265_920
+    assert row["overhead_assumed"] == RUNTIME_OVERHEAD_BYTES
     assert row["kv_cache"] == 4_261_183_488
     assert row["max_tokens"] == 28_898
     assert row["requests_128"] == 225

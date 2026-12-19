@@ -90,7 +90,7 @@ def weight_bytes(cfg: ModelConfig, *, dtype: str) -> int:
 def activation_peak_estimate(
     cfg: ModelConfig, *, seq: int | None = None, batch: int = 1, dtype: str = "bf16"
 ) -> int:
-    """활성값 최대 추정치: 2 * batch * seq * intermediate_size * dtype 바이트.
+    """활성값 최대 추정치: 2 * batch * seq * intermediate_size * dtype 바이트(가정 추정식).
 
     seq를 주지 않으면 cfg.max_position_embeddings를 쓴다.
     """
