@@ -177,6 +177,37 @@ def test_invalid_gamma_or_temperature_raise():
                           gamma=4, temperature=0.0, max_new_tokens=0)
 
 
+# ── 캐시 되감기(truncate) 단위 시험 ────────────────────────────────────────────
+# 거절 후 되감기는 두 캐시 구현(cat·prealloc)에서 같은 앞 접두를 남겨야 한다.
+
+def test_truncate_restores_previous_prefix():
+    k0 = torch.arange(1 * 2 * 4 * 8, dtype=torch.float32).reshape(1, 2, 4, 8)
+    v0 = k0 + 100
+    k1 = torch.arange(1 * 2 * 2 * 8, dtype=torch.float32).reshape(1, 2, 2, 8) + 7
+    v1 = k1 + 100
+    for impl in ("cat", "prealloc"):
+        cache = ContiguousKVCache(CFG, batch=1, dtype=torch.float32, impl=impl,
+                                  max_seq=32 if impl == "prealloc" else None)
+        for layer in range(CFG.num_hidden_layers):
+            cache.append(layer, k0, v0)
+            cache.append(layer, k1, v1)
+        assert cache.seq_len == 6, impl
+        cache.truncate(4)
+        assert cache.seq_len == 4, impl
+        for layer in range(CFG.num_hidden_layers):
+            k_view, v_view = cache.view(layer)
+            assert torch.equal(k_view, k0), (impl, layer)
+            assert torch.equal(v_view, v0), (impl, layer)
+
+
+def test_truncate_rejects_invalid_length():
+    cache = _cache()
+    with pytest.raises(ValueError):
+        cache.truncate(1)
+    with pytest.raises(ValueError):
+        cache.truncate(-1)
+
+
 # ── CLI 실패 경로(mie generate --draft-model --gamma --stats) ────────────────────
 # 모델은 읽지 않고 인자 검증에서 끝낸다. 모두 SystemExit(잘못된 인자)여야 한다.
 
