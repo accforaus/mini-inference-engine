@@ -15,6 +15,8 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      # 호스트 9091: 이미 떠 있는 Prometheus(호스트 9090)와 겹치지 않게 한다.
+      # 안쪽 컨테이너 포트는 9090 그대로다.
+      - "9091:9090"
     depends_on:
       - mie
