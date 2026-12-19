@@ -141,6 +141,16 @@ def _run_cli(*args, env=None):
     )
 
 
+def _run_direct_memory(*args, env=None):
+    script = os.path.join(os.path.dirname(__file__), "..", "bench", "run_ch06_memory.py")
+    return subprocess.run(
+        [sys.executable, script, *args],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
 def _last_json(result):
     assert result.returncode == 0, result.stderr
     lines = [line for line in result.stdout.splitlines() if line.strip()]
@@ -266,6 +276,18 @@ def test_attn_memory_rejects_invalid_impl(tmp_path):
     )
     assert result.returncode != 0
     assert result.stdout == ""
+
+
+def test_direct_memory_table_path_is_parser_error(tmp_path):
+    result = _run_direct_memory(
+        "--seq", "8", "--impl", "naive", "--table-out", "../bad.json",
+        env=_table_env(tmp_path),
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "usage:" in result.stderr
+    assert "error:" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_attn_io_json_output():
