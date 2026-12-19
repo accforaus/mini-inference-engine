@@ -6,12 +6,15 @@ from types import SimpleNamespace
 import pytest
 
 from bench.metrics import (
+    batch_throughput,
     e2e,
     e2e_from_timestamps,
+    e2e_ms,
     itl,
     itl_ms,
     itl_samples,
     throughput,
+    tokens_per_second,
     ttft,
     ttft_ms,
     tpot,
@@ -46,12 +49,19 @@ def test_fixed_timestamp_metrics_use_first_token_and_output_len():
     assert e2e(40, 40, 4) == 160
     assert e2e_from_timestamps(100, 260) == 160
     assert throughput(8, 2.0) == 4.0
+    assert batch_throughput(2, 4, 2.0) == 4.0
+    assert tokens_per_second(8, 2.0) == 4.0
 
 
 def test_metric_millisecond_wrappers_convert_ns_once():
-    assert ttft_ms(100_000_000, 140_000_000) == pytest.approx(0.00004)
-    assert tpot_ms(140_000_000, 260_000_000, 4) == pytest.approx(0.00004)
-    assert itl_ms([140_000_000, 180_000_000, 220_000_000]) == pytest.approx(0.00004)
+    # 100_000_000 ns = 100 ms이므로 40_000_000 ns 차이는 40 ms다.
+    assert ttft_ms(100_000_000, 140_000_000) == pytest.approx(40.0)
+    assert tpot_ms(140_000_000, 260_000_000, 4) == pytest.approx(40.0)
+    assert itl_ms([140_000_000, 180_000_000, 220_000_000]) == pytest.approx(40.0)
+
+
+def test_e2e_millisecond_adapter_accepts_nanosecond_components():
+    assert e2e_ms(100_000_000, 40_000_000, 4) == pytest.approx(220.0)
 
 
 def test_metric_boundaries_are_explicit():

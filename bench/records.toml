@@ -284,3 +284,53 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch05 (series 01 ch05절) ---
+
+[[record]]
+id = "ch05-ttft-vs-prompt-smollm2-135m-cpu"
+kind = "measured"
+command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt.json"
+unit = "ms"
+columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
+note = "실측(CPU). 배치 1에서 프롬프트 길이별 TTFT·TPOT과 함께 ITL·E2E·처리량을 낸다."
+
+[[record]]
+id = "ch05-tpot-vs-batch-smollm2-135m-cpu"
+kind = "measured"
+command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch.json"
+unit = "ms"
+columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
+note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 TPOT을 낸다."
+
+[[record]]
+id = "ch05-throughput-vs-batch-smollm2-135m-cpu"
+kind = "measured"
+command = "mie bench phases --model HuggingFaceTB/SmolLM2-135M --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_throughput_batch.json"
+unit = "tokens/s"
+columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
+note = "실측(CPU). 같은 프롬프트 길이 128에서 배치별 전체 tokens/s를 낸다."
+
+[[record]]
+id = "ch05-ttft-vs-prompt-qwen3-8b-gpu"
+kind = "measured"
+command = "mie bench phases --model Qwen/Qwen3-8B --device cuda --dtype bf16 --prompt-lens 32,128,512 --batch 1 --max-new-tokens 32 --repeat 30 --table-out ch05_ttft_prompt_gpu.json"
+unit = "ms"
+columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
+note = "실측(GPU). CPU 프롬프트 길이 스윕과 같은 조건을 bf16으로 달리한다."
+
+[[record]]
+id = "ch05-tpot-vs-batch-qwen3-8b-gpu"
+kind = "measured"
+command = "mie bench phases --model Qwen/Qwen3-8B --device cuda --dtype bf16 --batch 1,2,4,8 --prompt-lens 128 --max-new-tokens 32 --repeat 30 --table-out ch05_tpot_batch_gpu.json"
+unit = "ms"
+columns = ["prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "tokens_per_second"]
+note = "실측(GPU). 같은 프롬프트 길이 128에서 배치별 TPOT을 bf16으로 낸다."
+
+[[record]]
+id = "ch05-intensity-prefill-decode-smollm2-135m-model"
+kind = "computed"
+command = "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128 --batch 1 --dtype bf16 --table-out ch05_phase_cost.json"
+unit = "FLOP/byte"
+columns = ["phase", "prompt_len", "batch", "2N", "lm_head", "attention", "flops", "weight_bytes", "kv_bytes", "bytes", "intensity"]
+note = "계산. prefill과 decode의 FLOPs·가중치/KV 바이트·연산 강도를 LM head 항과 따로 낸다."

@@ -258,6 +258,83 @@ def _cmd_bench_roofline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bench_phases(args: argparse.Namespace) -> int:
+    """프롬프트 길이와 배치를 스윕해 단계 지표 표를 낸다."""
+    from bench.run_ch05_phases import parse_positive_int_list, run_phases
+
+    try:
+        prompt_lens = parse_positive_int_list(args.prompt_lens, option="--prompt-lens")
+        batches = parse_positive_int_list(args.batch, option="--batch")
+        table = run_phases(
+            args.model,
+            prompt_lens=prompt_lens,
+            batches=batches,
+            max_new_tokens=args.max_new_tokens,
+            repeat=args.repeat,
+            warmup=args.warmup,
+            dtype=args.dtype,
+            device=args.device,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        args.parser.error(str(exc))
+    _emit_table(args.parser, table, args.table_out)
+    return 0
+
+
+def _cmd_cost_phases(args: argparse.Namespace) -> int:
+    """prefill과 decode 한 단계의 FLOPs·바이트·연산 강도를 낸다."""
+    from mie.cost.phases import decode_step_cost, prefill_cost
+
+    if args.config is not None and args.model is not None:
+        args.parser.error("--config와 --model은 함께 쓸 수 없다")
+    if args.config is None and args.model is None:
+        args.parser.error("--config 또는 --model이 필요하다")
+    if args.prompt_len < 1:
+        args.parser.error(f"--prompt-len은 1 이상이어야 한다(받은 것: {args.prompt_len})")
+    if args.batch < 1:
+        args.parser.error(f"--batch는 1 이상이어야 한다(받은 것: {args.batch})")
+    try:
+        if args.config is not None:
+            path = args.config
+        else:
+            from mie.models import snapshot
+
+            path = snapshot(args.model, config_only=True)
+        cfg = ModelConfig.from_hf(path)
+        prefill = prefill_cost(
+            cfg, prompt_len=args.prompt_len, batch=args.batch,
+            dtype=args.dtype, lm_head=args.lm_head,
+        )
+        decode = decode_step_cost(
+            cfg, n_ctx=args.prompt_len, batch=args.batch, dtype=args.dtype,
+        )
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
+        args.parser.error(str(exc))
+
+    columns = [
+        {"name": "phase"},
+        {"name": "prompt_len", "unit": "token"},
+        {"name": "batch"},
+        {"name": "2N", "unit": "FLOPs"},
+        {"name": "lm_head", "unit": "FLOPs"},
+        {"name": "attention", "unit": "FLOPs"},
+        {"name": "flops", "unit": "FLOPs"},
+        {"name": "weight_bytes", "unit": "B"},
+        {"name": "kv_bytes", "unit": "B"},
+        {"name": "bytes", "unit": "B"},
+        {"name": "intensity", "unit": "FLOP/byte"},
+    ]
+    rows = []
+    for phase, result in (("prefill", prefill), ("decode", decode)):
+        rows.append([
+            phase, args.prompt_len, args.batch, result["2N"], result["lm_head"],
+            result["attention"], result["flops"], result["weight_bytes"],
+            result["kv_bytes"], result["bytes"], result["intensity"],
+        ])
+    _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
+    return 0
+
+
 def _cmd_sampling_example(args: argparse.Namespace) -> int:
     """설명용 로짓 5개의 온도별 확률 표(ch01-sampling-example-illustrative)."""
     import torch
@@ -682,6 +759,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None,
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
+
+    p = bench_sub.add_parser("phases", help="prefill·decode 단계 지표를 스윕한다", allow_abbrev=False)
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--prompt-lens", default="128", help="쉼표로 끊은 양의 프롬프트 길이")
+    p.add_argument("--batch", default="1", help="쉼표로 끊은 양의 배치 크기")
+    p.add_argument("--max-new-tokens", type=int, default=32)
+    p.add_argument("--repeat", type=int, default=3, help="측정 반복 수(1도 허용)")
+    p.add_argument("--warmup", type=int, default=3, help="측정하지 않고 부를 워밍업 수")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR에 쓴다")
+    p.set_defaults(func=_cmd_bench_phases, parser=p)
+
+    p = sub.add_parser("cost", help="모델 단계 비용을 계산한다", allow_abbrev=False)
+    cost_sub = p.add_subparsers(dest="cost_command", required=True)
+    p = cost_sub.add_parser("phases", help="prefill·decode 한 단계의 비용을 계산한다", allow_abbrev=False)
+    p.add_argument("--model", default=None, help="models.toml 키 또는 repo 이름(가중치는 받지 않는다)")
+    p.add_argument("--config", type=Path, default=None, help="모델 config.json 또는 그 디렉터리")
+    p.add_argument("--prompt-len", type=int, default=128)
+    p.add_argument("--batch", type=int, default=1)
+    p.add_argument("--dtype", choices=list(DTYPE_BYTES), default="bf16")
+    p.add_argument("--lm-head", choices=["all", "last"], default="all",
+                   help="prefill에서 모든 위치 또는 마지막 위치의 LM head를 센다")
+    p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR에 쓴다")
+    p.set_defaults(func=_cmd_cost_phases, parser=p)
 
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
     p.add_argument("--text", required=True)
