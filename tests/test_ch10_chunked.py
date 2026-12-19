@@ -121,6 +121,32 @@ def test_policy_only_decode_when_no_prefill():
     assert actions == [(0, 0), (1, 0)]
 
 
+def test_policy_mixed_step_total_tokens_within_budget():
+    # decode 토큰도 예산에서 먼저 차감한다(설계서 ch10: decode를 먼저 넣고 남은 자리에 prefill).
+    # decode·prefill가 섞인 단계의 총 토큰 수(decode 한 건은 토큰 하나)가 예산을 넘으면 안 된다.
+    jobs = [
+        PrefillJob(id=0, decoding=True, prefill_remaining=0),
+        PrefillJob(id=1, decoding=True, prefill_remaining=0),
+        PrefillJob(id=2, decoding=False, prefill_remaining=10),
+    ]
+    actions = ChunkedPrefillPolicy(token_budget=4).schedule(jobs)
+    decode_tokens = sum(1 for _, n in actions if n == 0)
+    prefill_tokens = sum(n for _, n in actions if n > 0)
+    assert decode_tokens + prefill_tokens <= 4
+
+
+def test_policy_defers_decode_beyond_budget_to_next_step():
+    # decode 요청이 예산보다 많으면 예산만큼만 이번 단계에 넣고 나머지는 다음 단계로 이월한다.
+    # 설계서는 decode가 예산을 넘는 경우를 정하지 않아 이월로 보수적으로 갔다(보고서 질문).
+    jobs = [PrefillJob(id=i, decoding=True, prefill_remaining=0) for i in range(4)]
+    policy = ChunkedPrefillPolicy(token_budget=2)
+    actions = policy.schedule(jobs)
+    assert actions == [(0, 0), (1, 0)]
+    # 이월된 decode는 앞의 decode가 끝난 다음 단계에 들어간다(버려지지 않는다).
+    actions2 = policy.schedule(jobs[2:])
+    assert actions2 == [(2, 0), (3, 0)]
+
+
 # --- PagedKVCache ↔ ContiguousKVCache --------------------------------------
 
 
