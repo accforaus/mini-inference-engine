@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -93,6 +94,19 @@ class _SyntheticTokenizer:
 
     def token_strings(self, ids):
         return [str(i) for i in ids]
+
+
+class _CharacterTokenizer:
+    eos_id = None
+
+    def encode(self, text):
+        return list(text.encode("utf-8"))
+
+    def decode(self, ids):
+        return bytes(ids).decode("utf-8")
+
+    def token_strings(self, ids):
+        return [chr(i) for i in ids]
 
 
 def test_retained_positions_cover_full_window_and_sink_window():
@@ -328,6 +342,15 @@ def test_ch15_record_entries_have_commands_and_kinds():
         assert by_id[rid]["command"] != "없음"
 
 
+def test_kv_record_command_crosses_window_and_measures_eviction():
+    records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
+    by_id = {record["id"]: record for record in records}
+    assert by_id["ch15-kv-bytes-policy-smollm2-135m-cpu"]["command"] == (
+        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 "
+        "--max-new-tokens 63 --prompt synthetic --json"
+    )
+
+
 def test_rope_record_command_emits_json():
     result = subprocess.run(
         [sys.executable, "bench/run_ch15_longctx.py", "rope", "--json"],
@@ -362,6 +385,52 @@ def test_eval_passkey_command_emits_measured_json(monkeypatch, capsys):
         assert row["rope_scaling"] in ("none", "linear")
         assert 0.0 <= row["accuracy"] <= 1.0
         assert row["total"] == 1
+
+
+def test_synthetic_passkey_prompt_is_natural_and_exact_length():
+    tokenizer = _CharacterTokenizer()
+    ids, target = cli._synthetic_ids(tokenizer, 64, case=0)
+    prompt = tokenizer.decode(ids)
+    assert target == 7351
+    assert len(ids) == 64
+    assert prompt.startswith("The pass key is 7351. Remember it. ")
+    assert prompt.endswith("What is the pass key?")
+    assert "synthetic passkey passkey" not in prompt
+
+
+def test_eval_passkey_uses_full_prompt_and_first_integer_judging(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    tokenizer = _CharacterTokenizer()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer", lambda *args: (model, cfg, tokenizer),
+    )
+    calls = []
+
+    def fake_generate(_forward, ids, max_new_tokens, **_kwargs):
+        case = len(calls) % 2
+        calls.append((list(ids), max_new_tokens))
+        text = "The pass key is 7351" if case == 0 else "999 The pass key is 7352"
+        return SimpleNamespace(new_ids=tokenizer.encode(text))
+
+    monkeypatch.setattr("mie.generate.generate", fake_generate)
+    rc = cli.main([
+        "eval", "passkey", "--lengths", "64", "--cases", "2", "--json",
+    ])
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    row = doc["rows"][0]
+    assert row["correct"] == 1
+    assert row["total"] == 2
+    assert row["accuracy"] == 0.5
+    assert len(calls) == 2
+    for index, (ids, max_new_tokens) in enumerate(calls):
+        assert max_new_tokens > 1
+        assert len(ids) == 64
+        prompt = tokenizer.decode(ids)
+        assert prompt.startswith("The pass key is")
+        assert prompt.endswith("What is the pass key?")
+        assert str(7351 + index) in prompt
 
 
 def test_eval_ppl_command_emits_measured_json(monkeypatch, capsys):
