@@ -123,6 +123,11 @@ jobs:
           run env EVIDENCE_TABLE_DIR=/tmp uv run mie generate --no-cache --timing --table-out step_latency.json
           # ch04 실습 4단계: ch04 시험.
           run uv run pytest tests/ -k ch04
+          # ch06 실습: 정확성, 길이별 메모리·시간 표, online softmax 갱신 표, 시험.
+          run uv run mie attn-check --seq 256 --block 32 --causal
+          run uv run mie bench attn-memory --seq 256,512,1024,2048 --impl naive,tiled
+          run uv run mie attn-trace --seq 8 --block 2
+          run uv run pytest tests/test_ch06_tiled.py
           # ch07 실습: 가상 예산 계획 두 개(1단계는 config만 받는다), CPU 단계별 메모리 표, ch07 시험.
           run uv run mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only
           run uv run mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB
