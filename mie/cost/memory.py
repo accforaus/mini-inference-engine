@@ -157,12 +157,18 @@ def memory_plan(
     util: float | int | Fraction,
     *,
     dtype: str = "bf16",
+    kv_dtype: str | None = None,
     seq: int | None = None,
     batch: int = 1,
 ) -> dict:
-    """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다."""
+    """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다.
+
+    dtype은 가중치·활성값 dtype이고, kv_dtype은 KV 캐시 dtype이다.
+    kv_dtype을 주지 않으면 dtype을 따른다(ch07 계약).
+    """
     activation = activation_peak_estimate(cfg, seq=seq, batch=batch, dtype=dtype)
     weights = weight_bytes(cfg, dtype=dtype)
+    kv = dtype if kv_dtype is None else kv_dtype
     plan = _sim_memory_breakdown(
         budget_bytes=budget,
         util=util,
@@ -172,7 +178,7 @@ def memory_plan(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
         head_dim=cfg.head_dim,
-        dtype=dtype,
+        dtype=kv,
     )
     plan["requests_by_avg_seq"] = {
         avg_seq: _sim_max_concurrent_requests(plan["max_tokens"], avg_seq)

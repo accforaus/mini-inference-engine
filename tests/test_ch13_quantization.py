@@ -516,6 +516,7 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     k = torch.randn(1, cfg.num_key_value_heads, 3, cfg.head_dim)
     v = torch.randn(1, cfg.num_key_value_heads, 3, cfg.head_dim)
     out_k, out_v = cache.append(0, k, v)
+    cache.append(1, k, v)
     assert out_k.shape == k.shape and out_v.shape == v.shape
     assert cache.seq_len == 3
     qk, sk = quantize_k(k, axis="channel")
@@ -526,6 +527,7 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     k2 = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim)
     v2 = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim)
     out_k2, out_v2 = cache.append(0, k2, v2)
+    cache.append(1, k2, v2)
     assert cache.seq_len == 4
     # 스트리밍 청크마다 양자화한다: 이전 토큰 청크는 그대로고 새 토큰은 새 청크 양자화와 같다.
     torch.testing.assert_close(out_k2[:, :, :3], out_k)
@@ -548,6 +550,7 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
 
     cat = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="cat")
     cat.append(0, k, v)
+    cat.append(1, k, v)
     assert cat.impl == "cat" and cat.seq_len == 3
     cat_total = sum(t.numel() * t.element_size() for t in _kv_cache_storage_tensors(cat))
     assert cat.nbytes == cat.allocated_bytes == cat_total == 208
@@ -555,6 +558,7 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
 
     over = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=3)
     over.append(0, k, v)
+    over.append(1, k, v)
     with pytest.raises(ValueError):
         over.append(0, k2, v2)
     assert over.seq_len == 3 and over.nbytes == cat_total  # 실패한 append는 저장을 바꾸지 않는다

@@ -1,6 +1,7 @@
 """양자화 가중치 상태와 QuantizedTransformer.
 
-역양자화는 모델을 만들 때 한 번만 하고, 순전파는 역양자화된 가중치를 그대로 쓴다.
+QuantizedTransformer는 int8 코드와 스케일만 보유하고, 순전파마다 임시로 역양자화한
+Transformer를 만들어 쓴 뒤 버린다(원본·역양자화 텐서를 상주시키지 않는다).
 묶인 임베딩처럼 같은 텐서 객체를 공유하는 항목은 양자화·역양자화 뒤에도 같은 객체를 쓴다.
 """
 
@@ -73,22 +74,27 @@ def dequantize_state_dict(q: dict[str, QuantizedTensor]) -> dict[str, Tensor]:
 
 
 class QuantizedTransformer(nn.Module):
-    """양자화 가중치를 초기화 때 한 번 역양자화한 Transformer 래퍼."""
+    """int8 양자화 가중치만 보유하고 순전파마다 역양자화하는 Transformer 래퍼."""
 
     def __init__(self, cfg, weights: dict[str, Tensor], *, scheme: str = "symmetric",
                  group_size: int = 128):
         super().__init__()
         self.cfg = cfg
         self._quantized = quantize_state_dict(weights, scheme=scheme, group_size=group_size)
-        self.model = Transformer(cfg, dequantize_state_dict(self._quantized))
+        if not self._quantized:
+            raise ValueError("가중치가 비어 있다")
+
+    def _first(self) -> QuantizedTensor:
+        return next(iter(self._quantized.values()))
 
     @property
     def dtype(self) -> torch.dtype:
-        return self.model.dtype
+        return self._first().orig_dtype
 
     @property
     def device(self) -> torch.device:
-        return self.model.device
+        return self._first().q.device
 
     def forward(self, ids: Tensor, **kwargs):
-        return self.model.forward(ids, **kwargs)
+        model = Transformer(self.cfg, dequantize_state_dict(self._quantized))
+        return model.forward(ids, **kwargs)

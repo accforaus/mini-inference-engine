@@ -41,6 +41,19 @@ PLAN_COLUMNS = [
     "requests_1024",
     "requests_2048",
 ]
+PLAN_COLUMNS_CH13 = [
+    "kv_dtype",
+    "weights_dtype",
+    "budget_gib",
+    "util",
+    "weight_bytes",
+    "available_bytes",
+    "per_token_bytes",
+    "max_context",
+    "max_concurrent_requests",
+]
+DEFAULT_PLAN_BUDGET_BYTES = 24 * 2**30
+DEFAULT_PLAN_MODEL = "qwen3-8b"
 
 
 def _cmd_env(args: argparse.Namespace) -> int:
@@ -71,50 +84,108 @@ def _parse_budget_list(text: str) -> list[int]:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
-    """예산별 메모리 계획 표(항목별 바이트, 최대 상주 토큰, 평균 길이별 요청 수)."""
-    try:
-        budgets = _parse_budget_list(args.budget)
-    except ValueError as e:
-        args.parser.error(str(e))
+    """예산별 메모리 계획 표.
+
+    --kv-dtype이 없으면 ch07 표(항목별 바이트, 최대 상주 토큰, 평균 길이별 요청 수),
+    있으면 ch13 표(KV dtype별 가중치·남은 바이트·문맥·동시 요청 수)를 낸다.
+    """
+    if args.config is not None and args.model is not None:
+        args.parser.error("--config와 --model은 함께 쓸 수 없다")
+    if args.model is not None and args.budget is None:
+        args.parser.error("--budget이 필요하다")
+    if args.budget is None:
+        budgets = [DEFAULT_PLAN_BUDGET_BYTES]
+    else:
+        try:
+            budgets = _parse_budget_list(args.budget)
+        except ValueError as e:
+            args.parser.error(str(e))
+        if any(budget <= 0 for budget in budgets):
+            args.parser.error(f"--budget은 0보다 커야 한다(받은 것: {args.budget!r})")
     if not (0 < args.util <= 1):
         args.parser.error(f"--util은 0보다 크고 1 이하여야 한다(받은 것: {args.util})")
-    from mie.models import snapshot
+    if args.config is not None:
+        try:
+            cfg = ModelConfig.from_hf(args.config)
+        except (OSError, ValueError) as e:
+            args.parser.error(f"config를 읽을 수 없다: {e}")
+    else:
+        from mie.models import snapshot
 
-    try:
-        # --config-only면 models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다).
-        path = snapshot(args.model, config_only=True) if args.config_only else snapshot(args.model)
-    except Exception as e:
-        args.parser.error(f"모델을 받을 수 없다: {e}")
-    try:
-        cfg = ModelConfig.from_hf(path)
-    except (OSError, ValueError) as e:
-        args.parser.error(f"config를 읽을 수 없다: {e}")
+        name = args.model if args.model is not None else DEFAULT_PLAN_MODEL
+        try:
+            # --config-only면 models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다).
+            path = snapshot(name, config_only=True) if args.config_only else snapshot(name)
+        except Exception as e:
+            args.parser.error(f"모델을 받을 수 없다: {e}")
+        try:
+            cfg = ModelConfig.from_hf(path)
+        except (OSError, ValueError) as e:
+            args.parser.error(f"config를 읽을 수 없다: {e}")
     rows = []
     try:
-        for budget in budgets:
-            plan = memory_plan(cfg, budget, args.util, dtype=args.dtype)
-            rows.append(
-                [
-                    budget,
-                    plan["usable_bytes"],
-                    plan["weights_bytes"],
-                    plan["activation_bytes"],
-                    plan["runtime_overhead_bytes"],
-                    plan["kv_bytes"],
-                    plan["max_tokens"],
-                    *[plan["requests_by_avg_seq"][seq] for seq in PLAN_AVG_SEQS],
-                ]
-            )
+        if args.kv_dtype is None:
+            for budget in budgets:
+                plan = memory_plan(cfg, budget, args.util, dtype=args.dtype)
+                rows.append(
+                    [
+                        budget,
+                        plan["usable_bytes"],
+                        plan["weights_bytes"],
+                        plan["activation_bytes"],
+                        plan["runtime_overhead_bytes"],
+                        plan["kv_bytes"],
+                        plan["max_tokens"],
+                        *[plan["requests_by_avg_seq"][seq] for seq in PLAN_AVG_SEQS],
+                    ]
+                )
+            column_names = PLAN_COLUMNS
+        else:
+            kv_dtypes = [args.dtype]
+            if args.kv_dtype != args.dtype:
+                kv_dtypes.append(args.kv_dtype)
+            for kv_dtype in kv_dtypes:
+                for budget in budgets:
+                    plan = memory_plan(
+                        cfg, budget, args.util, dtype=args.dtype, kv_dtype=kv_dtype)
+                    available = max(
+                        0,
+                        plan["usable_bytes"] - plan["weights_bytes"]
+                        - plan["activation_bytes"] - plan["runtime_overhead_bytes"],
+                    )
+                    quotient, remainder = divmod(budget, 2**30)
+                    budget_gib = quotient if remainder == 0 else budget / 2**30
+                    rows.append(
+                        [
+                            kv_dtype,
+                            args.dtype,
+                            budget_gib,
+                            args.util,
+                            plan["weights_bytes"],
+                            available,
+                            plan["kv_bytes_per_token"],
+                            min(cfg.max_position_embeddings, plan["max_tokens"]),
+                            plan["max_tokens"] // cfg.max_position_embeddings,
+                        ]
+                    )
+            column_names = PLAN_COLUMNS_CH13
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
-    byte_names = {"budget", "usable", "weights", "activation", "overhead", "kv_cache"}
+    byte_names = {
+        "budget", "usable", "weights", "activation", "overhead", "kv_cache",
+        "weight_bytes", "available_bytes", "per_token_bytes",
+    }
     columns = []
-    for name in PLAN_COLUMNS:
+    for name in column_names:
         column = {"name": name}
         if name in byte_names:
             column["unit"] = "B"
-        elif name == "max_tokens":
+        elif name in ("max_tokens", "max_context"):
             column["unit"] = "token"
+        elif name == "budget_gib":
+            column["unit"] = "GiB"
+        elif name == "max_concurrent_requests":
+            column["unit"] = "count"
         columns.append(column)
     _emit_table(args.parser, {"columns": columns, "rows": rows}, args.table_out)
     return 0
@@ -1137,11 +1208,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_sampling_example, parser=p)
 
     p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
-    p.add_argument("--model", required=True, help="models.toml 키 또는 repo 이름")
-    p.add_argument("--budget", required=True,
+    p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)")
+    p.add_argument("--model", default=None, help="models.toml 키 또는 repo 이름")
+    p.add_argument("--budget", default=None,
                    help="예산. GiB·MiB·B 접미사 또는 정수 바이트. 쉼표 목록이면 예산별 행")
     p.add_argument("--util", type=float, default=0.9, help="사용 비율(0보다 크고 1 이하)")
-    p.add_argument("--dtype", choices=sorted(DTYPE_BYTES), default="bf16")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
+    p.add_argument("--kv-dtype", choices=list(DTYPE_BYTES), default=None,
+                   help="KV 캐시 dtype. 주면 KV dtype별 문맥·동시 요청 수 표를 낸다")
     p.add_argument("--config-only", action="store_true",
                    help="models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")

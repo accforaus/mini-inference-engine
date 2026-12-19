@@ -74,6 +74,8 @@ def quantize_rtn(x: Tensor, *, bits: int = 8, group_size: int = 128,
     total = groups * group_size
     # 기준 구현(Python float64)과 같은 반올림 경계를 쓰려면 계산을 float64로 한다.
     work = x.reshape(rows, last).to(torch.float64)
+    if not bool(torch.isfinite(work).all()):
+        raise ValueError("x에 유한하지 않은 값이 있다")
 
     qmax = 2 ** (bits - 1) - 1
     qmin = -qmax if scheme == "symmetric" else -(2 ** (bits - 1))
@@ -143,7 +145,11 @@ def quant_error(original: Tensor, reconstructed: Tensor) -> Tensor:
     if tuple(original.shape) != tuple(reconstructed.shape):
         raise ValueError(
             f"모양 불일치: {tuple(original.shape)} vs {tuple(reconstructed.shape)}")
-    return reconstructed.float() - original.float()
+    orig = original.float()
+    rec = reconstructed.float()
+    if not bool(torch.isfinite(orig).all()) or not bool(torch.isfinite(rec).all()):
+        raise ValueError("quant_error 입력에 유한하지 않은 값이 있다")
+    return rec - orig
 
 
 def quantized_weight_bytes(cfg, *, scheme: str, group_size: int) -> int:
