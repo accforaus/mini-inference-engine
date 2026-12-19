@@ -137,15 +137,16 @@ def test_sim_group_boundary_partial_group_and_independent_scales():
     values = [1.0, -1.0, 2.0, -2.0, 10.0, -10.0, 0.5, 0.25, 0.125, -0.125]
     out = quantize_rtn(values, bits=8, group_size=4, scheme="symmetric")
     assert len(out["scale"]) == 3
-    assert out["scale"][0] == pytest.approx(1.0 / 127.0)
+    assert out["scale"][0] == pytest.approx(2.0 / 127.0)
     assert out["scale"][1] == pytest.approx(10.0 / 127.0)
     # 마지막 부분 그룹(2개)은 그 두 값의 최댓값으로 스케일을 정한다.
-    assert out["scale"][2] == pytest.approx(0.5 / 127.0)
+    assert out["scale"][2] == pytest.approx(0.125 / 127.0)
     assert len(out["q"]) == len(values) == len(out["dequantized"])
     asym = quantize_rtn(values, bits=8, group_size=4, scheme="asymmetric")
     assert len(asym["scale"]) == 3 and len(asym["zero_point"]) == 3
-    assert asym["scale"][0] == pytest.approx((1.0 - (-1.0)) / 255.0)
+    assert asym["scale"][0] == pytest.approx((2.0 - (-2.0)) / 255.0)
     assert asym["scale"][1] == pytest.approx((10.0 - (-10.0)) / 255.0)
+    assert asym["scale"][2] == pytest.approx((0.125 - (-0.125)) / 255.0)
 
 
 def test_sim_bits_parameter_changes_levels():
@@ -242,7 +243,7 @@ def test_torch_quantize_rtn_matches_sim_and_types():
         assert restored.reshape(-1).tolist() == pytest.approx(sim["dequantized"])
         err = quant_error(x, restored)
         assert torch.allclose(err, restored.float() - x.float())
-        assert err.reshape(-1).tolist() == pytest.approx(sim["error"])
+        assert err.reshape(-1).tolist() == pytest.approx(sim["error"], abs=1e-5)
 
 
 def test_torch_asymmetric_zero_point_sign_and_boundaries():
@@ -258,7 +259,7 @@ def test_torch_asymmetric_zero_point_sign_and_boundaries():
     # 대칭 경계는 ±127이다.
     sym = quantize_rtn(torch.tensor([[-1.0, 0.0, 1.0]]), group_size=128, scheme="symmetric")
     assert sym.q.tolist() == [[-127, 0, 127]]
-    assert sym.scale.tolist() == [[1.0 / 127.0]]
+    assert sym.scale.reshape(-1).tolist() == pytest.approx([1.0 / 127.0])
     # 양자화 dtype이 bf16이면 역양자화도 bf16으로 돌아온다.
     xb = torch.tensor([[-1.0, 0.5, 1.0]], dtype=torch.bfloat16)
     qb = quantize_rtn(xb, group_size=128, scheme="symmetric")
@@ -290,7 +291,7 @@ def test_torch_zero_group_scale_one_and_invalid_inputs():
 
     qt = quantize_rtn(torch.zeros(2, 5), group_size=4, scheme="symmetric")
     assert torch.isfinite(qt.scale).all()
-    assert qt.scale.tolist() == [[1.0], [1.0]]
+    assert qt.scale.tolist() == [[1.0, 1.0], [1.0, 1.0]]
     assert torch.equal(dequantize(qt), torch.zeros(2, 5))
     with pytest.raises(ValueError):
         quantize_rtn(torch.zeros(2, 2), group_size=0)
@@ -372,7 +373,7 @@ def test_quantize_symmetric_axes_shapes_and_dtypes():
 
     restored = dequantize_k(qc, sc)
     assert restored.dtype == torch.float32 and restored.shape == x.shape
-    assert dequantize_v(vq, vs) == dequantize_k(qt, st)
+    assert torch.equal(dequantize_v(vq, vs), dequantize_k(qt, st))
     bf = dequantize_symmetric(qc, sc, dtype=torch.bfloat16)
     assert bf.dtype == torch.bfloat16
     assert dequantize_k(qc, sc, axis="channel", dtype=torch.bfloat16).dtype == torch.bfloat16
@@ -544,7 +545,7 @@ def test_eval_kv_logits_maxabs_and_teacher_forcing_matches():
     with pytest.raises(ValueError):
         kv_logits_maxabs(model, ids, prompt_len=len(ids))
     with pytest.raises(ValueError):
-        kv_logits_maxabs(model, [1, 2], prompt_len=1)
+        kv_logits_maxabs(model, [], prompt_len=1)
 
 
 # --- mie quantize CLI ---

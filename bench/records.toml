@@ -284,3 +284,68 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+# --- ch13 (양자화) ---
+
+[[record]]
+id = "ch13-weight-bytes-smollm2-135m-model"
+kind = "computed"
+command = "mie quantize --scheme int8-rtn --group-size 128 --config tests/fixtures/configs/smollm2-135m/config.json --weight-bytes --table-out weight_bytes.json"
+unit = "B"
+columns = ["dtype", "bytes"]
+note = "dtype별 가중치 바이트. fp32·bf16·int8-rtn 행이며 그룹 스케일 바이트를 더한다. 값은 config만으로 계산한다."
+
+[[record]]
+id = "ch13-ppl-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode ppl --weights fp32,bf16,int8 --table-out ppl.json"
+unit = "ppl"
+columns = ["weights", "kv_dtype", "ppl"]
+note = "실측. 고정 평가 문장의 퍼플렉서티. kv_dtype은 full이다. CPU 스레드 4."
+
+[[record]]
+id = "ch13-greedy-agree-int8-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode greedy-agree --weights int8 --base-weights fp32 --max-new-tokens 64 --json"
+unit = "ratio"
+columns = []
+note = "실측. 스칼라(무차원). fp32 기준 판과 int8 판의 greedy 토큰 일치율. CPU 스레드 4."
+
+[[record]]
+id = "ch13-decode-step-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode decode-step --weights fp32,bf16,int8 --max-new-tokens 64 --warmup 3 --repeat 30 --table-out decode_step.json"
+unit = "ms"
+columns = ["position", "mode", "n", "median", "p95"]
+note = "실측. 가중치 방식별 캐시 없는 생성 단계 지연. mode는 가중치 방식이다. CPU 스레드 4."
+
+[[record]]
+id = "ch13-kv-bytes-int8-smollm2-135m-model"
+kind = "computed"
+command = "mie kv-bytes --config tests/fixtures/configs/smollm2-135m/config.json --seq-list \"16,32,48,64\" --batch 1 --dtype int8 --table-out kv_bytes_int8.json"
+unit = "B"
+columns = ["seq", "bytes"]
+note = "KV dtype별 캐시 바이트 공식. int8은 원소당 1바이트다."
+
+[[record]]
+id = "ch13-kv-int8-logits-maxabs-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode logits-maxabs-kv --weights fp32 --kv-dtype int8 --max-new-tokens 64 --json"
+unit = "logit"
+columns = []
+note = "실측. 스칼라. full KV와 KV int8의 teacher forcing 로짓 최대 절대 오차. K는 채널 축, V는 토큰 축. CPU 스레드 4."
+
+[[record]]
+id = "ch13-ppl-kv-int8-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode ppl --weights fp32 --kv-dtype int8 --table-out ppl_kv_int8.json"
+unit = "ppl"
+columns = ["weights", "kv_dtype", "ppl"]
+note = "실측. KV dtype별 퍼플렉서티(full과 int8 행). CPU 스레드 4."
+
+[[record]]
+id = "ch13-plan-kv-int8-qwen3-8b-24gib-model"
+kind = "computed"
+command = "mie plan --config tests/fixtures/configs/qwen3-8b/config.json --budget 24GiB --util 0.9 --dtype bf16 --kv-dtype int8 --config-only --table-out plan.json"
+unit = "token"
+columns = ["kv_dtype", "weights_dtype", "budget_gib", "util", "weight_bytes", "available_bytes", "per_token_bytes", "max_context", "max_concurrent_requests"]
+note = "24 GiB 예산에서 가중치를 뺀 나머지로 문맥과 동시 요청 수를 계산한다. 실제 GPU 측정이 아니다."

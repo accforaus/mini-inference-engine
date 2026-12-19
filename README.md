@@ -18,6 +18,7 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch02 Self-Attention 수학과 구현 | `pytest tests/test_ch02_model_vs_hf.py -v`<br>`mie generate --engine mie --temperature 0`<br>`mie attn-dump --layer 0 --head 0` | `recordings/ch02-attention.tape` |
 | 태그 전 | ch03 CPU와 GPU 연산 구조 | `mie env`<br>`mie bench bandwidth --quick`<br>`mie bench gemm --sweep --size-mode llc --quick`<br>`pytest tests/test_ch03_cost.py tests/test_ch03_harness.py` | `recordings/ch03-hardware.tape` |
 | 태그 전 | ch04 KV 캐시 구현 | `mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16`<br>`mie generate --cache --report-kv`<br>`EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json`<br>`pytest tests/ -k ch04` | `recordings/ch04-cache-timing.tape` |
+| 태그 전 | ch13 양자화 | `mie quantize`<br>`mie generate --weights int8 --timing`<br>`mie eval ppl --weights fp32,bf16,int8`<br>`mie generate --kv-dtype int8 --report-kv`<br>`mie eval ppl --kv-dtype int8`<br>`mie plan --kv-dtype int8`<br>`pytest tests/ -k ch13` | `recordings/ch13-quant.tape` |
 
 `mie generate --device cpu|cuda`는 모델·캐시·입력 텐서의 장치를 고릅니다(기본 `cpu`). `cuda`인데 CUDA를 못 쓰면 CPU로 바꾸지 않고 이유 한 줄과 0이 아닌 종료 코드로 끝냅니다.
 

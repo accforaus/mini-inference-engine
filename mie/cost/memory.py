@@ -16,7 +16,9 @@ __all__ = [
     "kv_bytes_for",
     "kv_bytes_per_token",
     "max_context_for_budget",
+    "memory_plan",
     "weight_bytes",
+    "weight_tensor_shapes",
 ]
 
 # 표·생성 레코드가 함께 쓰는 seq 목록. --seq-list를 주지 않으면 두 명령 모두 이 값을 쓴다.
@@ -89,3 +91,87 @@ def weight_bytes(cfg: ModelConfig, *, dtype: str) -> int:
     if total.denominator != 1:
         raise ValueError(f"가중치 바이트가 정수가 아니다: {total}")
     return int(total)
+
+def weight_tensor_shapes(cfg: ModelConfig) -> dict[str, tuple[int, ...]]:
+    """HF 저장소 이름 그대로의 가중치 텐서 모양. 원소 수 합은 weight_bytes의 원소 수와 같다."""
+    h = cfg.hidden_size
+    v = cfg.vocab_size
+    i = cfg.intermediate_size
+    n_heads = cfg.num_attention_heads
+    n_kv = cfg.num_key_value_heads
+    d = cfg.head_dim
+    shapes: dict[str, tuple[int, ...]] = {
+        "model.embed_tokens.weight": (v, h),
+        "model.norm.weight": (h,),
+    }
+    for layer in range(cfg.num_hidden_layers):
+        prefix = f"model.layers.{layer}."
+        shapes[prefix + "self_attn.q_proj.weight"] = (n_heads * d, h)
+        shapes[prefix + "self_attn.k_proj.weight"] = (n_kv * d, h)
+        shapes[prefix + "self_attn.v_proj.weight"] = (n_kv * d, h)
+        shapes[prefix + "self_attn.o_proj.weight"] = (h, n_heads * d)
+        if cfg.attention_bias:
+            shapes[prefix + "self_attn.q_proj.bias"] = (n_heads * d,)
+            shapes[prefix + "self_attn.k_proj.bias"] = (n_kv * d,)
+            shapes[prefix + "self_attn.v_proj.bias"] = (n_kv * d,)
+            shapes[prefix + "self_attn.o_proj.bias"] = (n_heads * d,)
+        if cfg.qk_norm:
+            shapes[prefix + "self_attn.q_norm.weight"] = (d,)
+            shapes[prefix + "self_attn.k_norm.weight"] = (d,)
+        shapes[prefix + "input_layernorm.weight"] = (h,)
+        shapes[prefix + "post_attention_layernorm.weight"] = (h,)
+        shapes[prefix + "mlp.gate_proj.weight"] = (i, h)
+        shapes[prefix + "mlp.up_proj.weight"] = (i, h)
+        shapes[prefix + "mlp.down_proj.weight"] = (h, i)
+    if not cfg.tie_word_embeddings:
+        shapes["lm_head.weight"] = (v, h)
+    return shapes
+
+
+def memory_plan(cfg: ModelConfig, *, budget_bytes: int, util: float = 1.0,
+                weights_dtype: str = "bf16", kv_dtype: str = "bf16") -> dict:
+    """같은 메모리 예산에서 가중치를 뺀 나머지로 문맥과 동시 요청 수를 계산한다.
+
+    usable = int(budget_bytes * util)이고 available = max(0, usable - weight_bytes)다.
+    total_tokens = available // kv_bytes_per_token,
+    max_context = min(max_position_embeddings, total_tokens),
+    max_concurrent_requests = total_tokens // max_position_embeddings.
+    활성값·오버헤드는 무시한다.
+    """
+    if type(budget_bytes) is not int:
+        raise TypeError(f"budget_bytes는 int여야 한다: {budget_bytes!r}")
+    if budget_bytes < 0:
+        raise ValueError(f"budget_bytes는 0 이상이어야 한다: {budget_bytes}")
+    if isinstance(util, bool) or not isinstance(util, (int, float)):
+        raise TypeError(f"util은 숫자여야 한다: {util!r}")
+    if not (0 < util <= 1):
+        raise ValueError(f"util은 0보다 크고 1 이하여야 한다: {util}")
+    if cfg.max_position_embeddings < 1:
+        raise ValueError(f"max_position_embeddings는 1 이상이어야 한다: {cfg.max_position_embeddings}")
+    weights_bytes = weight_bytes(cfg, dtype=weights_dtype)
+    per_token = kv_bytes_per_token(cfg, dtype=kv_dtype)
+    if isinstance(per_token, float):
+        if per_token.denominator != 1:
+            raise ValueError(f"토큰당 바이트가 정수가 아니다: {per_token}")
+        per_token = int(per_token)
+    usable = int(budget_bytes * util)
+    available = max(0, usable - weights_bytes)
+    total_tokens = available // per_token if available > 0 else 0
+    if total_tokens <= 0:
+        max_context = 0
+        max_concurrent = 0
+    else:
+        max_context = min(cfg.max_position_embeddings, total_tokens)
+        max_concurrent = total_tokens // cfg.max_position_embeddings
+    return {
+        "weights_dtype": weights_dtype,
+        "kv_dtype": kv_dtype,
+        "budget_bytes": budget_bytes,
+        "util": util,
+        "usable_bytes": usable,
+        "weight_bytes": weights_bytes,
+        "available_bytes": available,
+        "per_token_bytes": per_token,
+        "max_context": max_context,
+        "max_concurrent_requests": max_concurrent,
+    }
