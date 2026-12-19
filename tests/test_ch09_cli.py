@@ -240,6 +240,29 @@ def test_cli_kv_sim_rejects_zero_samples():
     assert exc.value.code != 0
 
 
+def test_cli_kv_sim_cow_blocks_literal_columns_and_rows(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = cli.main([
+        "kv-sim", "--scenario", "cow-blocks", "--samples", "4",
+        "--table-out", "cow_blocks.json",
+    ])
+    assert rc == 0
+    document = json.loads((tmp_path / "cow_blocks.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]] == [
+        "samples", "independent_blocks", "used_blocks",
+    ]
+    assert document["rows"] == [
+        [1, 1, 1], [2, 2, 1], [3, 3, 1], [4, 4, 1],
+    ]
+
+
+def test_cli_kv_sim_cow_blocks_rejects_zero_samples(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["kv-sim", "--scenario", "cow-blocks", "--samples", "0"])
+    assert exc.value.code != 0
+    assert "--samples는 1 이상" in capsys.readouterr().err
+
+
 def test_cow_copy_error_rolls_back_new_block(monkeypatch):
     from mie.kv.block_allocator import BlockAllocator
     from mie.kv.block_table import BlockTable

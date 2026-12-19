@@ -345,6 +345,17 @@ def test_ch09_r1_records_have_executable_commands_and_columns():
     ]
 
 
+def test_ch09_cow_blocks_record_command_and_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    record = records["ch09-cow-blocks-cpu"]
+    assert record["kind"] == "measured"
+    assert record["command"] == (
+        "mie kv-sim --scenario cow-blocks --samples 4 "
+        "--table-out ch09_cow_blocks.json"
+    )
+    assert record["columns"] == ["samples", "independent_blocks", "used_blocks"]
+
+
 def _manual_softmax(logits: list[float], temperature: float) -> list[float]:
     """torch 없이 손으로 계산한 softmax(logits/temperature)(float64)."""
     import math
