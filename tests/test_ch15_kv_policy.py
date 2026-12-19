@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 import tomllib
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -363,7 +364,7 @@ def test_kv_record_command_crosses_window_and_measures_eviction():
     records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
     by_id = {record["id"]: record for record in records}
     assert by_id["ch15-kv-bytes-policy-smollm2-135m-cpu"]["command"] == (
-        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 "
+        "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 "
         "--max-new-tokens 63 --json"
     )
 
@@ -534,3 +535,119 @@ def test_measured_record_commands_request_json():
         "ch15-passkey-policy-smollm2-135m-cpu",
     ):
         assert "--json" in by_id[rid]["command"], rid
+
+
+def _common_thread_fakes(monkeypatch):
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(("pinned_threads", threads))
+        return nullcontext()
+
+    def fake_thread_metadata(threads):
+        calls.append(("thread_metadata", threads))
+        return {"requested_threads": threads, "torch_threads": threads}
+
+    monkeypatch.setattr(cli, "pinned_threads", fake_pinned_threads)
+    monkeypatch.setattr(cli, "thread_metadata", fake_thread_metadata)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["eval", "passkey", "--lengths", "8"],
+        ["eval", "ppl", "--lengths", "8"],
+        ["generate", "--kv-policy", "full"],
+    ],
+)
+def test_ch15_measurement_parsers_use_common_thread_option(argv):
+    args = cli.build_parser().parse_args(argv)
+    assert args.threads == 4
+    args = cli.build_parser().parse_args([*argv, "--threads", "2"])
+    assert args.threads == 2
+
+
+def test_ch15_measured_record_commands_use_common_thread_option():
+    records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
+    by_id = {record["id"]: record for record in records}
+    for rid in (
+        "ch15-passkey-smollm2-135m-cpu",
+        "ch15-ppl-vs-length-smollm2-135m-cpu",
+        "ch15-kv-bytes-policy-smollm2-135m-cpu",
+        "ch15-passkey-policy-smollm2-135m-cpu",
+    ):
+        assert "--threads 4" in by_id[rid]["command"], rid
+
+
+def test_ch15_passkey_uses_common_thread_handling(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    monkeypatch.setattr(
+        cli, "_synthetic_ids",
+        lambda _tokenizer, _length, case=0, **_kwargs: ([1, 2, 3, 4], 7351 + case),
+    )
+    monkeypatch.setattr(cli, "_make_policy_cache", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        "mie.generate.generate",
+        lambda *args, **kwargs: SimpleNamespace(new_ids=[7351]),
+    )
+    calls = _common_thread_fakes(monkeypatch)
+
+    rc = cli.main(["eval", "passkey", "--lengths", "4", "--cases", "1", "--json"])
+
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert calls == [("pinned_threads", 4), ("thread_metadata", 4)]
+    assert doc["threads"] == 4
+    assert doc["meta"] == {"requested_threads": 4, "torch_threads": 4}
+
+
+def test_ch15_ppl_uses_common_thread_handling(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    monkeypatch.setattr(
+        cli, "_synthetic_ids",
+        lambda _tokenizer, _length, case=0, **_kwargs: ([1, 2, 3, 4], 2),
+    )
+    calls = _common_thread_fakes(monkeypatch)
+
+    rc = cli.main([
+        "eval", "ppl", "--lengths", "4", "--kv-policy", "full", "--json",
+    ])
+
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert calls == [("pinned_threads", 4), ("thread_metadata", 4)]
+    assert doc["threads"] == 4
+    assert doc["meta"] == {"requested_threads": 4, "torch_threads": 4}
+    assert len(doc["rows"]) == 1
+
+
+def test_ch15_generate_policy_uses_common_thread_handling(monkeypatch, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    calls = _common_thread_fakes(monkeypatch)
+
+    rc = cli.main([
+        "generate", "--kv-policy", "window", "--window", "2", "--sinks", "1",
+        "--max-new-tokens", "1", "--prompt", "synthetic", "--json",
+    ])
+
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert calls == [("pinned_threads", 4), ("thread_metadata", 4)]
+    assert doc["threads"] == 4
+    assert doc["meta"] == {"requested_threads": 4, "torch_threads": 4}

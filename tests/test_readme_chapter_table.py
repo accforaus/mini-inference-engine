@@ -189,9 +189,9 @@ README_ROW_COMMANDS = {
         "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
     ],
     "ch15": [
-        "mie eval passkey --lengths 64,128",
-        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
-        "mie eval ppl --lengths 32,64",
+        "mie eval passkey --threads 4 --lengths 64,128",
+        "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
+        "mie eval ppl --threads 4 --lengths 32,64",
         "pytest tests/ -k ch15",
     ],
 }
@@ -238,9 +238,9 @@ CI_STEP4_COMMANDS = [
     'mie generate --regex "[0-9]+"',
     "pytest tests/test_ch14_fsm.py",
     # ch15: 합성 passkey, KV 정책 생성, 정책별 퍼플렉서티, ch15 시험.
-    "mie eval passkey --lengths 64,128",
-    "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
-    "mie eval ppl --lengths 32,64",
+    "mie eval passkey --threads 4 --lengths 64,128",
+    "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
+    "mie eval ppl --threads 4 --lengths 32,64",
     "pytest tests/ -k ch15",
 ]
 
