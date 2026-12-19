@@ -8,7 +8,7 @@ from numbers import Real
 
 from mie.engine.request import FINISHED, RUNNING, WAITING, Request
 
-__all__ = ["ChunkedPrefillPolicy", "PrefillJob", "ContinuousScheduler"]
+__all__ = ["ChunkedPrefillPolicy", "PrefillJob", "ContinuousScheduler", "StaticScheduler"]
 
 
 @dataclass
@@ -251,3 +251,33 @@ class ContinuousScheduler:
     @property
     def reserved_bytes(self) -> Real:
         return self._reserved_bytes()
+
+
+class StaticScheduler(ContinuousScheduler):
+    """배치가 끝날 때까지 새 요청을 넣지 않는 정적 배칭 스케줄러."""
+
+    def _admit(self, skip: frozenset[int] = frozenset(),
+               _preempted: list[Request] | None = None) -> int:
+        if self.running:
+            return 0
+        self.waiting.sort(key=lambda item: (item.arrival, item.id))
+        admitted = 0
+        for request in list(self.waiting):
+            if request.id in skip:
+                continue
+            if len(self.running) >= self.max_batch:
+                break
+            if not self._fits(request):
+                break
+            self.waiting.remove(request)
+            request.status = RUNNING
+            self.running.append(request)
+            admitted += 1
+        return admitted
+
+    def schedule(self, *, skip: frozenset[int] = frozenset()) -> list[Request]:
+        self._prune_finished()
+        if self.running:
+            return list(self.running)
+        self._admit(frozenset(skip))
+        return list(self.running)

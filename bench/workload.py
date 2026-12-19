@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from sim.batching import generate_workload
 from sim.prng import Mulberry32
 
 TRACE_FORMAT = "mie-trace-v1"
@@ -63,10 +64,25 @@ def _check_common(*, seed: int, n: int, prompt_tokens: int, output_len: int,
         raise ValueError(f"vocab_limit는 1 이상이어야 한다: {vocab_limit!r}")
 
 
-def make_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
-               output_len: int = 32, shared_prefix_ratio: float = 0.0,
-               long_prompt_ratio: float = 0.0, long_prompt_len: int = 2048,
-               vocab_limit: int = 4096) -> dict:
+def _make_ch08_trace(seed: int, rate: float, length_dist: str, *, n: int = 64,
+                     prompt_len: int = 8) -> dict:
+    requests = generate_workload(seed, rate, length_dist, n=n, prompt_len=prompt_len)
+    header = {
+        "generator": GENERATOR,
+        "version": VERSION,
+        "seed": seed,
+        "rate": rate,
+        "n": n,
+        "len_dist": length_dist,
+        "prompt_len": prompt_len,
+    }
+    return {"header": header, "requests": requests}
+
+
+def _make_ch10_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
+                     output_len: int = 32, shared_prefix_ratio: float = 0.0,
+                     long_prompt_ratio: float = 0.0, long_prompt_len: int = 2048,
+                     vocab_limit: int = 4096) -> dict:
     """의사 난수(Mulberry32)로 ch10 트레이스 한 뭉치를 만든다."""
     _check_common(seed=seed, n=n, prompt_tokens=prompt_tokens, output_len=output_len,
                   shared_prefix_ratio=shared_prefix_ratio,
@@ -110,6 +126,30 @@ def make_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
         "vocab_limit": vocab_limit,
     }
     return {"header": header, "rows": rows}
+
+
+def make_trace(seed: int = 0, rate: float | None = None, length_dist: str | None = None,
+               *, n: int = 64, prompt_len: int = 8, prompt_tokens: int | None = None,
+               output_len: int = 32, shared_prefix_ratio: float = 0.0,
+               long_prompt_ratio: float = 0.0, long_prompt_len: int = 2048,
+               vocab_limit: int = 4096) -> dict:
+    """ch08의 위치 인자와 ch10의 키워드 인자를 모두 받아 트레이스를 만든다."""
+    if rate is not None or length_dist is not None:
+        if rate is None or length_dist is None:
+            raise ValueError("ch08 트레이스에는 rate와 length_dist가 모두 필요하다")
+        if prompt_tokens is not None:
+            raise ValueError("ch08과 ch10의 prompt 옵션을 함께 쓸 수 없다")
+        return _make_ch08_trace(seed, rate, length_dist, n=n, prompt_len=prompt_len)
+    return _make_ch10_trace(
+        seed=seed,
+        n=n,
+        prompt_tokens=128 if prompt_tokens is None else prompt_tokens,
+        output_len=output_len,
+        shared_prefix_ratio=shared_prefix_ratio,
+        long_prompt_ratio=long_prompt_ratio,
+        long_prompt_len=long_prompt_len,
+        vocab_limit=vocab_limit,
+    )
 
 
 def trace_to_text(trace: dict) -> str:
@@ -225,14 +265,27 @@ def write_trace(first=None, second=None, **kwargs) -> None:
 
 
 def trace_from_header(header: dict) -> dict:
-    """ch10 header에 적힌 생성 인자로 같은 트레이스를 다시 만든다."""
-    return make_trace(
-        seed=int(header.get("seed", 0)),
-        n=int(header.get("n", 64)),
-        prompt_tokens=int(header.get("prompt_tokens", 128)),
-        output_len=int(header.get("output_len", 32)),
-        shared_prefix_ratio=float(header.get("shared_prefix_ratio", 0.0)),
-        long_prompt_ratio=float(header.get("long_prompt_ratio", 0.0)),
-        long_prompt_len=int(header.get("long_prompt_len", 2048)),
-        vocab_limit=int(header.get("vocab_limit", 4096)),
+    """header에 적힌 생성 인자로 같은 ch08·ch10 트레이스를 다시 만든다."""
+    if "format" in header or "prompt_tokens" in header:
+        return _make_ch10_trace(
+            seed=int(header.get("seed", 0)),
+            n=int(header.get("n", 64)),
+            prompt_tokens=int(header.get("prompt_tokens", 128)),
+            output_len=int(header.get("output_len", 32)),
+            shared_prefix_ratio=float(header.get("shared_prefix_ratio", 0.0)),
+            long_prompt_ratio=float(header.get("long_prompt_ratio", 0.0)),
+            long_prompt_len=int(header.get("long_prompt_len", 2048)),
+            vocab_limit=int(header.get("vocab_limit", 4096)),
+        )
+    missing = [key for key in HEADER_KEYS if key not in header]
+    if missing:
+        raise ValueError(f"트레이스 머리말에 키가 없다: {missing}")
+    if header.get("generator") != GENERATOR or header.get("version") != VERSION:
+        raise ValueError(
+            f"트레이스 생성기/버전이 다르다: {header.get('generator')!r} v{header.get('version')!r}"
+        )
+    doc = _make_ch08_trace(
+        int(header["seed"]), float(header["rate"]), str(header["len_dist"]),
+        n=int(header["n"]), prompt_len=int(header["prompt_len"]),
     )
+    return {"header": dict(header), "requests": doc["requests"]}

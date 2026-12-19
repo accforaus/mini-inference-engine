@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "generator": "sim/make_vectors.py",
+  "tolerance": {
+    "abs": 1e-12,
+    "rel": 1e-12
+  },
+  "cases": [
+    {
+      "name": "waste-equal",
+      "case": "static_waste_rate",
+      "input": {
+        "lengths": [
+          32,
+          32,
+          32
+        ]
+      },
+      "expected": {
+        "waste_rate": 0.0
+      }
+    },
+    {
+      "name": "waste-mixed",
+      "case": "static_waste_rate",
+      "input": {
+        "lengths": [
+          8,
+          24,
+          40
+        ]
+      },
+      "expected": {
+        "waste_rate": 0.4
+      }
+    },
+    {
+      "name": "waste-single",
+      "case": "static_waste_rate",
+      "input": {
+        "lengths": [
+          7
+        ]
+      },
+      "expected": {
+        "waste_rate": 0.0
+      }
+    },
+    {
+      "name": "latency-n4",
+      "case": "summarize_latency",
+      "input": {
+        "samples": [
+          10.0,
+          20.0,
+          30.0,
+          40.0
+        ]
+      },
+      "expected": {
+        "n": 4,
+        "p50": 25.0,
+        "p95": 40.0
+      }
+    },
+    {
+      "name": "latency-n1",
+      "case": "summarize_latency",
+      "input": {
+        "samples": [
+          3.5
+        ]
+      },
+      "expected": {
+        "n": 1,
+        "p50": 3.5,
+        "p95": 3.5
+      }
+    },
+    {
+      "name": "simulate-static-b2",
+      "case": "simulate_static",
+      "input": {
+        "requests": [
+          {
+            "id": 0,
+            "arrival": 0.0,
+            "output_len": 1
+          },
+          {
+            "id": 1,
+            "arrival": 0.0,
+            "output_len": 4
+          },
+          {
+            "id": 2,
+            "arrival": 0.0,
+            "output_len": 2
+          }
+        ],
+        "max_batch": 2,
+        "step_cost": 1.0
+      },
+      "expected": {
+        "makespan": 6.0,
+        "requests": [
+          {
+            "id": 0,
+            "arrival": 0.0,
+            "start": 0.0,
+            "finish": 1.0
+          },
+          {
+            "id": 1,
+            "arrival": 0.0,
+            "start": 0.0,
+            "finish": 4.0
+          },
+          {
+            "id": 2,
+            "arrival": 0.0,
+            "start": 4.0,
+            "finish": 6.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "simulate-continuous-b2",
+      "case": "simulate_continuous",
+      "input": {
+        "requests": [
+          {
+            "id": 0,
+            "arrival": 0.0,
+            "output_len": 1
+          },
+          {
+            "id": 1,
+            "arrival": 0.0,
+            "output_len": 4
+          },
+          {
+            "id": 2,
+            "arrival": 0.0,
+            "output_len": 2
+          }
+        ],
+        "max_batch": 2,
+        "step_cost": 1.0
+      },
+      "expected": {
+        "makespan": 4.0,
+        "requests": [
+          {
+            "id": 0,
+            "arrival": 0.0,
+            "start": 0.0,
+            "finish": 1.0
+          },
+          {
+            "id": 1,
+            "arrival": 0.0,
+            "start": 0.0,
+            "finish": 4.0
+          },
+          {
+            "id": 2,
+            "arrival": 0.0,
+            "start": 1.0,
+            "finish": 3.0
+          }
+        ]
+      }
+    }
+  ]
+}

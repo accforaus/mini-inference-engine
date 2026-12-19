@@ -1974,6 +1974,30 @@ def _cmd_flops(args: argparse.Namespace) -> int:
 def _cmd_trace_make(args: argparse.Namespace) -> int:
     from bench.workload import make_trace, write_trace
 
+    ch08_options = (args.rate, args.len_dist, args.prompt_len)
+    if any(value is not None for value in ch08_options):
+        rate = 2.0 if args.rate is None else args.rate
+        len_dist = "lognormal" if args.len_dist is None else args.len_dist
+        prompt_len = 8 if args.prompt_len is None else args.prompt_len
+        if rate <= 0:
+            args.parser.error(f"--rate는 양수여야 하다: {rate}")
+        if args.n < 1:
+            args.parser.error(f"--n은 1 이상이어야 하다: {args.n}")
+        if prompt_len < 1:
+            args.parser.error(f"--prompt-len은 1 이상이어야 하다: {prompt_len}")
+        if not 0 <= args.seed <= 0xFFFFFFFF:
+            args.parser.error(f"--seed는 0~2^32-1이어야 하다: {args.seed}")
+        try:
+            trace = make_trace(args.seed, rate, len_dist, n=args.n, prompt_len=prompt_len)
+            write_trace(args.out, trace)
+        except (OSError, TypeError, ValueError) as error:
+            args.parser.error(str(error))
+        lengths = [row["output_len"] for row in trace["requests"]]
+        print(f"trace: {args.out}")
+        print(f"requests: {len(lengths)}")
+        print(f"mean_output_len: {sum(lengths) / len(lengths):.3f}")
+        return 0
+
     if not 0.0 <= args.shared_prefix_ratio <= 1.0:
         args.parser.error(f"--shared-prefix-ratio는 0~1 사이여야 하다: {args.shared_prefix_ratio}")
     if not 0.0 <= args.long_prompt_ratio <= 1.0:
@@ -2017,12 +2041,109 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve_ch08(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_serve_ch08_impl(args)
+
+
+def _cmd_serve_ch08_impl(args: argparse.Namespace) -> int:
+    import torch
+
+    from bench.workload import load_trace
+    from mie.engine.offline import replay_offline
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler, StaticScheduler
+
+    if args.dtype is None:
+        args.dtype = "fp32"
+    if args.device is None:
+        args.device = "cpu"
+    if not args.offline:
+        args.parser.error("지금은 --offline만 지원한다")
+    if args.trace is None:
+        args.parser.error("--offline에는 --trace가 필요하다")
+    max_batch = 8 if args.max_batch is None else args.max_batch
+    if max_batch < 1:
+        args.parser.error(f"--max-batch는 1 이상이어야 하다(받은 것: {max_batch})")
+    if args.table_out is not None:
+        try:
+            report.table_path(args.table_out)
+        except ValueError as error:
+            print(f"오류: {error}", file=sys.stderr)
+            return 1
+    try:
+        document = load_trace(args.trace)
+        rows = document.get("requests", document.get("rows"))
+        if rows is None:
+            raise ValueError("트레이스에 requests 또는 rows가 없다")
+        requests = [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in rows
+        ]
+    except (OSError, TypeError, ValueError) as error:
+        args.parser.error(f"트레이스를 읽을 수 없다: {error}")
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
+    try:
+        model, _cfg, _tokenizer = _load_engine_and_tokenizer(
+            args.model, args.dtype, args.device
+        )
+    except Exception as error:
+        args.parser.error(f"모델을 읽을 수 없다: {error}")
+    meta = thread_metadata(args.threads)
+    scheduler_cls = StaticScheduler if args.scheduler == "static" else ContinuousScheduler
+    scheduler = scheduler_cls(max_batch)
+    try:
+        result = replay_offline(model, requests, scheduler)
+    except (TypeError, ValueError, RuntimeError) as error:
+        args.parser.error(str(error))
+
+    for row in result["requests"]:
+        print(
+            f"req={row['id']} arrival={row['arrival']:.6f} start={row['start']:.6f} "
+            f"first_token={row['first_token']:.6f} finish={row['finish']:.6f} "
+            f"e2e={row['e2e']:.6f} ttft={row['ttft']:.6f} tokens={row['tokens']}"
+        )
+    summary = result["summary"]
+    keys = (
+        "n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
+        "p95_ttft_s", "utilization", "iterations",
+    )
+    print("\t".join(keys))
+    print("\t".join(str(summary[key]) for key in keys))
+    if args.table_out is not None:
+        columns = [{"name": "scheduler"}] + [
+            {"name": key} for key in
+            ("time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization")
+        ]
+        rows = [[args.scheduler] + [
+            summary[key] for key in
+            ("time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization")
+        ]]
+        try:
+            report.write_table(args.table_out, columns, rows, meta)
+        except (OSError, ValueError) as error:
+            print(f"오류: {error}", file=sys.stderr)
+            return 1
+    output = dict(summary)
+    output["meta"] = meta
+    print(json.dumps(output, ensure_ascii=False))
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.offline == args.http:
         args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
     if args.offline:
-        # ch09는 KV 예산과 블록 크기로 연속·paged 재생을 요청한다. ch10은
-        # prefix cache·chunked prefill 옵션을 사용하고 ch16은 --http를 사용한다.
+        # ch08은 scheduler·max-batch로 정적·연속 배칭을 선택한다. ch09는 KV
+        # 예산과 블록 크기로 재생하고 ch10은 prefix cache·chunked prefill을 사용한다.
+        if args.scheduler is not None or args.max_batch is not None:
+            return _cmd_serve_ch08(args)
         if args.kv_budget is not None or args.step_latency or args.block_size is not None:
             return _cmd_serve_ch09(args)
         return _cmd_serve_offline(args)
@@ -2468,6 +2589,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = trace_sub.add_parser("make", help="의사 난수 트레이스 만들기(JSONL)", allow_abbrev=False)
     p.add_argument("--seed", type=int, default=0, help="의사 난수 시드")
     p.add_argument("--n", type=int, default=64, help="요청 수")
+    p.add_argument("--rate", type=float, default=None, help="ch08 도착률 req/s")
+    p.add_argument("--len-dist", choices=["fixed", "narrow", "lognormal", "wide"], default=None,
+                   help="ch08 출력 길이 분포")
+    p.add_argument("--prompt-len", type=int, default=None, help="ch08 프롬프트 토큰 수")
     p.add_argument("--prompt-tokens", type=int, default=128, help="짧은 요청의 프롬프트 토큰 수")
     p.add_argument("--output-len", type=int, default=32, help="요청별 출력 토큰 수")
     p.add_argument("--shared-prefix-ratio", type=float, default=0.0,
@@ -2491,6 +2616,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="바인드할 주소(기본 127.0.0.1)")
     p.add_argument("--port", type=int, default=8000, help="포트(기본 8000)")
     p.add_argument("--trace", default=None, help="JSONL 트레이스 경로(--offline에 필요)")
+    p.add_argument("--scheduler", choices=["static", "continuous"], default=None,
+                   help="ch08 정적·연속 배칭 선택")
+    p.add_argument("--max-batch", type=int, default=None,
+                   help="ch08 최대 배치 크기(기본값 8)")
     p.add_argument("--kv", choices=["paged", "contiguous"], default="paged",
                    help="KV 캐시 방식. ch09는 contiguous·paged를 사용하고 ch10은 paged만 지원한다")
     p.add_argument("--prefix-cache", action="store_true",

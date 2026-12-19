@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch09", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch06", "ch07", "ch08", "ch09", "ch10", "ch11", "ch13", "ch14", "ch15", "ch16")
 NO_TAG = "태그 전"
 
 
@@ -200,6 +200,12 @@ README_ROW_COMMANDS = {
         "mie kv-sim --scenario fork --samples 4",
         "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
     ],
+    "ch08": [
+        "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+        "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -291,6 +297,12 @@ README_ONLY = [
     "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
     # ch09 pytest는 CI 2단계 전체 pytest가 이미 돌린다.
     "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
+    # ch08 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
+    # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 세 시험 파일을 이미 돌린다).
+    "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+    "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
 ]
 CI_ONLY = [
     # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는

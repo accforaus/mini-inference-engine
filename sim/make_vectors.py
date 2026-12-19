@@ -19,6 +19,7 @@ from mie.sampling import (
 from sim import memory_budget
 from sim.attention_matrix import apply_causal_mask, attention_output, group_kv_heads, scaled_dot_scores, softmax_rows
 from sim.constrained_decoding import ALLOWED_CASES, MASK_CASES, allowed_case, mask_case
+from sim.batching import simulate_continuous, simulate_static, static_waste_rate, summarize_latency
 from sim.kv_cache import kv_breakdown, kv_bytes_per_token, max_context_for_budget
 from sim.kv_eviction import apply_sink_window, apply_window, block_indexes, heavy_hitter_scores
 from sim.prng import Mulberry32
@@ -431,6 +432,48 @@ def _kv_eviction_cases() -> list[dict]:
             },
         })
     return cases
+
+
+def _batching_cases() -> list[dict]:
+    """sim/batching.py의 기준 계산 사례. 난수 부하는 벡터에 넣지 않는다."""
+    cases: list[dict] = []
+    for name, lengths in [
+        ("waste-equal", [32, 32, 32]),
+        ("waste-mixed", [8, 24, 40]),
+        ("waste-single", [7]),
+    ]:
+        cases.append({
+            "name": name,
+            "case": "static_waste_rate",
+            "input": {"lengths": lengths},
+            "expected": {"waste_rate": static_waste_rate(lengths)},
+        })
+    for name, samples in [
+        ("latency-n4", [10.0, 20.0, 30.0, 40.0]),
+        ("latency-n1", [3.5]),
+    ]:
+        cases.append({
+            "name": name,
+            "case": "summarize_latency",
+            "input": {"samples": samples},
+            "expected": summarize_latency(samples),
+        })
+    requests = [
+        {"id": 0, "arrival": 0.0, "output_len": 1},
+        {"id": 1, "arrival": 0.0, "output_len": 4},
+        {"id": 2, "arrival": 0.0, "output_len": 2},
+    ]
+    for name, fn, case in [
+        ("simulate-static-b2", simulate_static, "simulate_static"),
+        ("simulate-continuous-b2", simulate_continuous, "simulate_continuous"),
+    ]:
+        inp = {"requests": requests, "max_batch": 2, "step_cost": 1.0}
+        cases.append({
+            "name": name,
+            "case": case,
+            "input": inp,
+            "expected": fn(requests, max_batch=2, step_cost=1.0),
+        })
     return cases
 
 
@@ -507,6 +550,7 @@ def build() -> dict[str, str]:
         "memory_budget.json": _dump(_doc(_memory_budget_cases())),
         "rope.json": _dump(_doc(_rope_cases(), FLOAT_TOLERANCE)),
         "kv_eviction.json": _dump(_doc(_kv_eviction_cases())),
+        "batching.json": _dump(_doc(_batching_cases(), FLOAT_TOLERANCE)),
     }
 
 
