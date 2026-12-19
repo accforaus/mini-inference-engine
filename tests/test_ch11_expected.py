@@ -61,8 +61,8 @@ def test_invalid_inputs_raise():
 def test_speedup_formula_and_boundaries():
     # α=1, c=1: (γ+1)/(γ+1) = 1. 검증이 공짜가 아니면 이득은 1을 넘지 않는다.
     assert speedup_estimate(1.0, 4, 1.0) == pytest.approx(1.0)
-    # α=0: 초안은 완전히 틀린다. 매 검증 1토큰, 비용 (0·c+1)=1 → 1.
-    assert speedup_estimate(0.0, 4, 0.5) == pytest.approx(1.0)
+    # α=0: 초안은 완전히 틀린다. 매 검증 1토큰, 비용 γc+1 = 3 → 1/3(기준선보다 느리다).
+    assert speedup_estimate(0.0, 4, 0.5) == pytest.approx(1.0 / 3.0)
     got = speedup_estimate(0.8, 4, 0.1)
     want = (1 - 0.8 ** 5) / (0.2 * (4 * 0.1 + 1))
     assert got == pytest.approx(want, rel=1e-12)

@@ -140,11 +140,12 @@ def test_draft_probabilities_temperature_scaling():
 
 def test_residual_distribution_sums_to_one():
     r = residual_distribution(P, Q)
-    assert float(r.sum()) == pytest.approx(1.0, rel=1e-12)
+    # float32 나눗셈의 반올림 오차(1e-7 규모)를 둔다: 합과 정규화는 float32로 끝난다.
+    assert float(r.sum()) == pytest.approx(1.0, rel=1e-6)
     assert torch.all(r >= 0)
     # max(0, p-q): p > q인 원소만 남는다.
     want = torch.clamp(P - Q, min=0.0)
-    assert torch.allclose(r, want / want.sum(), atol=1e-12)
+    assert torch.allclose(r, want / want.sum(), atol=1e-6)
 
 
 def test_residual_distribution_empty_raises():

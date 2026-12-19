@@ -79,9 +79,10 @@ def accept_reject(
 
     draft_tokens가 비어 있으면 ([], None)을 돌려준다.
     """
-    if len(p_rows) != len(q_rows) or len(p_rows) != len(draft_tokens):
-        raise ValueError(
-            f"행 개수 불일치: p {len(p_rows)}, q {len(q_rows)}, draft {len(draft_tokens)}")
+    if len(p_rows) != len(q_rows):
+        raise ValueError(f"행 개수 불일치: p {len(p_rows)}, q {len(q_rows)}")
+    if draft_tokens and len(p_rows) != len(draft_tokens):
+        raise ValueError(f"행 개수 불일치: draft {len(draft_tokens)}")
     accepted: list[int] = []
     for i, (p, q, d) in enumerate(zip(p_rows, q_rows, draft_tokens)):
         _check_prob_vector(p, f"p[{i}]")

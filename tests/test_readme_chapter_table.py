@@ -132,9 +132,9 @@ README_ROW_COMMANDS = {
         "pytest tests/ -k ch04",
     ],
     "ch11": [
-        "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
-        "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --temperature 1 --seed 0 --gamma 2,4,8 --stats",
-        "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
+        "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
+        "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
+        "pytest tests/ -k ch11",
     ],
 }
 
@@ -161,9 +161,10 @@ CI_STEP4_COMMANDS = [
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
     # ch11: 투기적 디코딩 greedy 생성, γ별 수용률 표, pytest.
-    "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
-    "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --temperature 1 --seed 0 --gamma 2,4,8 --stats",
-    "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
+    # README 행은 300자 제한이라 모델 키와 pytest tests/ -k ch11(ch04 관례)로 줄인다.
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
+    "pytest tests/ -k ch11",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.

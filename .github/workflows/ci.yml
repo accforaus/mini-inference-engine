@@ -124,8 +124,8 @@ jobs:
           # ch04 실습 4단계: ch04 시험.
           run uv run pytest tests/ -k ch04
           # ch11 실습 1단계: greedy 투기적 생성. 토큰열은 --draft-model 없는 실행과 같다.
-          run uv run mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats
-          # ch11 실습 2단계: 온도 1, γ별 수용률 표.
-          run uv run mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --temperature 1 --seed 0 --gamma 2,4,8 --stats
+          run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats
+          # ch11 실습 2단계: 온도 1, γ별 수용률 표(--seed 0은 기본값이라 생략).
+          run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats
           # ch11 실습 4단계: ch11 시험.
-          run uv run pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py
+          run uv run pytest tests/ -k ch11

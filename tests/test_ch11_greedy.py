@@ -111,8 +111,10 @@ def test_same_model_draft_accepts_everything():
         )
     assert result.acceptance == 1.0
     assert result.proposed == result.accepted
-    # 매 라운드 γ개 제안 + bonus 1개 = γ+1토큰.
-    assert result.tokens_per_verify == pytest.approx(5.0)
+    # 12토큰 = 라운드 3개(4+bonus, 4+bonus, 4). 마지막 라운드는 max_new_tokens에
+    # 딱 도달해 bonus를 뽑지 않는다: 검증당 토큰 수 = 12/3 = 4.0.
+    assert result.rounds == 3
+    assert result.tokens_per_verify == pytest.approx(4.0)
 
 
 def test_sampling_run_produces_valid_stats():
@@ -188,9 +190,10 @@ def test_truncate_restores_previous_prefix():
     for impl in ("cat", "prealloc"):
         cache = ContiguousKVCache(CFG, batch=1, dtype=torch.float32, impl=impl,
                                   max_seq=32 if impl == "prealloc" else None)
-        for layer in range(CFG.num_hidden_layers):
-            cache.append(layer, k0, v0)
-            cache.append(layer, k1, v1)
+        # append 규약: 한 단계에서 레이어 0부터 순서대로 한 번씩. 단계는 k0, k1.
+        for k, v in ((k0, v0), (k1, v1)):
+            for layer in range(CFG.num_hidden_layers):
+                cache.append(layer, k, v)
         assert cache.seq_len == 6, impl
         cache.truncate(4)
         assert cache.seq_len == 4, impl
