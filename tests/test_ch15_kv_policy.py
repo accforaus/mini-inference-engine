@@ -347,7 +347,7 @@ def test_kv_record_command_crosses_window_and_measures_eviction():
     by_id = {record["id"]: record for record in records}
     assert by_id["ch15-kv-bytes-policy-smollm2-135m-cpu"]["command"] == (
         "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 "
-        "--max-new-tokens 63 --prompt synthetic --json"
+        "--max-new-tokens 63 --json"
     )
 
 

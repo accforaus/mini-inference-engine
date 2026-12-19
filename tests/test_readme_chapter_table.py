@@ -133,7 +133,7 @@ README_ROW_COMMANDS = {
     ],
     "ch15": [
         "mie eval passkey --lengths 64,128",
-        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --prompt synthetic --json",
+        "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
         "mie eval ppl --lengths 32,64",
         "pytest tests/ -k ch15",
     ],
@@ -163,7 +163,7 @@ CI_STEP4_COMMANDS = [
     "pytest tests/ -k ch04",
     # ch15: 합성 passkey, KV 정책 생성, 정책별 퍼플렉서티, ch15 시험.
     "mie eval passkey --lengths 64,128",
-    "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --prompt synthetic --json",
+    "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
     "mie eval ppl --lengths 32,64",
     "pytest tests/ -k ch15",
 ]
