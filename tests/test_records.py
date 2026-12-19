@@ -28,7 +28,8 @@ RECORDS_TOML = ROOT / "bench" / "records.toml"
 KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
-# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개). 총 33개.
+# 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
+# 시리즈 문서 ch11 레코드 표 6개. 총 39개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -63,6 +64,12 @@ MEMO_IDS = [
     "ch04-cache-impl-latency-smollm2-135m-cpu",
     "ch04-kv-alloc-delta-qwen3-8b-gpu",
     "ch04-step-latency-qwen3-8b-cache-gpu",
+    "ch11-distribution-test-cpu",
+    "ch11-acceptance-smollm2-360m-135m-cpu",
+    "ch11-tokens-per-verify-smollm2-360m-135m-cpu",
+    "ch11-expected-tokens-model",
+    "ch11-speedup-smollm2-360m-135m-cpu",
+    "ch11-speedup-vs-batch-qwen3-8b-gpu",
 ]
 
 
@@ -157,7 +164,7 @@ def _parse_memo_fixture():
             section = line[3:].strip()
             prev_columns = None
             continue
-        if not line.startswith("| `ch0"):
+        if not line.startswith("| `ch"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         rid = cells[0].strip().strip("`")

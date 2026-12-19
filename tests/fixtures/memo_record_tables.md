@@ -82,6 +82,17 @@
 | `ch04-kv-alloc-delta-qwen3-8b-gpu` | measured | 스칼라 + `stats` | B | `python bench/run_ch04_alloc_delta.py --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq <n> --warmup 3 --repeat 30 --json`(6.2절) | 04-2(미측정) |
 | `ch04-step-latency-qwen3-8b-cache-gpu` | measured | 표 | 위 지연 표와 같은 열(`mode` 포함) | `mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-new-tokens 64 --timing --cache-impl prealloc --warmup 3 --repeat 30 --table-out step_latency.json` | 04-3(미측정) |
 
+## series 01 문서 ch11 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch11-distribution-test-cpu` | measured | 표 레코드(S14). 카이제곱 통계량과 p값 | CPU |
+| `ch11-acceptance-smollm2-360m-135m-cpu` | measured | 표 레코드(S14). γ·온도별 수용률 | CPU |
+| `ch11-tokens-per-verify-smollm2-360m-135m-cpu` | measured | 표 레코드(S14). 검증당 토큰 수 | CPU |
+| `ch11-expected-tokens-model` | computed | 표 레코드(S14). 측정 수용률을 넣은 기대값 | 계산 |
+| `ch11-speedup-smollm2-360m-135m-cpu` | measured | 표 레코드(S14). tokens/s 비 | CPU |
+| `ch11-speedup-vs-batch-qwen3-8b-gpu` | measured | 표 레코드(S14). 배치별 속도 향상 | **GPU** |
+
 ## 메모가 kind를 주지 않는 id
 
 아래 세 id는 설계 메모 3.6·4.6·5.4절에 「책 확장안 신규」로 적혀 있지만 어떤

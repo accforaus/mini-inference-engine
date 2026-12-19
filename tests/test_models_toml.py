@@ -33,3 +33,14 @@ def test_qwen3_0_6b_pinned_config_only():
     assert m["license"] == "apache-2.0"
     assert m["gated"] is False
     assert m["config_only"] is True
+
+
+def test_smollm2_360m_pinned():
+    # ch11 투기적 디코딩의 대상 모델. 가중치를 받으므로 config_only를 두지 않는다.
+    doc = tomllib.loads((ROOT / "models.toml").read_text())
+    m = doc["models"]["smollm2-360m"]
+    assert m["repo"] == "HuggingFaceTB/SmolLM2-360M"
+    assert m["revision"] == "f8027fd0eaeea54caa13c31d31b9fdc459c38b49"
+    assert m["license"] == "apache-2.0"
+    assert m["gated"] is False
+    assert "config_only" not in m
