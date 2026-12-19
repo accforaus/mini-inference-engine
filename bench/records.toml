@@ -284,3 +284,61 @@ command = "mie generate --model Qwen/Qwen3-8B --device cuda --dtype bf16 --max-n
 unit = "ms"
 columns = ["position", "mode", "n", "median", "p95"]
 note = "실측(GPU). CPU 지연 표와 같은 열이고 mode를 포함한다. 명령은 메모 6.6절 그대로다(F86에서 mie generate에 --device가 생겼다)."
+
+# --- ch09 (series 01 문서 ch09 레코드 표) ---
+
+[[record]]
+id = "ch09-waste-contig-vs-paged-model"
+kind = "computed"
+command = "mie kv-sim --scenario waste --samples 4 --length 8 --max-length 16 --current-length 4 --block-size 4 --table-out ch09_waste_model.json"
+unit = "token"
+columns = ["samples", "length", "max_length", "current_length", "reserved", "internal", "external", "paged_internal"]
+note = "계산. 기존 waste 시나리오로 연속 할당의 reserved·internal·external과 paged 마지막 블록 내부 빈칸을 같은 표에서 낸다. samples는 같은 길이를 반복한 수이며, 길이 분포 스윕의 측정값은 만들지 않는다."
+
+[[record]]
+id = "ch09-max-concurrency-smollm2-135m-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB --table-out ch09_max_concurrency.json"
+unit = "request"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(CPU) 진입점. 연속 할당에서 같은 KV 예산의 최대 동시 요청 수를 요약 표로 낸다. paged 비교는 README의 paged 명령으로 같은 예산에서 반복한다."
+
+[[record]]
+id = "ch09-waste-vs-blocksize-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --table-out ch09_waste_blocksize.json"
+unit = "token"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(CPU) 진입점. paged 블록 크기 16에서 낭비 분류를 요약 표로 낸다. 다른 블록 크기는 --block-size를 바꾼 같은 명령으로 반복해 측정한다."
+
+[[record]]
+id = "ch09-step-latency-vs-blocksize-smollm2-135m-cpu"
+kind = "measured"
+command = "없음"
+unit = "s"
+columns = []
+note = "명령 없음. 현재 CLI는 블록 크기별 위치 단계 지연 표와 스윕을 제공하지 않는다. serve의 요청 수준 지연을 대신 쓰지 않고 측정값도 만들지 않는다."
+
+[[record]]
+id = "ch09-cow-blocks-cpu"
+kind = "measured"
+command = "mie kv-sim --scenario fork --samples 4 --table-out ch09_cow_blocks.json"
+unit = "block"
+columns = ["event", "sample", "block_table", "refcount", "free_blocks"]
+note = "시뮬레이터 fork 표를 진입점으로 쓴다. 샘플 수별 공유 블록 표와 참조 횟수를 보여 주며, 실제 모델 샘플링의 측정값은 만들지 않는다."
+
+[[record]]
+id = "ch09-serving-paged-qwen3-8b-gpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --model Qwen/Qwen3-8B --device cuda --dtype bf16 --table-out ch09_serving_paged_gpu.json"
+unit = "req/s"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
+note = "실측(GPU) 진입점. paged Qwen3-8B를 GPU에서 실행한 요약 표를 낸다. 빈 GPU 조건에서 한 번 돌리고 CPU로 대체하지 않는다."
+
+[[record]]
+id = "ch09-sim-example-illustrative"
+kind = "illustrative"
+command = "mie kv-sim --scenario fork --samples 4 --table-out ch09_sim_example.json"
+unit = "block"
+columns = ["event", "sample", "block_table", "refcount", "free_blocks"]
+note = "설명용 fork 시나리오. 기본 블록 표와 참조 횟수를 표 JSON으로 낸다. 녹화나 측정값 생성은 이 레코드에 포함하지 않는다."
