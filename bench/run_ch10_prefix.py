@@ -22,6 +22,8 @@ import json
 import sys
 from pathlib import Path
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
+
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX_TRACE = ROOT / "bench" / "traces" / "ch10-prefix.jsonl"
 
@@ -39,7 +41,6 @@ def _load_model(args):
     import torch
 
     from mie.config import ModelConfig
-    from mie.generate import CPU_THREADS
     from mie.model.transformer import Transformer
     from mie.models import snapshot
     from mie.weights import load_weights
@@ -48,8 +49,6 @@ def _load_model(args):
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
               file=sys.stderr)
         sys.exit(1)
-    if args.device == "cpu":
-        torch.set_num_threads(CPU_THREADS)
     path = snapshot(args.model)
     cfg = ModelConfig.from_hf(path)
     dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
@@ -84,47 +83,50 @@ def _emit(table: dict, table_out: str | None) -> None:
     if table_out:
         from mie.report import write_table
 
-        write_table(table_out, table["columns"], table["rows"])
+        write_table(table_out, table["columns"], table["rows"], table.get("meta"))
     else:
         print(json.dumps(table, ensure_ascii=False, indent=2))
 
 
 def _hit_rate(args) -> int:
-    import torch
+    with pinned_threads(args.threads):
+        from mie.engine.paged_serve import DEFAULT_BLOCK_SIZE, serve_offline
 
-    from mie.engine.paged_serve import DEFAULT_BLOCK_SIZE, serve_offline
-
-    model, cfg, dtype = _load_model(args)
-    trace = _prefix_trace()
-    results = serve_offline(model, cfg, trace, prefix_cache=True,
-                            dtype=dtype, device=args.device)
-    hit_tokens = sum(r.hit_blocks for r in results) * DEFAULT_BLOCK_SIZE
-    prompt_tokens = sum(r.prompt_len for r in results)
-    hit_rate = hit_tokens / prompt_tokens
+        model, cfg, dtype = _load_model(args)
+        trace = _prefix_trace()
+        results = serve_offline(model, cfg, trace, prefix_cache=True,
+                                dtype=dtype, device=args.device)
+        hit_tokens = sum(r.hit_blocks for r in results) * DEFAULT_BLOCK_SIZE
+        prompt_tokens = sum(r.prompt_len for r in results)
+        hit_rate = hit_tokens / prompt_tokens
+        meta = thread_metadata(args.threads)
     print(json.dumps({"hit_rate": hit_rate,
                       "hit_blocks": sum(r.hit_blocks for r in results),
-                      "prompt_tokens": prompt_tokens}, ensure_ascii=False))
+                      "prompt_tokens": prompt_tokens,
+                      "meta": meta}, ensure_ascii=False))
     return 0
 
 
 def _ttft_sweep(args) -> int:
-    from bench.workload import make_trace
-    from mie.engine.paged_serve import percentile, serve_offline
+    with pinned_threads(args.threads):
+        from bench.workload import make_trace
+        from mie.engine.paged_serve import percentile, serve_offline
 
-    model, cfg, dtype = _load_model(args)
-    columns = [
-        {"name": "shared_prefix_ratio"},
-        {"name": "ttft_p50_s", "unit": "s"},
-        {"name": "ttft_p95_s", "unit": "s"},
-    ]
-    rows = []
-    for ratio in SWEEP_RATIOS:
-        trace = make_trace(seed=0, n=SWEEP_N, shared_prefix_ratio=ratio)
-        results = serve_offline(model, cfg, trace, prefix_cache=True,
-                                dtype=dtype, device=args.device)
-        ttfts = [r.ttft_s for r in results]
-        rows.append([ratio, percentile(ttfts, 50), percentile(ttfts, 95)])
-    _emit({"columns": columns, "rows": rows}, args.table_out)
+        model, cfg, dtype = _load_model(args)
+        columns = [
+            {"name": "shared_prefix_ratio"},
+            {"name": "ttft_p50_s", "unit": "s"},
+            {"name": "ttft_p95_s", "unit": "s"},
+        ]
+        rows = []
+        for ratio in SWEEP_RATIOS:
+            trace = make_trace(seed=0, n=SWEEP_N, shared_prefix_ratio=ratio)
+            results = serve_offline(model, cfg, trace, prefix_cache=True,
+                                    dtype=dtype, device=args.device)
+            ttfts = [r.ttft_s for r in results]
+            rows.append([ratio, percentile(ttfts, 50), percentile(ttfts, 95)])
+        meta = thread_metadata(args.threads)
+    _emit({"columns": columns, "rows": rows, "meta": meta}, args.table_out)
     return 0
 
 
@@ -135,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     parser.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     args = parser.parse_args(argv)
 
