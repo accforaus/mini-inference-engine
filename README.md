@@ -19,6 +19,9 @@ kclee.dev 연재 01(LLM 추론)의 lab 저장소입니다. 챕터 태그가 생�
 | 태그 전 | ch03 CPU와 GPU 연산 구조 | `mie env`<br>`mie bench bandwidth --quick`<br>`mie bench gemm --sweep --size-mode llc --quick`<br>`pytest tests/test_ch03_cost.py tests/test_ch03_harness.py` | `recordings/ch03-hardware.tape` |
 | 태그 전 | ch04 KV 캐시 구현 | `mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16`<br>`mie generate --cache --report-kv`<br>`EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json`<br>`pytest tests/ -k ch04` | `recordings/ch04-cache-timing.tape` |
 | 태그 전 | ch05 P/D | `mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1`<br>`mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128`<br>`pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py` | `recordings/ch05-p.tape` |
+| 태그 전 | ch10 prefix 적중 | `mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl`<br>`mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache` | `recordings/ch10-prefix-cache.tape` |
+| 태그 전 | ch10 chunked prefill | `mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl`<br>`mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256` | `recordings/ch10-chunked-prefill.tape` |
+| 태그 전 | ch10 시험 | `pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py` | `recordings/ch10-chunked-prefill.tape` |
 
 `mie generate --device cpu|cuda`는 모델·캐시·입력 텐서의 장치를 고릅니다(기본 `cpu`). `cuda`인데 CUDA를 못 쓰면 CPU로 바꾸지 않고 이유 한 줄과 0이 아닌 종료 코드로 끝냅니다.
 

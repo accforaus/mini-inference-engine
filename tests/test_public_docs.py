@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", "out"}
 SKIP_FILES = {"uv.lock"}
-TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".tape", ".txt", ".cfg", ""}
+TEXT_SUFFIXES = {".py", ".md", ".toml", ".yml", ".yaml", ".sh", ".json", ".tape", ".txt", ".cfg", ".jsonl", ""}
 # Dockerfile, Dockerfile.rec 처럼 확장자 대신 이름으로 고르는 파일
 TEXT_NAME_PREFIXES = ("Dockerfile",)
 

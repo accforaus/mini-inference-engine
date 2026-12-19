@@ -689,6 +689,118 @@ def _cmd_flops(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_trace_make(args: argparse.Namespace) -> int:
+    from bench.workload import make_trace, write_trace
+
+    if not 0.0 <= args.shared_prefix_ratio <= 1.0:
+        args.parser.error(f"--shared-prefix-ratio는 0~1 사이여야 하다: {args.shared_prefix_ratio}")
+    if not 0.0 <= args.long_prompt_ratio <= 1.0:
+        args.parser.error(f"--long-prompt-ratio는 0~1 사이여야 하다: {args.long_prompt_ratio}")
+    if args.shared_prefix_ratio + args.long_prompt_ratio > 1.0 + 1e-12:
+        args.parser.error("--shared-prefix-ratio와 --long-prompt-ratio의 합은 1을 넘을 수 없다")
+    if args.n < 1:
+        args.parser.error(f"--n은 1 이상이어야 하다: {args.n}")
+    if args.prompt_tokens < 1:
+        args.parser.error(f"--prompt-tokens는 1 이상이어야 하다: {args.prompt_tokens}")
+    if args.output_len < 1:
+        args.parser.error(f"--output-len은 1 이상이어야 하다: {args.output_len}")
+    if args.long_prompt_len < 1:
+        args.parser.error(f"--long-prompt-len은 1 이상이어야 하다: {args.long_prompt_len}")
+    if args.vocab_limit < 1:
+        args.parser.error(f"--vocab-limit은 1 이상이어야 하다: {args.vocab_limit}")
+    if not 0 <= args.seed <= 0xFFFFFFFF:
+        args.parser.error(f"--seed는 0~2^32-1이어야 하다: {args.seed}")
+
+    trace = make_trace(seed=args.seed, n=args.n, prompt_tokens=args.prompt_tokens,
+                       output_len=args.output_len,
+                       shared_prefix_ratio=args.shared_prefix_ratio,
+                       long_prompt_ratio=args.long_prompt_ratio,
+                       long_prompt_len=args.long_prompt_len,
+                       vocab_limit=args.vocab_limit)
+    try:
+        write_trace(trace, args.out)
+    except OSError as exc:
+        args.parser.error(f"--out {args.out}에 쓸 수 없다: {exc}")
+
+    header = trace["header"]
+    shared_len = int(header["shared_prefix_ratio"] * header["prompt_tokens"])
+    longs = [r for r in trace["rows"] if r["long"]]
+    print(f"트레이스: {args.out}")
+    print(f"요청 {len(trace['rows'])}개, 프롬프트 {header['prompt_tokens']}토큰, "
+          f"출력 {header['output_len']}토큰, 시드 {header['seed']}")
+    if shared_len:
+        print(f"공통 앞부분: 비율 {header['shared_prefix_ratio']}, 앞 {shared_len}토큰")
+    if longs:
+        print(f"긴 프롬프트: {len(longs)}개, 길이 {len(longs[0]['prompt_ids'])}토큰")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import torch
+
+    from bench.workload import load_trace
+    from mie.engine.paged_serve import (DEFAULT_BLOCK_SIZE, percentile,
+                                        serve_offline)
+    from mie.generate import CPU_THREADS
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        # 조용히 CPU에서 잰 값이 GPU 레코드가 되지 않게 한다: CPU로 바꾸지 않고 끝낸다.
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
+    if not args.offline:
+        args.parser.error("ch10 라벨은 오프라인 재생(--offline)만 지원한다(HTTP 서빙은 ch12)")
+    if args.kv == "contiguous":
+        args.parser.error("--kv contiguous는 ch09(연속 할당 서빙) 구현이 필요해서 ch10 라벨에 없다")
+    if args.chunked_prefill and args.token_budget is None:
+        args.parser.error("--chunked-prefill에는 --token-budget이 필요하다")
+    if not args.chunked_prefill and args.token_budget is not None:
+        args.parser.error("--token-budget은 --chunked-prefill과 함께만 쓴다")
+    if args.token_budget is not None and args.token_budget < 1:
+        args.parser.error(f"--token-budget은 1 이상이어야 하다: {args.token_budget}")
+
+    path = Path(args.trace)
+    if not path.is_file():
+        args.parser.error(f"--trace 파일을 찾을 수 없다: {args.trace}")
+    try:
+        trace = load_trace(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        args.parser.error(f"--trace를 트레이스로 읽을 수 없다: {exc}")
+
+    if args.device == "cpu":
+        torch.set_num_threads(CPU_THREADS)
+    torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
+    model, cfg, _tokenizer = _load_engine_and_tokenizer(
+        args.model, args.dtype, device=args.device)
+
+    results = serve_offline(model, cfg, trace,
+                            prefix_cache=args.prefix_cache,
+                            chunked_prefill=args.chunked_prefill,
+                            token_budget=args.token_budget,
+                            dtype=torch_dtype, device=args.device)
+
+    for r in results:
+        tag = "긴 프롬프트" if r.long else "요청"
+        print(f"{tag} {r.id}: 적중 블록 {r.hit_blocks}개, TTFT {r.ttft_s:.3f}s, "
+              f"출력 {len(r.output_ids)}토큰")
+    ttfts = [r.ttft_s for r in results]
+    hit_blocks = sum(r.hit_blocks for r in results)
+    prompt_tokens = sum(r.prompt_len for r in results)
+    hit_rate = hit_blocks * DEFAULT_BLOCK_SIZE / prompt_tokens
+    print(f"요약: 요청 {len(results)}개, 적중률 {hit_rate:.3f} "
+          f"(적중 블록 {hit_blocks}개), TTFT p50 {percentile(ttfts, 50):.3f}s, "
+          f"p95 {percentile(ttfts, 95):.3f}s")
+    longs = [r for r in results if r.long]
+    if longs:
+        long_ttft = [r.ttft_s for r in longs]
+        other_itl = [x for r in results if not r.long for x in r.itl_s]
+        print(f"요약: 긴 프롬프트 {len(longs)}개 TTFT p50 "
+              f"{percentile(long_ttft, 50):.3f}s, p95 {percentile(long_ttft, 95):.3f}s")
+        if other_itl:
+            print(f"요약: 다른 요청 p95 ITL {percentile(other_itl, 95):.3f}s")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     # F81 C3: 모든 파서에서 접두 축약을 끈다. 옵션 이름이 다른 옵션의 접두가 되어도
     # 축약으로 통과하면 안 된다(README·CI·시험의 옵션 이름이 그대로 실행되게 한다).
@@ -846,6 +958,41 @@ def build_parser() -> argparse.ArgumentParser:
                    help="쉼표로 끊은 온도 목록. 기본값은 SAMPLING_EXAMPLE_TEMPERATURES(0.5,1,2)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_sampling_example, parser=p)
+
+    p = sub.add_parser("trace", help="오프라인 서빙 트레이스 도구(ch10)", allow_abbrev=False)
+    trace_sub = p.add_subparsers(dest="trace_command", required=True)
+    p = trace_sub.add_parser("make", help="의사 난수 트레이스 만들기(JSONL)", allow_abbrev=False)
+    p.add_argument("--seed", type=int, default=0, help="의사 난수 시드")
+    p.add_argument("--n", type=int, default=64, help="요청 수")
+    p.add_argument("--prompt-tokens", type=int, default=128, help="짧은 요청의 프롬프트 토큰 수")
+    p.add_argument("--output-len", type=int, default=32, help="요청별 출력 토큰 수")
+    p.add_argument("--shared-prefix-ratio", type=float, default=0.0,
+                   help="모든 요청이 공유하는 앞부분 비율(0~1)")
+    p.add_argument("--long-prompt-ratio", type=float, default=0.0,
+                   help="긴 프롬프트 요청 비율(1/ratio 주기의 요청)")
+    p.add_argument("--long-prompt-len", type=int, default=2048, help="긴 프롬프트의 토큰 수")
+    p.add_argument("--vocab-limit", type=int, default=4096, help="의사 토큰 id 상한(1 이상)")
+    p.add_argument("--out", required=True,
+                   help="JSONL 출력 경로(상위 폴더는 만들지 않는다: 없으면 종료 코드 2)")
+    p.set_defaults(func=_cmd_trace_make, parser=p)
+
+    p = sub.add_parser("serve", help="트레이스 오프라인 서빙(ch10: prefix cache, chunked prefill)",
+                       allow_abbrev=False)
+    p.add_argument("--offline", action="store_true",
+                   help="오프라인 트레이스 재생(HTTP 없음). ch10 라벨은 이 재생만 지원한다")
+    p.add_argument("--trace", required=True, help="JSONL 트레이스 경로")
+    p.add_argument("--kv", choices=["paged", "contiguous"], default="paged",
+                   help="KV 캐시 방식. contiguous는 ch09 의존이라 ch10 라벨에서 종료 코드 2로 막는다")
+    p.add_argument("--prefix-cache", action="store_true",
+                   help="공통 앞부분 블록 재사용(ch10 prefix cache)")
+    p.add_argument("--chunked-prefill", action="store_true",
+                   help="긴 prefill을 토큰 예산 조각으로 나누다(ch10)")
+    p.add_argument("--token-budget", type=int, default=None,
+                   help="단계당 토큰 예산(--chunked-prefill과 함께 써야 한다)")
+    p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
+    p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.set_defaults(func=_cmd_serve, parser=p)
     return parser
 
 
