@@ -151,49 +151,77 @@ class PagedKVCache:
         """블록 표를 설정한다. 일반 ID 목록은 할당기 소유 참조도 등록한다."""
         old_table = self._table_obj
         old_managed = self._managed_ids
+        old_allocator = self._allocator
         if isinstance(block_ids, BlockTable):
-            if block_ids.allocator is not self._allocator:
-                self._allocator = block_ids.allocator
-                if self._allocator.num_blocks != self.num_blocks \
-                        or self._allocator.block_size != self.block_size:
-                    raise ValueError("블록 표와 캐시의 할당기가 다르다")
+            next_allocator = block_ids.allocator
+            if next_allocator.num_blocks != self.num_blocks \
+                    or next_allocator.block_size != self.block_size:
+                raise ValueError("블록 표와 캐시의 할당기가 다르다")
             ids = block_ids.block_ids
             new_table = block_ids
             new_len = block_ids.seq_len if start_len is None else start_len
         else:
+            next_allocator = old_allocator
             ids = list(block_ids)
             new_table = None
             new_len = 0 if start_len is None else start_len
         for bid in ids:
-            self._allocator._check(bid)
+            next_allocator._check(bid)
         if len(set(ids)) != len(ids):
             raise ValueError(f"블록 표에 중복이 있다: {ids}")
         if type(new_len) is not int or not 0 <= new_len <= len(ids) * self.block_size:
             raise ValueError("start_len이 블록 표 용량을 넘는다")
 
-        # 이전 일반 ID 목록의 소유 참조를 먼저 반환한다. BlockTable은 표 스스로
-        # 참조를 관리하므로 여기서는 해제하지 않는다.
-        if old_table is None and old_managed:
-            for bid in old_managed:
-                self._allocator.release(bid)
-        elif old_table is not None and old_table is not new_table:
-            old_table.free()
+        old_refs = (old_table.block_ids if old_table is not None
+                    else list(old_managed))
+        old_ref_allocator = (old_table.allocator if old_table is not None
+                             else old_allocator)
+        same_table = old_table is not None and old_table is new_table
+        old_table_ids = old_table.block_ids if old_table is not None else []
+        old_table_len = old_table.seq_len if old_table is not None else 0
 
-        if new_table is None:
-            managed: list[int] = []
-            try:
+        allocators = []
+        for allocator in (old_allocator, old_ref_allocator, next_allocator):
+            if all(allocator is not item for item in allocators):
+                allocators.append(allocator)
+        snapshots = [
+            (allocator, allocator.refcounts, allocator.free_blocks,
+             tuple(allocator._in_free))
+            for allocator in allocators
+        ]
+        preserved = set(old_refs) if new_table is None \
+            and old_ref_allocator is next_allocator else set()
+        try:
+            if new_table is None:
                 for bid in ids:
-                    # free 블록은 이 캐시가 새로 차지하고, 이미 할당된 블록은
-                    # 호출자가 소유권을 넘긴 것으로 본다.
-                    if self._allocator.is_free(bid):
-                        self._allocator.use(bid)
-                    managed.append(bid)
-            except Exception:
-                for bid in reversed(managed):
-                    self._allocator.release(bid)
-                raise
+                    if bid in preserved:
+                        continue
+                    # 겹치는 블록은 기존 참조를 유지하고 새 블록만 획득한다.
+                    if next_allocator.is_free(bid):
+                        next_allocator.use(bid)
+            if not same_table:
+                for bid in old_refs:
+                    if new_table is not None or bid not in ids:
+                        old_ref_allocator.release(bid)
+                if old_table is not None:
+                    old_table._block_ids.clear()
+                    old_table._length = 0
+        except Exception:
+            for allocator, refcounts, free, in_free in snapshots:
+                allocator._refcount[:] = refcounts
+                allocator._free.clear()
+                allocator._free.extend(free)
+                allocator._in_free[:] = in_free
+            if old_table is not None and not same_table:
+                old_table._block_ids[:] = old_table_ids
+                old_table._length = old_table_len
+            raise
+
+        self._allocator = next_allocator
+        if new_table is None:
+            self._table_obj = None
             self._table = list(ids)
-            self._managed_ids = managed
+            self._managed_ids = list(ids)
         else:
             self._table_obj = new_table
             self._table = new_table._block_ids
