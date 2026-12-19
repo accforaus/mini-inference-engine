@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from sim.batching import (
     LENGTH_DISTS,
     generate_workload,
@@ -30,6 +31,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--prompt-len", type=int, default=8)
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--table-out", default=None,
                    help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     return p
@@ -66,13 +69,11 @@ def _load_model(args):
     import torch
 
     from mie.cli import _load_engine_and_tokenizer
-    from mie.generate import CPU_THREADS
 
     if args.device == "cuda" and not torch.cuda.is_available():
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
               file=sys.stderr)
         return None
-    torch.set_num_threads(CPU_THREADS)
     model, _cfg, _tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
     return model
 
@@ -218,20 +219,25 @@ def main(argv=None) -> int:
             print(f"오류: {e}", file=sys.stderr)
             return 1
     try:
-        if args.mode == "waste-model":
-            table = _waste_table(args)
-        else:
-            table = _serving_table(args)
-            if table is None:
-                return 1
+        with pinned_threads(args.threads):
+            if args.mode == "waste-model":
+                table = _waste_table(args)
+                meta = None
+            else:
+                table = _serving_table(args)
+                if table is None:
+                    return 1
+                meta = thread_metadata(args.threads)
     except (OSError, TypeError, ValueError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
+    if meta is not None:
+        table["meta"] = meta
     if args.table_out is not None:
         from mie import report
 
         try:
-            report.write_table(args.table_out, table["columns"], table["rows"])
+            report.write_table(args.table_out, table["columns"], table["rows"], meta)
         except ValueError as e:
             print(f"오류: {e}", file=sys.stderr)
             return 1

@@ -778,7 +778,7 @@ note = "설명용 fork 시나리오. 기본 블록 표와 참조 횟수를 표 J
 [[record]]
 id = "ch08-throughput-static-vs-cont-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode throughput --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --dtype fp32 --table-out ch08_throughput.json"
+command = "python bench/run_ch08_serving.py --mode throughput --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --table-out ch08_throughput.json"
 unit = "req/s"
 columns = ["scheduler", "time_s", "throughput_req_s", "utilization"]
 note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 처리량과 장비 사용률을 낸다."
@@ -786,7 +786,7 @@ note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 처리량과 
 [[record]]
 id = "ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode latency --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --dtype fp32 --table-out ch08_latency.json"
+command = "python bench/run_ch08_serving.py --mode latency --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --table-out ch08_latency.json"
 unit = "s"
 columns = ["scheduler", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s"]
 note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 지연 분위수."
@@ -794,7 +794,7 @@ note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 지연 분위
 [[record]]
 id = "ch08-variance-sweep-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode variance-sweep --model smollm2-135m --seed 0 --rate 2 --n 24 --max-batch 8 --dtype fp32 --table-out ch08_variance.json"
+command = "python bench/run_ch08_serving.py --mode variance-sweep --model smollm2-135m --seed 0 --rate 2 --n 24 --max-batch 8 --threads 4 --dtype fp32 --table-out ch08_variance.json"
 unit = "req/s"
 columns = ["len_dist", "scheduler", "throughput_req_s", "p95_e2e_s"]
 note = "실측(CPU). 출력 길이 분포(fixed, narrow, lognormal, wide)를 바꿔 가며 두 스케줄러를 비교한다."
@@ -802,7 +802,7 @@ note = "실측(CPU). 출력 길이 분포(fixed, narrow, lognormal, wide)를 바
 [[record]]
 id = "ch08-serving-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode compare --model qwen3-8b --trace bench/traces/ch08.jsonl --max-batch 4 --dtype bf16 --device cuda --table-out ch08_gpu.json"
+command = "python bench/run_ch08_serving.py --mode compare --model qwen3-8b --trace bench/traces/ch08.jsonl --max-batch 4 --threads 4 --dtype bf16 --device cuda --table-out ch08_gpu.json"
 unit = "req/s"
 columns = ["scheduler", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization"]
 note = "실측(GPU). 같은 트레이스 재생을 GPU에서 두 스케줄러로 비교한다."
@@ -810,7 +810,7 @@ note = "실측(GPU). 같은 트레이스 재생을 GPU에서 두 스케줄러로
 [[record]]
 id = "ch08-static-waste-model"
 kind = "computed"
-command = "python bench/run_ch08_serving.py --mode waste-model --seed 0 --rate 2 --n 64 --len-dist lognormal --table-out ch08_waste_model.json"
+command = "python bench/run_ch08_serving.py --mode waste-model --seed 0 --rate 2 --n 64 --len-dist lognormal --threads 4 --table-out ch08_waste_model.json"
 unit = "ratio"
 columns = ["batch_size", "mean_output_len", "max_output_len", "waste_rate"]
 note = "계산. 정적 배칭 낭비율 1 - sum(n_i)/(B * max(n_i))을 부하와 배치 크기에 대해 낸다."
