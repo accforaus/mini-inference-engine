@@ -301,7 +301,7 @@ kind = "measured"
 command = "mie eval passkey --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --json"
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
-note = "새로 작성한 합성 토큰열에서 길이와 위치 스케일별 정답률을 실측한다. yarn은 개관용 스케일이다."
+note = "합성 passkey 프롬프트에서 생성 텍스트의 첫 정수를 정답과 비교해 길이와 위치 스케일별 정답률을 실측한다. yarn은 개관용 스케일이다."
 
 [[record]]
 id = "ch15-ppl-vs-length-smollm2-135m-cpu"
@@ -314,10 +314,10 @@ note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책
 [[record]]
 id = "ch15-kv-bytes-policy-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 8 --prompt synthetic --json"
+command = "mie generate --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --prompt synthetic --json"
 unit = "B"
 columns = ["policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"]
-note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다."
+note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다. seq_len=64가 window=16보다 커서 축출을 확인한다."
 
 [[record]]
 id = "ch15-passkey-policy-smollm2-135m-cpu"
@@ -325,4 +325,4 @@ kind = "measured"
 command = "mie eval passkey --lengths 64,128 --rope-scaling none --kv-policy full,window,sink-window --window 16 --sinks 2 --cases 2 --original-context 32 --json"
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
-note = "같은 합성 passkey 입력을 KV 정책별로 실측한다."
+note = "같은 합성 passkey 프롬프트와 첫 정수 판정을 KV 정책별로 실측한다."

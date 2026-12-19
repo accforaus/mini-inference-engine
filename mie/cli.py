@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -426,8 +427,42 @@ def _make_policy_cache(cfg, model, args, policy: str, *, device: str,
     )
 
 
+def _passkey_ids(tokenizer, length: int, case: int) -> list[int]:
+    key = 7351 + case
+    prefix = f"The pass key is {key}. Remember it. "
+    suffix = "What is the pass key?"
+    filler = "synthetic context "
+    ids = tokenizer.encode(prefix + suffix)
+    if not ids:
+        raise ValueError("passkey 프롬프트를 토큰화한 결과가 비어 있다")
+    if len(ids) > length:
+        raise ValueError(f"passkey 길이 {length}은 프롬프트 기본 길이 {len(ids)}보다 짧다")
+
+    max_repeats = length - len(ids)
+    repeats = 0
+    while repeats < max_repeats:
+        candidate = tokenizer.encode(prefix + filler * (repeats + 1) + suffix)
+        if len(candidate) > length:
+            break
+        repeats += 1
+        ids = candidate
+
+    padding = length - len(ids)
+    if padding:
+        suffix_ids = tokenizer.encode(" " + suffix)
+        pad_ids = tokenizer.encode(" ")
+        if not suffix_ids or not pad_ids or ids[-len(suffix_ids):] != suffix_ids:
+            raise ValueError("passkey 프롬프트를 지정 길이로 패딩할 수 없다")
+        ids = ids[:-len(suffix_ids)] + [pad_ids[0]] * padding + suffix_ids
+    if len(ids) != length:
+        raise ValueError(f"passkey 프롬프트 길이가 {length}과 다르다: {len(ids)}")
+    return ids
+
+
 def _synthetic_ids(tokenizer, length: int, case: int = 0, kind: str = "passkey") -> tuple[list[int], int]:
-    """외부 고정 텍스트 없이 만드는 왕복 가능한 합성 토큰열과 정답 토큰."""
+    """passkey 프롬프트 또는 ppl용 합성 토큰열과 정답을 만든다."""
+    if kind == "passkey":
+        return _passkey_ids(tokenizer, length, case), 7351 + case
     base = tokenizer.encode(f"synthetic {kind} passkey {7351 + case}")
     if not base:
         raise ValueError("합성 입력을 토큰화한 결과가 비어 있다")
@@ -465,7 +500,10 @@ def _cmd_eval_passkey(args: argparse.Namespace) -> int:
                 for policy in policies:
                     correct = 0
                     for case in range(args.cases):
-                        ids, target = _synthetic_ids(tokenizer, length, case)
+                        try:
+                            ids, target = _synthetic_ids(tokenizer, length, case)
+                        except ValueError as e:
+                            args.parser.error(str(e))
                         cache = _make_policy_cache(
                             cfg, model, args, policy, device=args.device,
                             rope_scaling=scaling,
@@ -474,15 +512,16 @@ def _cmd_eval_passkey(args: argparse.Namespace) -> int:
                         )
                         result = generate(
                             model.forward,
-                            ids[:-1],
-                            max_new_tokens=1,
+                            ids,
+                            max_new_tokens=32,
                             sampling=SamplingConfig(temperature=0.0, seed=case),
                             eos_id=None,
                             mode="cat",
                             cache=cache,
                             device=args.device,
                         )
-                        correct += int(result.new_ids[0] == target)
+                        match = re.search(r"[-+]?\d+", tokenizer.decode(result.new_ids))
+                        correct += int(match is not None and int(match.group(0)) == target)
                     rows.append({
                         "length": length,
                         "rope_scaling": scaling,
