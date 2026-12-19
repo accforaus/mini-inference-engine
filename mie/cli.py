@@ -404,6 +404,17 @@ def _cmd_tokenize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_gamma_list(text: str, parser: argparse.ArgumentParser) -> list[int]:
+    """--gamma의 쉼표 목록을 정수로 정리한다. 1 미만의 값이나 깨진 목록은 오류다."""
+    try:
+        gammas = [int(part.strip()) for part in text.split(",")]
+    except ValueError:
+        parser.error(f"--gamma는 쉼표로 끊은 정수 목록이어야 하다: {text!r}")
+    if any(gamma < 1 for gamma in gammas):
+        parser.error(f"--gamma는 1 이상의 정수만 받다: {text!r}")
+    return gammas
+
+
 def _resolve_generate_modes(args: argparse.Namespace) -> list[str]:
     """--cache/--no-cache/--cache-impl을 판 목록으로 정리한다. 잘못된 조합은 오류다."""
     if args.cache and args.no_cache:
@@ -456,6 +467,59 @@ def _load_engine_and_tokenizer(name: str, dtype_name: str, device: str = "cpu"):
     return model, cfg, Tokenizer.from_pretrained(path)
 
 
+def _run_spec_generate(args: argparse.Namespace, prompt: str, gammas: list[int]) -> int:
+    """투기적 디코딩 생성(ch11). γ마다 한 번 돌리고 통지를 낸 뒤 끝에 통계를 출력한다.
+
+    초안·대상 쌍은 우리 엔진(KV 캐시)으로 읽고 토크나이저가 같은지 확인한다.
+    캐시는 spec_generate가 내부에서 관리하므로 여기서는 prealloc 판을 새로 만들어 넘긴다.
+    """
+    import torch
+
+    from mie.kv.contiguous import ContiguousKVCache
+    from mie.spec.spec_engine import spec_generate
+
+    torch_dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
+    model, cfg, tokenizer = _load_engine_and_tokenizer(args.model, args.dtype, args.device)
+    draft_model, draft_cfg, draft_tokenizer = _load_engine_and_tokenizer(
+        args.draft_model, args.dtype, args.device)
+    # 흔한 함정(실무 트랙 체크리스트): 토크나이저가 다른 쌍, vocab_size가 다른 쌍.
+    if draft_cfg.vocab_size != cfg.vocab_size:
+        print(f"토크나이저가 다르다: 대상 vocab {cfg.vocab_size}, "
+              f"초안 vocab {draft_cfg.vocab_size}", file=sys.stderr)
+        return 1
+    prompt_ids = tokenizer.encode(prompt)
+    if draft_tokenizer.encode(prompt) != prompt_ids:
+        print("프롬프트의 토큰 인코딩이 대상·초안 사이에서 다르다", file=sys.stderr)
+        return 1
+
+    results = []
+    for gamma in gammas:
+        max_seq = len(prompt_ids) + args.max_new_tokens + gamma + 2
+        target_cache = ContiguousKVCache(cfg, batch=1, dtype=torch_dtype, impl="prealloc",
+                                         max_seq=max_seq, device=args.device)
+        draft_cache = ContiguousKVCache(draft_cfg, batch=1, dtype=torch_dtype, impl="prealloc",
+                                        max_seq=max_seq, device=args.device)
+        result = spec_generate(
+            model, target_cache, draft_model, draft_cache, prompt_ids,
+            gamma=gamma, temperature=args.temperature, seed=args.seed,
+            max_new_tokens=args.max_new_tokens, eos_id=tokenizer.eos_id,
+            device=args.device,
+        )
+        results.append((gamma, result))
+        if args.show_ids:
+            for token_id, text in zip(result.new_ids, tokenizer.token_strings(result.new_ids)):
+                print(f"{token_id}\t{text!r}")
+            print(f"new_tokens: {len(result.new_ids)}")
+        else:
+            print(tokenizer.decode(result.new_ids))
+    if args.stats:
+        print("gamma  acceptance  tokens_per_verify  tokens_per_s")
+        for gamma, result in results:
+            print(f"{gamma:<6} {result.acceptance:<12.4f} "
+                  f"{result.tokens_per_verify:<18.4f} {result.tokens_per_s:.4f}")
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     import torch
 
@@ -476,6 +540,33 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         args.parser.error(
             "--engine hf는 캐시 없는 생성(mode none)만 받다. "
             "--timing·--report-kv·캐시 판(cat/prealloc)은 우리 엔진(mie)으로 돈다")
+    # ch11 투기적 디코딩 인자는 모델 읽기 전에 검증한다(실패 경로 시험은 모델을 받지 않는다).
+    spec_gammas: list[int] = []
+    if args.draft_model is not None:
+        if args.engine == "hf":
+            args.parser.error(
+                "--draft-model은 우리 엔진(KV 캐시)의 초안·검증 루프가 필요하다. "
+                "--engine hf와 함께 쓸 수 없다")
+        if args.top_k is not None or args.top_p is not None:
+            args.parser.error(
+                "--draft-model은 --top-k·--top-p를 받지 않는다. "
+                "분포 보존은 양쪽이 같은 온도의 분포를 볼 때 성립한다")
+        if args.temperature < 0:
+            args.parser.error(f"--draft-model에는 온도가 0 이상이어야 하다: {args.temperature}")
+        if args.gamma is None:
+            args.parser.error("--draft-model에는 --gamma가 필요하다")
+        spec_gammas = _parse_gamma_list(args.gamma, args.parser)
+        if modes != ["none"]:
+            args.parser.error(
+                "--draft-model은 캐시를 엔진 안에서 관리한다. "
+                "--cache·--no-cache·--cache-impl과 함께 쓸 수 없다")
+        if args.timing or args.report_kv or args.interleave:
+            args.parser.error("--draft-model은 --timing·--report-kv·--interleave를 받지 않는다")
+    else:
+        if args.gamma is not None:
+            args.parser.error("--gamma에는 --draft-model이 필요하다")
+        if args.stats:
+            args.parser.error("--stats에는 --draft-model이 필요하다")
     torch.set_num_threads(CPU_THREADS)
     prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
     sampling = SamplingConfig(
@@ -534,6 +625,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
                         [{"name": "seq", "unit": "token"}, {"name": "nbytes", "unit": "B"}],
                         [[seq, nbytes] for seq, nbytes in result.kv_report])
         return 0
+
+    if spec_gammas:
+        # ch11: 투기적 디코딩 경로. --draft-model이 있으면 항상 여기 탄다.
+        return _run_spec_generate(args, prompt, spec_gammas)
 
     if modes == ["none"]:
         if args.engine == "mie":
@@ -935,6 +1030,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--show-ids", action="store_true",
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")
+    p.add_argument("--draft-model", default=None,
+                   help="투기적 디코딩(ch11)의 초안 모델. models.toml 키 또는 repo 이름. "
+                        "--gamma와 함께 쓰며, 우리 엔진(KV 캐시)으로 돈다")
+    p.add_argument("--gamma", default=None,
+                   help="추측 길이. 1 이상의 정수 쉼표 목록(예: 2,4,8). --draft-model과 함께 쓴다")
+    p.add_argument("--stats", action="store_true",
+                   help="생성 문장 끝에 γ별 수용률·검증당 토큰 수·tokens/s 표를 낸다. "
+                        "--draft-model과 함께 쓴다")
     p.set_defaults(func=_cmd_generate, parser=p)
 
     p = sub.add_parser("attn-dump", help="한 레이어·한 Q 헤드의 어텐션 가중치 표(행 합 1)를 토큰×토큰으로 출력한다", allow_abbrev=False)

@@ -107,6 +107,57 @@ ROOFLINE_CASES = [
 ]
 
 
+# ch11 투기적 디코딩 시뮬레이터 case. 경계: α=0, α=1 극한, γ=0.
+# simulate는 Mulberry32(seed)에서 난수를 쓰므로 시드와 rounds를 입력에 넣는다.
+SPEC_EXPECTED_CASES = [
+    ("expected-alpha-0", 0.0, 4),
+    ("expected-alpha-1", 1.0, 4),
+    ("expected-gamma-0", 0.7, 0),
+    ("expected-mid", 0.5, 1),
+    ("expected-high-alpha", 0.8, 4),
+    ("expected-near-one", 0.99, 7),
+]
+SPEC_SPEEDUP_CASES = [
+    ("speedup-no-gain-c1", 1.0, 4, 1.0),
+    ("speedup-alpha-0", 0.0, 4, 0.5),
+    ("speedup-typical", 0.8, 4, 0.1),
+    ("speedup-cpu-pair", 0.5, 2, 0.05),
+]
+SPEC_SIMULATE_CASES = [
+    ("simulate-low-alpha", 20261219, 0.2, 4, 10000),
+    ("simulate-mid-alpha", 20261219, 0.5, 4, 10000),
+    ("simulate-high-alpha", 20261219, 0.8, 4, 10000),
+    ("simulate-alpha-0", 7, 0.0, 4, 100),
+    ("simulate-alpha-1", 7, 1.0, 4, 100),
+]
+
+
+def _spec_decode_doc() -> dict:
+    from sim.spec_decode import expected_tokens_per_step, simulate_acceptance, speedup_estimate
+
+    cases = []
+    for name, alpha, gamma in SPEC_EXPECTED_CASES:
+        cases.append({
+            "name": name,
+            "input": {"alpha": alpha, "gamma": gamma},
+            "expected": {"tokens_per_verify": expected_tokens_per_step(alpha, gamma)},
+        })
+    for name, alpha, gamma, c in SPEC_SPEEDUP_CASES:
+        cases.append({
+            "name": name,
+            "input": {"alpha": alpha, "gamma": gamma, "c": c},
+            "expected": {"speedup": speedup_estimate(alpha, gamma, c)},
+        })
+    for name, seed, alpha, gamma, rounds in SPEC_SIMULATE_CASES:
+        cases.append({
+            "name": name,
+            "input": {"seed": seed, "alpha": alpha, "gamma": gamma, "rounds": rounds},
+            "expected": {"tokens_per_verify": simulate_acceptance(seed, alpha, gamma, rounds)},
+        })
+    # 실수 대조라 기본 FLOAT_TOLERANCE를 쓴다.
+    return _doc(cases, FLOAT_TOLERANCE)
+
+
 def _dump(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
@@ -276,6 +327,7 @@ def build() -> dict[str, str]:
             [_attn_case(name, h, h_kv, seq, dim) for name, h, h_kv, seq, dim in ATTN_CASES],
             ATTN_TOL,
         )),
+        "spec_decode.json": _dump(_spec_decode_doc()),
     }
 
 

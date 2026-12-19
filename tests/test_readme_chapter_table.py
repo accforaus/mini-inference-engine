@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch10")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch10", "ch11")
 NO_TAG = "태그 전"
 
 
@@ -152,6 +152,11 @@ README_ROW_COMMANDS = {
         "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
         "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
     ],
+    "ch11": [
+        "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
+        "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
+        "pytest tests/ -k ch11",
+    ],
 }
 
 CI_STEP4_COMMANDS = [
@@ -176,6 +181,11 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch11: 투기적 디코딩 greedy 생성, γ별 수용률 표, pytest.
+    # README 행은 300자 제한이라 모델 키와 pytest tests/ -k ch11(ch04 관례)로 줄인다.
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
+    "pytest tests/ -k ch11",
 ]
 
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.

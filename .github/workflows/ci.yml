@@ -45,6 +45,10 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
             -v "$HOME/.cache/huggingface:/hf" mie:ci \
             uv run python -c "from mie.models import snapshot; print(snapshot('smollm2-135m'))"
+          # ch11: 투기적 디코딩의 대상 모델. CI도 ch11 태그부터 360M을 받는다.
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
+            -v "$HOME/.cache/huggingface:/hf" mie:ci \
+            uv run python -c "from mie.models import snapshot; print(snapshot('smollm2-360m'))"
 
       - name: 2. pytest (not gpu)
         run: |
@@ -119,3 +123,9 @@ jobs:
           run env EVIDENCE_TABLE_DIR=/tmp uv run mie generate --no-cache --timing --table-out step_latency.json
           # ch04 실습 4단계: ch04 시험.
           run uv run pytest tests/ -k ch04
+          # ch11 실습 1단계: greedy 투기적 생성. 토큰열은 --draft-model 없는 실행과 같다.
+          run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats
+          # ch11 실습 2단계: 온도 1, γ별 수용률 표(--seed 0은 기본값이라 생략).
+          run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats
+          # ch11 실습 4단계: ch11 시험.
+          run uv run pytest tests/ -k ch11

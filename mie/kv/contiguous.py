@@ -124,6 +124,24 @@ class ContiguousKVCache:
             return self._k[layer][:, :, :self._len], self._v[layer][:, :, :self._len]
         return self._k[layer], self._v[layer]
 
+    def truncate(self, seq_len: int) -> None:
+        """캐시를 seq_len 토큰까지 되긴다(ch11 투기적 디코딩의 되감기).
+
+        거절이 나면 검증 때 늘어난 초안 토큰의 K, V를 버리고 replacement
+        위치로 되돌려야 한다. prealloc은 길이만 줄이고, cat은 저장 텐스를
+        잘라 복사한다. seq_len이 현재 길이보다 크거나 0 미만이면 오류다.
+        """
+        if seq_len < 0 or seq_len > self.seq_len:
+            raise ValueError(
+                f"되길 수 없는 길이: {seq_len} (현재 {self.seq_len})")
+        if self.impl == "prealloc":
+            self._len = seq_len
+            return
+        for layer in range(self.cfg.num_hidden_layers):
+            if self._k[layer] is not None:
+                self._k[layer] = self._k[layer][:, :, :seq_len]
+                self._v[layer] = self._v[layer][:, :, :seq_len]
+
     @property
     def seq_len(self) -> int:
         """저장된 토큰 수(캐시에 들어 있는 위치 수)."""

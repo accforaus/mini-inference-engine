@@ -399,3 +399,54 @@ command = "python bench/run_ch10_chunked.py --mode compare --model qwen3-8b --dt
 unit = "s"
 columns = ["config", "itl_p95_s", "ttft_long_p50_s", "ttft_long_p95_s"]
 note = "실측(GPU). 같은 실험을 GPU에서 chunked prefill 켜기·끄기로 비교한다."
+# --- ch11 (시리즈 문서 ch11 레코드 표, 티켓 F146) ---
+# 측정값 자체는 kb 글 티켓에서 채운다. 여기서는 명령이 돌고 결과 JSON이 나오는 것까지.
+# CPU 레코드는 스크립트 안에서 torch.set_num_threads(4)로 스레드 수를 고정한다.
+
+[[record]]
+id = "ch11-distribution-test-cpu"
+kind = "measured"
+command = "pytest tests/test_ch11_distribution.py -k test_spec_output_matches_target_distribution -s"
+unit = "chi2"
+columns = ["chi2", "p_value"]
+note = "시험 기반 진입점. 수용-거절 결과 분포 = 대상 분포 카이제곱 검정(자유도 3, seed 고정). -s가 chi2·p_value JSON 줄을 출력한다."
+
+[[record]]
+id = "ch11-acceptance-smollm2-360m-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+unit = "ratio"
+columns = ["gamma", "temperature", "acceptance"]
+note = "실측. γ·온도별 수용률(수용 토큰/제안 토큰). 초안 SmolLM2-135M, 대상 SmolLM2-360M."
+
+[[record]]
+id = "ch11-tokens-per-verify-smollm2-360m-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+unit = "token"
+columns = ["gamma", "temperature", "tokens_per_verify"]
+note = "실측. 검증당 생성 토큰 수. ch11-expected-tokens-model의 기대값과 대조한다(H2)."
+
+[[record]]
+id = "ch11-expected-tokens-model"
+kind = "computed"
+command = "python bench/run_ch11_spec.py --expected --alpha 0.75 --gamma 4"
+unit = "token"
+columns = []
+note = "계산. (1-α^(γ+1))/(1-α). --alpha에 수용률 레코드의 측정값을 넣는다. α=1이면 극한값 γ+1."
+
+[[record]]
+id = "ch11-speedup-smollm2-360m-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+unit = "ratio"
+columns = ["gamma", "temperature", "speedup"]
+note = "실측. tokens/s 비(투기적/대상 단독 기준선). CPU에서는 초안 비용 비 c가 커서 이득이 없거나 손해일 수 있다."
+
+[[record]]
+id = "ch11-speedup-vs-batch-qwen3-8b-gpu"
+kind = "measured"
+command = "python bench/run_ch11_spec.py --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --device cuda --dtype bf16 --gammas 4 --temps 0 --json"
+unit = "ratio"
+columns = ["gamma", "temperature", "speedup"]
+note = "실측(GPU). 배치 1의 속도 향상. 배치별 비교(H3)는 배치 투기적 디코딩이 필요해 lab 범위 밖이다(보고서 질문 참조)."
