@@ -25,26 +25,24 @@ bf16은 시험으로 고정하지 않고 레코드로만 남긴다.
     uv run python bench/run_ch02_maxabs.py --dtype bf16 --threads 4 --layer-table
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 
-import torch
-
-from mie.config import ModelConfig
-from mie.generate import CPU_THREADS
-from mie.model.transformer import Transformer
-from mie.models import snapshot
-from mie.weights import load_weights
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 
 # 고정 입력. 어텐션·로짓 대조와 greedy 시작 문맥으로 쓴다(8토큰, vocab_size=49152 안).
 IDS = [1, 499, 29892, 3189, 492, 960, 29892, 311]
 
-DTYPES = {"fp32": torch.float32, "bf16": torch.bfloat16}
+DTYPES = ("fp32", "bf16")
 
 
 def _greedy_tokens(model_fn, ids: list[int], steps: int) -> list[int]:
     """KV 캐시 없이 매 단계 전체 문맥을 다시 실행하며 argmax 토큰을 steps개 뽑는다."""
+    import torch
+
     tokens = list(ids)
     out = []
     for _ in range(steps):
@@ -56,6 +54,8 @@ def _greedy_tokens(model_fn, ids: list[int], steps: int) -> list[int]:
 
 def _top2(row: torch.Tensor) -> dict:
     """한 위치 로짓의 상위 2개 토큰·값과 그 차이. 상위 두 값이 같으면 동점이다."""
+    import torch
+
     values, tokens = torch.topk(row.float(), 2)
     top1, top2 = float(values[0]), float(values[1])
     token_ids = [int(t) for t in tokens.tolist()]
@@ -78,6 +78,8 @@ def same_context_compare(
     단계 i의 문맥은 ids + reference_tokens[:i] 하나이고 양쪽 모델에 같은 문맥을 넣는다.
     첫 불일치 단계의 상위 2개 로짓·차이·동점 여부를 함께 낸다.
     """
+    import torch
+
     agree = 0
     first_mismatch = None
     with torch.no_grad():
@@ -159,9 +161,14 @@ def hidden_layer_error(ours_hidden: list[torch.Tensor], hf_hidden: list[torch.Te
 
 def run(dtype_name: str, steps: int, *, same_context: bool = False,
         layer_table: bool = False, threads: int | None = None) -> dict:
-    requested_threads = CPU_THREADS if threads is None else threads
-    torch.set_num_threads(requested_threads)
-    dtype = DTYPES[dtype_name]
+    import torch
+
+    from mie.config import ModelConfig
+    from mie.model.transformer import Transformer
+    from mie.models import snapshot
+    from mie.weights import load_weights
+
+    dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[dtype_name]
     path = snapshot("smollm2-135m")
     cfg = ModelConfig.from_hf(path)
     ours = Transformer(cfg, load_weights(path, cfg, dtype=dtype)).eval()
@@ -209,7 +216,7 @@ def run(dtype_name: str, steps: int, *, same_context: bool = False,
         result["layer_error"] = layer_info["layer_error"]
     if threads is not None:
         result["threads"] = {
-            "requested": requested_threads,
+            "requested": threads,
             "torch_threads": torch.get_num_threads(),
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
         }
@@ -224,12 +231,13 @@ def main() -> int:
                         help="기준 토큰열을 고정한 같은 문맥(teacher forcing) 비교를 낸다")
     parser.add_argument("--layer-table", action="store_true",
                         help="레이어별 hidden 오차 표(layer, max_abs, mean_abs)를 낸다")
-    parser.add_argument("--threads", type=int, default=None,
-                        help=f"CPU 스레드 수(기본 {CPU_THREADS}), 결과에 기록한다")
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args()
-    result = run(args.dtype, args.steps, same_context=args.same_context,
-                 layer_table=args.layer_table,
-                 threads=args.threads if args.threads is not None else None)
+    with pinned_threads(args.threads):
+        result = run(args.dtype, args.steps, same_context=args.same_context,
+                     layer_table=args.layer_table, threads=args.threads)
+        result["meta"] = thread_metadata(args.threads)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

@@ -16,14 +16,13 @@ import argparse
 import json
 import sys
 
-import torch
-
-from mie.generate import CPU_THREADS, ContiguousKVCache, generate, teacher_forced_logits
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.prompts import FIXED_PROMPT
-from mie.sampling import SamplingConfig
 
 
 def _load(name: str, dtype_name: str):
+    import torch
+
     from mie.config import ModelConfig
     from mie.model.transformer import Transformer
     from mie.models import snapshot
@@ -45,48 +44,57 @@ def main(argv=None) -> int:
     parser.add_argument("--teacher-forcing", action="store_true",
                         help="위치별 로짓 최대 절대 오차를 낸다")
     parser.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄을 낸다")
+    parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                        help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
 
-    torch.set_num_threads(CPU_THREADS)
-    cfg, model, tokenizer = _load(args.model, args.dtype)
-    prompt_ids = tokenizer.encode(FIXED_PROMPT)
-    greedy = SamplingConfig(temperature=0.0)
+    with pinned_threads(args.threads):
+        import torch
 
-    with torch.no_grad():
-        cache = ContiguousKVCache(cfg, batch=1, dtype=model.dtype, impl="prealloc",
-                                  max_seq=len(prompt_ids) + args.max_new_tokens)
-        cached = generate(model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-                          sampling=greedy, eos_id=None, mode="prealloc", cache=cache)
-        plain = generate(model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
-                         sampling=greedy, eos_id=None, mode="none")
+        from mie.generate import ContiguousKVCache, generate, teacher_forced_logits
+        from mie.sampling import SamplingConfig
 
-    identical = plain.new_ids == cached.new_ids
-    if not identical:
-        print(f"경고: greedy 토큰열이 판마다 다르다 none={plain.new_ids} prealloc={cached.new_ids}",
-              file=sys.stderr)
+        cfg, model, tokenizer = _load(args.model, args.dtype)
+        prompt_ids = tokenizer.encode(FIXED_PROMPT)
+        greedy = SamplingConfig(temperature=0.0)
 
-    if not args.teacher_forcing:
-        print(json.dumps({"greedy_tokens_identical": identical,
-                          "n_tokens": len(cached.new_ids)}, ensure_ascii=False))
-        return 0 if identical else 1
+        with torch.no_grad():
+            cache = ContiguousKVCache(cfg, batch=1, dtype=model.dtype, impl="prealloc",
+                                      max_seq=len(prompt_ids) + args.max_new_tokens)
+            cached = generate(model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+                              sampling=greedy, eos_id=None, mode="prealloc", cache=cache)
+            plain = generate(model.forward, prompt_ids, max_new_tokens=args.max_new_tokens,
+                             sampling=greedy, eos_id=None, mode="none")
 
-    ids = prompt_ids + cached.new_ids
-    with torch.no_grad():
-        logits_none = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="none")
-        logits_pre = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="prealloc")
-    if logits_none.shape != logits_pre.shape:
-        print(f"오류: 로짓 모양 불일치 {logits_none.shape} vs {logits_pre.shape}", file=sys.stderr)
-        return 1
-    max_abs = torch.max(torch.abs(logits_none - logits_pre)).item()
+        identical = plain.new_ids == cached.new_ids
+        if not identical:
+            print(f"경고: greedy 토큰열이 판마다 다르다 none={plain.new_ids} prealloc={cached.new_ids}",
+                  file=sys.stderr)
 
-    if args.json:
-        # 증거 수집 도구가 읽을 값은 마지막 줄 JSON의 value다(단위: logit).
-        print(json.dumps({"value": max_abs, "unit": "logit",
-                          "n_positions": logits_none.shape[0],
-                          "greedy_tokens_identical": identical}, ensure_ascii=False))
-    else:
-        print(f"teacher forcing 위치별 로짓 최대 절대 오차: {max_abs:.3e} (logit)")
-        print(f"위치 수: {logits_none.shape[0]}, greedy 토큰열 일치: {identical}")
+        if not args.teacher_forcing:
+            print(json.dumps({"greedy_tokens_identical": identical,
+                              "n_tokens": len(cached.new_ids),
+                              "meta": thread_metadata(args.threads)}, ensure_ascii=False))
+            return 0 if identical else 1
+
+        ids = prompt_ids + cached.new_ids
+        with torch.no_grad():
+            logits_none = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="none")
+            logits_pre = teacher_forced_logits(model, ids, prompt_len=len(prompt_ids), mode="prealloc")
+        if logits_none.shape != logits_pre.shape:
+            print(f"오류: 로짓 모양 불일치 {logits_none.shape} vs {logits_pre.shape}", file=sys.stderr)
+            return 1
+        max_abs = torch.max(torch.abs(logits_none - logits_pre)).item()
+
+        if args.json:
+            # 증거 수집 도구가 읽을 값은 마지막 줄 JSON의 value다(단위: logit).
+            print(json.dumps({"value": max_abs, "unit": "logit",
+                              "n_positions": logits_none.shape[0],
+                              "greedy_tokens_identical": identical,
+                              "meta": thread_metadata(args.threads)}, ensure_ascii=False))
+        else:
+            print(f"teacher forcing 위치별 로짓 최대 절대 오차: {max_abs:.3e} (logit)")
+            print(f"위치 수: {logits_none.shape[0]}, greedy 토큰열 일치: {identical}")
     return 0
 
 

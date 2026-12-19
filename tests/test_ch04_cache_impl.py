@@ -211,6 +211,15 @@ def test_cli_generate_timing_table_columns(tmp_path, monkeypatch):
     assert {row[1] for row in single["rows"]} == {"none"}
 
 
+def test_cli_generate_timing_records_thread_metadata(tmp_path, monkeypatch):
+    doc = _timing_table(tmp_path, monkeypatch, ["--threads", "2"], name="threads.json")
+    meta = doc["meta"]
+    assert meta["requested_threads"] == 2
+    assert meta["threads"] == 2
+    assert meta["torch_threads"] == 2
+    assert meta["env"]["OMP_NUM_THREADS"] == "2"
+
+
 def test_cli_cache_impl_table_three_modes(tmp_path, monkeypatch):
     # 세 판 표는 같은 열이고, 위치마다 mode 세 행이 none, cat, prealloc 순서다.
     doc = _timing_table(tmp_path, monkeypatch, ["--cache-impl", "none,cat,prealloc"])

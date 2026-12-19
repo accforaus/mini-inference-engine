@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy==2.5.5",
+    "threadpoolctl==3.8.0",
     # ch01부터 엔진과 도구. 버전은 PyPI에서 게시 2주 이상 지난 것을 2026-12-15에 다시 확인하고 고정한다.
     # torch는 여기에 없다: CPU 휠과 CUDA 휠은 아래 cpu·gpu 의존성 그룹이 같은 버전(2.15.0)으로 나눈다.
     "tokenizers==0.23.3",

@@ -2,7 +2,7 @@
 
 진입점의 `--table-out <이름>`은 이 이름을 $EVIDENCE_TABLE_DIR/<이름>에 쓴다.
 이 경로는 증거 수집 도구가 실행마다 만들어 넘기는 임시 디렉터리다.
-파일 안에는 "columns"와 "rows"만 쓴다.
+파일 안에는 "columns"와 "rows"를 쓴다. 측정 명령이 meta를 주면 함께 쓴다.
 """
 
 import json
@@ -20,9 +20,12 @@ def table_path(name: str) -> Path:
     return Path(root) / name
 
 
-def write_table(name: str, columns: list[dict], rows: list[list]) -> Path:
-    """{"columns": ..., "rows": ...} JSON을 쓰고 경로를 돌려준다."""
+def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | None = None) -> Path:
+    """표 JSON을 쓰고 경로를 돌려준다. meta가 없으면 기존 스키마를 유지한다."""
     path = table_path(name)
-    text = json.dumps({"columns": columns, "rows": rows}, ensure_ascii=False)
+    doc = {"columns": columns, "rows": rows}
+    if meta is not None:
+        doc["meta"] = meta
+    text = json.dumps(doc, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
     return path

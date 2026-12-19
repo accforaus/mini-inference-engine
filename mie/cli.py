@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from bench import sysinfo
+from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from bench.run_ch03_bandwidth import (
     COPY_BYTES_DEFAULT,
     COPY_BYTES_QUICK,
@@ -361,7 +362,7 @@ def _emit_table(parser: argparse.ArgumentParser, table: dict, table_out: str | N
     """표는 stdout에 낸다. --table-out이 있으면 $EVIDENCE_TABLE_DIR/<이름>에도 쓴다."""
     if table_out:
         try:
-            report.write_table(table_out, table["columns"], table["rows"])
+            report.write_table(table_out, table["columns"], table["rows"], table.get("meta"))
         except ValueError as e:
             parser.error(str(e))
     names = [column["name"] for column in table["columns"]]
@@ -382,7 +383,7 @@ def _cmd_bench_bandwidth(args: argparse.Namespace) -> int:
     if nbytes < 1:
         args.parser.error(f"size는 1 바이트 이상이어야 한다(받은 것: {nbytes})")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
-    table = bandwidth_table(nbytes, warmup=args.warmup, repeat=repeat)
+    table = bandwidth_table(nbytes, warmup=args.warmup, repeat=repeat, threads=args.threads)
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -400,7 +401,7 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
         sides = [sweep_sides(llc["size_bytes"], mode=args.size_mode)[-1]]
     table = gemm_sweep_table(
         llc["size_bytes"], mode=args.size_mode, quick=args.quick,
-        warmup=args.warmup, repeat=repeat, sides=sides, m=args.m,
+        warmup=args.warmup, repeat=repeat, sides=sides, m=args.m, threads=args.threads,
     )
     _emit_table(args.parser, table, args.table_out)
     return 0
@@ -421,7 +422,7 @@ def _cmd_bench_structured(args: argparse.Namespace) -> int:
 def _cmd_bench_warmup(args: argparse.Namespace) -> int:
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
-    table = warmup_table(warmup=0, repeat=repeat)
+    table = warmup_table(warmup=0, repeat=repeat, threads=args.threads)
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -986,9 +987,14 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_generate_impl(args)
+
+
+def _cmd_generate_impl(args: argparse.Namespace) -> int:
     import torch
 
-    from mie.generate import CPU_THREADS, generate, run_interleaved
+    from mie.generate import generate, run_interleaved
     from mie.kv.contiguous import ContiguousKVCache
     from mie.report import write_table
     from mie.sampling import SamplingConfig
@@ -1056,7 +1062,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             args.parser.error("--gamma에는 --draft-model이 필요하다")
         if args.stats:
             args.parser.error("--stats에는 --draft-model이 필요하다")
-    torch.set_num_threads(CPU_THREADS)
+    torch.set_num_threads(args.threads)
     prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
     sampling = SamplingConfig(
         temperature=args.temperature, top_k=args.top_k, top_p=args.top_p, seed=args.seed
@@ -1121,7 +1127,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             {"name": name, **({"unit": units[name]} if name in units else {})}
             for name in table["columns"]
         ]
-        write_table(args.table_out, columns, table["rows"])
+        write_table(args.table_out, columns, table["rows"], thread_metadata(args.threads))
         return 0
 
     if args.report_kv:
@@ -1171,7 +1177,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         if args.table_out:
             write_table(args.table_out,
                         [{"name": "seq", "unit": "token"}, {"name": "nbytes", "unit": "B"}],
-                        [[seq, nbytes] for seq, nbytes in result.kv_report])
+                        [[seq, nbytes] for seq, nbytes in result.kv_report],
+                        thread_metadata(args.threads))
         return 0
 
     if spec_gammas:
@@ -1491,6 +1498,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 크기와 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_bandwidth, parser=p)
 
     p = bench_sub.add_parser("gemm", help="GEMM 성능을 측정한다", allow_abbrev=False)
@@ -1505,12 +1514,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 변과 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_gemm, parser=p)
 
     p = bench_sub.add_parser("warmup", help="반복별 지연으로 워밍업 효과를 본다", allow_abbrev=False)
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수(행 수)")
     p.add_argument("--quick", action="store_true", help="반복을 줄인다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_bench_warmup, parser=p)
 
     p = bench_sub.add_parser("roofline", help="Roofline 모델: 능선점(π/β)과 M=1 연산 강도", allow_abbrev=False)
@@ -1522,6 +1535,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="dtype별 M=1 연산 강도 표(2/b)를 낸다")
     p.add_argument("--table-out", default=None,
                    help="--intensity 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="명령 일관성을 위한 스레드 수(Computed roofline은 메타를 만들지 않는다)")
     p.set_defaults(func=_cmd_bench_roofline, parser=p)
 
     p = bench_sub.add_parser("phases", help="prefill·decode 단계 지표를 스윕한다", allow_abbrev=False)
@@ -1611,6 +1626,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="KV 캐시 양자화 dtype. int8이면 QuantizedKVCache로 생성한다")
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--repeat", type=int, default=1)
+    p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
+                   help="생성·타이밍 측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--show-ids", action="store_true",
                    help="토큰마다 id와 문자열 한 줄, 끝에 생성 수 한 줄을 출력한다")

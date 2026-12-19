@@ -1,14 +1,17 @@
 """F149: 같은 문맥 greedy 비교, 레이어별 hidden 오차 표, 새 레코드 두 개."""
 
+import json
 import shlex
 import subprocess
 import sys
 import tomllib
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 import torch
 
+from bench import run_ch02_maxabs as maxabs
 from bench.run_ch02_maxabs import hidden_layer_error, same_context_compare
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -147,3 +150,55 @@ def test_script_help_lists_new_options():
     assert result.returncode == 0, result.stderr
     for option in ("--same-context", "--layer-table", "--threads"):
         assert option in result.stdout
+
+
+def test_main_combines_f149_fields_with_thread_metadata(monkeypatch, capsys):
+    calls = []
+
+    def fake_pinned_threads(threads):
+        calls.append(("pinned_threads", threads))
+        return nullcontext()
+
+    def fake_thread_metadata(threads):
+        calls.append(("thread_metadata", threads))
+        return {"requested_threads": threads, "torch_threads": threads}
+
+    def fake_run(dtype_name, steps, **kwargs):
+        calls.append(("run", dtype_name, steps, kwargs))
+        return {
+            "model": "smollm2-135m",
+            "dtype": dtype_name,
+            "steps": steps,
+            "same_context": {"agree": 3},
+            "hidden_mapping": {"pairs": []},
+            "layer_error": [{"layer": 0}],
+        }
+
+    monkeypatch.setattr(maxabs, "pinned_threads", fake_pinned_threads, raising=False)
+    monkeypatch.setattr(maxabs, "thread_metadata", fake_thread_metadata, raising=False)
+    monkeypatch.setattr(maxabs, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_ch02_maxabs.py",
+            "--dtype", "bf16",
+            "--steps", "3",
+            "--same-context",
+            "--layer-table",
+            "--threads", "2",
+        ],
+    )
+
+    assert maxabs.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["same_context"] == {"agree": 3}
+    assert result["hidden_mapping"] == {"pairs": []}
+    assert result["layer_error"] == [{"layer": 0}]
+    assert result["meta"] == {"requested_threads": 2, "torch_threads": 2}
+    assert ("pinned_threads", 2) in calls
+    assert calls[-1] == ("thread_metadata", 2)
+    run_call = next(call for call in calls if call[0] == "run")
+    assert run_call[1:3] == ("bf16", 3)
+    assert run_call[3]["same_context"] is True
+    assert run_call[3]["layer_table"] is True
