@@ -8,7 +8,7 @@
 vocab 인자(allowed_tokens·build_vocab_index의 문자열 목록)는 raw 어휘 문자열이 아니라
 각 토큰이 실제로 디코드되는 글자여야 한다(Tokenizer.decoded_token_texts). 바이트 수준
 BPE의 raw 문자열("Ġt", "Ċ")은 최종 출력의 디코드 글자(" t", "\\n")와 다르므로, raw를
-FSM에 넣으면 제약이 출력과 어긋난다(리뷰 F153-r1 HIGH).
+FSM에 넣으면 제약이 최종 출력과 어긋난다.
 
 문서화된 편차 두 가지(Python re와 다름):
 - '.'은 줄바꿈 '\\n'을 제외한 아무 글자나 받는다(Python re의 기본과 같다).
@@ -117,7 +117,7 @@ class _Parser:
             if repeated:
                 # 중첩 반복(a**, a+*, a*+, a??, a?+ 등)은 문서화된 부분집합에 없다:
                 # Python re도 multiple repeat로 거부하고, *+·??·?+는 possessive·lazy
-                # 의미가 있어 같은 구문으로 받아들여선 안 된다(리뷰 F153-r1 MEDIUM-2).
+                # 의미가 있어 같은 구문으로 받아들여선 안 된다(fail-closed).
                 raise FSMError(
                     f"중첩 반복({self.pattern[self.i]!r})은 지원하지 않는다")
             kind = {"*": "star", "+": "plus", "?": "quest"}[self.pattern[self.i]]

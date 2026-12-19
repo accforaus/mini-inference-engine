@@ -444,7 +444,7 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
     model, tokenizer = _load_model_and_tokenizer(args.model, args.dtype, args.device)
     device = next(model.parameters()).device
 
-    # FSM 입력은 토큰이 실제로 디코드되는 글자다(raw 어휘 문자열 아님, 리뷰 F153-r1 HIGH).
+    # FSM 입력은 토큰이 실제로 디코드되는 글자다(raw 어휘 문자열 아님).
     decoded = tokenizer.decoded_token_texts()
     vocab_ids = sorted(decoded)
     vocab = [decoded[i] for i in vocab_ids]

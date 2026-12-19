@@ -51,7 +51,7 @@ class Tokenizer:
 
         get_vocab()의 raw 문자열은 바이트 수준 BPE 기호("Ġt", "Ċ", "<|endoftext|>" 등)이고
         모델의 실제 출력이 디코드되는 글자(" t", "\n", "")와 다르다. FSM을 raw 문자열로
-        돌리면 제약이 최종 출력과 어긋난다(리뷰 F153-r1 HIGH). <|endoftext|> 같은 special
+        돌리면 제약이 최종 출력과 어긋난다. <|endoftext|> 같은 special
         token은 ""로 디코드되고, 빈 글자 토큰은 FSM이 빈 문자열을 받아들이는 자리에서만 허용된다
         (allowed_tokens의 is_completable 판정).
         토큰별 decode라는 점에 유의한다: 멀티바이트 UTF-8 글자가 두 토큰에 걸쳐 갈라지면
