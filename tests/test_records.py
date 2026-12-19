@@ -29,7 +29,8 @@ KINDS = {"measured", "computed", "illustrative"}
 NO_COMMAND = "없음"
 
 # 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
-# ch05 6개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개. MEMO_IDS 총 51개, F149_IDS 2개.
+# ch05 6개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개.
+# MEMO_IDS 총 56개, F149_IDS 2개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -70,6 +71,11 @@ MEMO_IDS = [
     "ch05-ttft-vs-prompt-qwen3-8b-gpu",
     "ch05-tpot-vs-batch-qwen3-8b-gpu",
     "ch05-intensity-prefill-decode-smollm2-135m-model",
+    "ch07-plan-smollm2-135m-model",
+    "ch07-plan-qwen3-8b-24gib-model",
+    "ch07-rss-breakdown-smollm2-135m-cpu",
+    "ch07-alloc-breakdown-qwen3-8b-gpu",
+    "ch07-plan-vs-actual-qwen3-8b-gpu",
     "ch10-hit-rate-model",
     "ch10-hit-rate-cpu",
     "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu",

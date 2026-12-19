@@ -3,19 +3,29 @@
 ModelConfig를 받는 함수와 상수만 둔다. 가중치를 읽는 코드는 없다.
 """
 
+from fractions import Fraction
+
 from mie.config import ModelConfig
 from sim.kv_cache import DTYPE_BYTES, MAX_SAFE_INTEGER, kv_bytes
 from sim.kv_cache import kv_bytes_per_token as _sim_kv_bytes_per_token
 from sim.kv_cache import max_context_for_budget as _sim_max_context_for_budget
+from sim.memory_budget import RUNTIME_OVERHEAD_BYTES
+from sim.memory_budget import max_concurrent_requests as _sim_max_concurrent_requests
+from sim.memory_budget import memory_breakdown as _sim_memory_breakdown
+from sim.memory_budget import weight_bytes as _sim_weight_bytes
 
 __all__ = [
     "DTYPE_BYTES",
     "KV_REPORT_SEQS",
+    "PLAN_AVG_SEQS",
+    "RUNTIME_OVERHEAD_BYTES",
     "SEQ_QWEN3_8B",
+    "activation_peak_estimate",
     "kv_bytes",
     "kv_bytes_for",
     "kv_bytes_per_token",
     "max_context_for_budget",
+    "memory_plan",
     "weight_bytes",
 ]
 
@@ -24,6 +34,8 @@ KV_REPORT_SEQS: tuple[int, ...] = (16, 32, 48, 64)
 # Qwen3-8B 계산 레코드의 seq 목록. 마지막 값은 config(revision b968826)의
 # max_position_embeddings 40960이고, 나머지는 2의 거듭제곱이다.
 SEQ_QWEN3_8B: tuple[int, ...] = (1024, 2048, 4096, 8192, 16384, 32768, 40960)
+# 메모리 계획 표가 평균 문맥 길이별 동시 요청 수를 내는 기준값이다.
+PLAN_AVG_SEQS: tuple[int, ...] = (128, 512, 1024, 2048)
 
 
 def kv_bytes_for(cfg: ModelConfig, *, seq: int, batch: int, dtype: str) -> int:
@@ -59,33 +71,74 @@ def max_context_for_budget(cfg: ModelConfig, *, budget_bytes: int, batch: int, d
 
 
 def weight_bytes(cfg: ModelConfig, *, dtype: str) -> int:
-    """구성값으로 센 가중치 바이트. 묶인 임베딩은 한 번만 센다.
+    """구성값으로 센 가중치 바이트. 묶인 임베딩은 한 번만 센다."""
+    return _sim_weight_bytes(
+        vocab_size=cfg.vocab_size,
+        hidden_size=cfg.hidden_size,
+        intermediate_size=cfg.intermediate_size,
+        num_hidden_layers=cfg.num_hidden_layers,
+        num_attention_heads=cfg.num_attention_heads,
+        num_key_value_heads=cfg.num_key_value_heads,
+        head_dim=cfg.head_dim,
+        tie_word_embeddings=cfg.tie_word_embeddings,
+        qk_norm=cfg.qk_norm,
+        attention_bias=cfg.attention_bias,
+        dtype=dtype,
+    )
 
-    항 목록은 HF transformers 5.27.1 modeling_qwen3.py로 확인했다:
-    레이어마다 q/k/v/o 투영(bias는 config.attention_bias), q_norm·k_norm(크기 head_dim,
-    qk_norm이면), 레이어 norm 2개, MLP 3개. 그리고 임베딩, 최종 norm,
-    묶이지 않았을 때의 LM head. 이 항으로 센 Qwen3-8B의 bf16 바이트가
-    model.safetensors.index.json의 metadata.total_size와 정수로 같다.
+
+def activation_peak_estimate(
+    cfg: ModelConfig, *, seq: int | None = None, batch: int = 1, dtype: str = "bf16"
+) -> int:
+    """활성값 최대 추정치: 2 * batch * seq * intermediate_size * dtype 바이트(가정 추정식).
+
+    seq를 주지 않으면 cfg.max_position_embeddings를 쓴다.
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"알 수 없는 dtype: {dtype!r} (허용: {', '.join(DTYPE_BYTES)})")
-    h = cfg.hidden_size
-    v = cfg.vocab_size
-    i = cfg.intermediate_size
-    n_layers = cfg.num_hidden_layers
-    n_heads = cfg.num_attention_heads
-    n_kv = cfg.num_key_value_heads
-    d = cfg.head_dim
-    projection = h * n_heads * d + 2 * h * n_kv * d + n_heads * d * h
-    bias = (n_heads * d + 2 * n_kv * d + n_heads * d) if cfg.attention_bias else 0
-    qk_norm = 2 * d if cfg.qk_norm else 0
-    per_layer = projection + bias + qk_norm + 2 * h + 3 * h * i
-    elements = v * h + n_layers * per_layer + h
-    if not cfg.tie_word_embeddings:
-        elements += v * h
-    total = elements * DTYPE_BYTES[dtype]
+    if seq is None:
+        seq = cfg.max_position_embeddings
+    if type(seq) is not int:
+        raise TypeError(f"seq는 int여야 한다: {seq!r}")
+    if seq < 0:
+        raise ValueError(f"seq는 0 이상이어야 한다: {seq}")
+    if type(batch) is not int:
+        raise TypeError(f"batch는 int여야 한다: {batch!r}")
+    if batch < 1:
+        raise ValueError(f"batch는 1 이상이어야 한다: {batch}")
+    total = Fraction(2 * batch * seq * cfg.intermediate_size) * DTYPE_BYTES[dtype]
     if total > MAX_SAFE_INTEGER:
-        raise ValueError(f"가중치 바이트가 2^53-1을 넘는다: {total}")
+        raise ValueError(f"활성값 바이트가 2^53-1을 넘는다: {total}")
     if total.denominator != 1:
-        raise ValueError(f"가중치 바이트가 정수가 아니다: {total}")
+        raise ValueError(f"활성값 바이트가 정수가 아니다: {total}")
     return int(total)
+
+
+def memory_plan(
+    cfg: ModelConfig,
+    budget: int,
+    util: float | int | Fraction,
+    *,
+    dtype: str = "bf16",
+    seq: int | None = None,
+    batch: int = 1,
+) -> dict:
+    """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다."""
+    activation = activation_peak_estimate(cfg, seq=seq, batch=batch, dtype=dtype)
+    weights = weight_bytes(cfg, dtype=dtype)
+    plan = _sim_memory_breakdown(
+        budget_bytes=budget,
+        util=util,
+        weight_bytes=weights,
+        activation_bytes=activation,
+        runtime_overhead_bytes=RUNTIME_OVERHEAD_BYTES,
+        layers=cfg.num_hidden_layers,
+        kv_heads=cfg.num_key_value_heads,
+        head_dim=cfg.head_dim,
+        dtype=dtype,
+    )
+    plan["requests_by_avg_seq"] = {
+        avg_seq: _sim_max_concurrent_requests(plan["max_tokens"], avg_seq)
+        for avg_seq in PLAN_AVG_SEQS
+    }
+    return plan

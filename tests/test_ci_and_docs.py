@@ -110,8 +110,12 @@ def test_ci_step4_runs_ch03_exercises():
     gemm = [ln for ln in lines if "mie bench gemm" in ln]
     assert len(gemm) == 1, gemm
     assert "--sweep" in gemm[0] and "--size-mode llc" in gemm[0] and "--quick" in gemm[0], gemm
-    # --quick 없는 bench는 CI에 없다.
-    bench = [ln for ln in lines if "mie bench" in ln]
+    # --quick 없는 bench는 CI에 없다. ch07의 `mie bench memory`만 --quick이 없는 별도 명령이라 예외 목록에 둔다.
+    bench_exceptions = ["mie bench memory"]
+    bench = [
+        ln for ln in lines
+        if "mie bench" in ln and not any(exc in ln for exc in bench_exceptions)
+    ]
     assert all("--quick" in ln for ln in bench), bench
 
 

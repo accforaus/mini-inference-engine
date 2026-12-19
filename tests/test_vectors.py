@@ -15,7 +15,7 @@ def test_committed_vectors_match_regeneration():
 
 
 def test_check_fails_after_one_byte_change(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "spec_decode.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "spec_decode.json", "memory_budget.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     p = tmp_path / "kv_cache.json"
@@ -293,7 +293,7 @@ def test_vector_file_format():
 
 
 def test_integer_vectors_have_exact_tolerance():
-    for name in ("prng.json", "kv_cache.json"):
+    for name in ("prng.json", "kv_cache.json", "memory_budget.json"):
         doc = json.loads((ROOT / "vectors" / name).read_text())
         assert doc["tolerance"] == {"abs": 0, "rel": 0}
 
@@ -330,7 +330,7 @@ def test_prng_vectors_match_reference():
 
 
 def test_check_fails_on_extra_file(tmp_path):
-    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "spec_decode.json"):
+    for f in ("prng.json", "kv_cache.json", "roofline.json", "sampling.json", "attention_matrix.json", "spec_decode.json", "memory_budget.json"):
         shutil.copy(ROOT / "vectors" / f, tmp_path / f)
     assert make_vectors.main(["--check", "--dir", str(tmp_path)]) == 0
     (tmp_path / "stale.json").write_text("{}\n")

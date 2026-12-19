@@ -14,7 +14,7 @@ import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05")
+CHAPTERS = ("ch01", "ch02", "ch03", "ch04", "ch05", "ch07")
 
 # 대본에서 허용하는 셸 준비·표시 명령. 이 밖의 명령은 오답으로 본다(오탈자를 잡으려고 좁게 둔다).
 # ch04는 --timing 표가 파일로만 나와서(cat으로 화면에 낸다) cat을 허용한다.
@@ -34,7 +34,9 @@ meta = _load_meta()
 def chapter_tapes():
     """{장: [tape 경로]}. ch00-hello.tape는 패키지 골격 예시라 검사 대상이 아니다."""
     tapes = {}
-    for p in sorted((ROOT / "recordings").glob("ch0[1-5]-*.tape")):
+    for p in sorted((ROOT / "recordings").glob("ch0[1-5]-*.tape")) + sorted(
+        (ROOT / "recordings").glob("ch07-*.tape")
+    ):
         tapes.setdefault(p.name[:4], []).append(p)
     return tapes
 

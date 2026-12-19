@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch10", "ch11")
+CHAPTERS = ("ch00", "ch01", "ch02", "ch03", "ch04", "ch05", "ch07", "ch10", "ch11")
 NO_TAG = "태그 전"
 
 
@@ -145,6 +145,12 @@ README_ROW_COMMANDS = {
         "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
         "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
     ],
+    "ch07": [
+        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+        "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
+        "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
+        "pytest tests/test_ch07_memory.py",
+    ],
     "ch10": [
         "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
         "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
@@ -181,6 +187,11 @@ CI_STEP4_COMMANDS = [
     "mie generate --cache --report-kv",
     "mie generate --no-cache --timing --table-out step_latency.json",
     "pytest tests/ -k ch04",
+    # ch07: 가상 예산 계획 두 개, CPU 단계별 메모리 표, pytest.
+    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+    "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
+    "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
+    "pytest tests/test_ch07_memory.py",
     # ch11: 투기적 디코딩 greedy 생성, γ별 수용률 표, pytest.
     # README 행은 300자 제한이라 모델 키와 pytest tests/ -k ch11(ch04 관례)로 줄인다.
     "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
