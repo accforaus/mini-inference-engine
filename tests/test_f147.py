@@ -106,6 +106,18 @@ def test_script_entry_points_list_threads_option(script):
         assert "--threads" in result.stdout
 
 
+def test_ch08_script_entry_point_lists_threads_option():
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "bench" / "run_ch08_serving.py"), "--help"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=600,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--threads" in result.stdout
+
+
 def test_ch01_examples_are_same_meaning_pairs():
     expected = {
         "ko-1": "인공 지능은 텍스트를 토큰으로 나누어 처리한다.",
