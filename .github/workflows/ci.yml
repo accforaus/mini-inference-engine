@@ -88,10 +88,13 @@ jobs:
       - name: 4. 실습 명령 (태그 push, README와 같은 실행 서식)
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          mkdir -p "$HOME/.cache/huggingface"
+          mkdir -p "$HOME/.cache/huggingface" "$RUNNER_TEMP/ch08-traces"
+          # 쓰기용 트레이스 폴더에 커밋된 트레이스를 먼저 옮겨 둔다(마운트가 원본을 가리지 않게).
+          cp -R bench/traces/. "$RUNNER_TEMP/ch08-traces/"
           run() {
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
-              -v "$HOME/.cache/huggingface:/hf" mie:ci "$@"
+              -v "$HOME/.cache/huggingface:/hf" \
+              -v "$RUNNER_TEMP/ch08-traces:/app/bench/traces" mie:ci "$@"
           }
           # ch01 실습 1단계: 온도 0 greedy 생성. 토큰마다 id와 문자열을 출력한다.
           run uv run mie generate --temperature 0 --seed 0 --show-ids
@@ -133,6 +136,11 @@ jobs:
           run uv run mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB
           run uv run mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024
           run uv run pytest tests/test_ch07_memory.py
+          # ch08 실습: 트레이스 생성, static·continuous 재생, 시험.
+          run uv run mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl
+          run uv run mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8
+          run uv run mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8
+          run uv run pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py
           # ch09 실습: 연속·paged 서빙 비교와 fork 시뮬레이터. pytest는 README_ONLY에 둔다.
           run uv run mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB
           run uv run mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB
@@ -143,6 +151,8 @@ jobs:
           run uv run mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats
           # ch11 실습 4단계: ch11 시험.
           run uv run pytest tests/ -k ch11
+          # ch12 HTTP 스모크. 서버 기동과 종료는 시험이 자기 PID로 처리한다.
+          run uv run pytest tests/test_ch12_http_smoke.py
           # ch14 실습 1단계: 정규식 제약 생성(형식 일치율·허용 토큰 표).
           run uv run mie generate --regex "[0-9]+"
           # ch14 실습 2단계: ch14 FSM 시험.
