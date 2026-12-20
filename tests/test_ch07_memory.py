@@ -432,8 +432,11 @@ def test_cli_and_script_bench_memory_pass_threads_and_write_meta(
     ]) == 0
     assert seen["threads"] == 2
     doc = json.loads((tmp_path / "memory.json").read_text(encoding="utf-8"))
-    assert doc["meta"]["requested_threads"] == 2
-    assert doc["meta"]["torch_threads"] == 2
+    # 메타는 표 파일 안에 넣지 않고 표 옆 형제 파일에 쓴다(F172).
+    assert set(doc) == {"columns", "rows"}
+    meta = json.loads((tmp_path / "memory.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["requested_threads"] == 2
+    assert meta["torch_threads"] == 2
 
     capsys.readouterr()
     assert runner.main([

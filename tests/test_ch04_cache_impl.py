@@ -212,8 +212,9 @@ def test_cli_generate_timing_table_columns(tmp_path, monkeypatch):
 
 
 def test_cli_generate_timing_records_thread_metadata(tmp_path, monkeypatch):
-    doc = _timing_table(tmp_path, monkeypatch, ["--threads", "2"], name="threads.json")
-    meta = doc["meta"]
+    # 메타는 표 파일 안에 넣지 않고 표 옆 형제 파일에 쓴다(F172, 증거 스키마).
+    _timing_table(tmp_path, monkeypatch, ["--threads", "2"], name="threads.json")
+    meta = json.loads((tmp_path / "threads.json.meta.json").read_text(encoding="utf-8"))
     assert meta["requested_threads"] == 2
     assert meta["threads"] == 2
     assert meta["torch_threads"] == 2

@@ -101,6 +101,8 @@ def _hit_rate(args) -> int:
         hit_rate = hit_tokens / prompt_tokens
         meta = thread_metadata(args.threads)
     print(json.dumps({"hit_rate": hit_rate,
+                      # stdout.value 계약(evidence.py 285-299): 주값은 hit_rate(unit ratio).
+                      "value": hit_rate,
                       "hit_blocks": sum(r.hit_blocks for r in results),
                       "prompt_tokens": prompt_tokens,
                       "meta": meta}, ensure_ascii=False))

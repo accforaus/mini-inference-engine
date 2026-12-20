@@ -39,7 +39,9 @@ def test_bench_threads_are_applied_and_recorded(threads, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     doc = json.loads((tmp_path / "bandwidth.json").read_text(encoding="utf-8"))
-    meta = doc["meta"]
+    # 메타는 표 파일 안에 넣지 않고 표 옆 형제 파일에 쓴다(F172).
+    assert set(doc) == {"columns", "rows"}
+    meta = json.loads((tmp_path / "bandwidth.json.meta.json").read_text(encoding="utf-8"))
     assert meta["requested_threads"] == threads
     assert meta["threads"] == threads
     assert meta["torch_threads"] == threads
@@ -146,8 +148,11 @@ def test_ch08_measured_mode_uses_common_thread_handling(mode, monkeypatch, tmp_p
 
     assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
     expected = {"requested_threads": 2, "torch_threads": 2}
+    # 메타는 표 파일 안에 넣지 않고 표 옆 형제 파일에 쓴다(F172). stdout JSON은 meta를 유지한다.
     doc = json.loads((tmp_path / "ch08.json").read_text(encoding="utf-8"))
-    assert doc["meta"] == expected
+    assert set(doc) == {"columns", "rows"}
+    meta = json.loads((tmp_path / "ch08.json.meta.json").read_text(encoding="utf-8"))
+    assert meta == expected
     assert json.loads(capsys.readouterr().out)["meta"] == expected
 
 

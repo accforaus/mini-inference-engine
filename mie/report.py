@@ -2,7 +2,10 @@
 
 진입점의 `--table-out <이름>`은 이 이름을 $EVIDENCE_TABLE_DIR/<이름>에 쓴다.
 이 경로는 증거 수집 도구가 실행마다 만들어 넘기는 임시 디렉터리다.
-파일 안에는 "columns"와 "rows"를 쓴다. 측정 명령이 meta를 주면 함께 쓴다.
+표 파일 안에는 "columns"와 "rows"만 쓴다(증거 스키마가 이 두 키만 허용한다).
+측정 명령이 meta를 주면 표 파일 안에 넣지 않고 같은 디렉터리의 형제 파일
+`<이름>.meta.json`으로 쓴다. 증거 수집기는 실행 후 임시 디렉터리를 지우므로
+형제 파일도 함께 사라진다. 재현성은 레코드의 command·env·lab.commit이 보장한다.
 """
 
 import json
@@ -21,11 +24,16 @@ def table_path(name: str) -> Path:
 
 
 def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | None = None) -> Path:
-    """표 JSON을 쓰고 경로를 돌려준다. meta가 없으면 기존 스키마를 유지한다."""
+    """표 JSON(columns·rows만)을 쓰고 경로를 돌려준다.
+
+    meta가 주어지면 표 옆 형제 파일 `<이름>.meta.json`에 따로 쓴다. 표 문서
+    안에는 meta를 넣지 않는다(증거 스키마의 table은 columns·rows만 허용).
+    """
     path = table_path(name)
     doc = {"columns": columns, "rows": rows}
-    if meta is not None:
-        doc["meta"] = meta
     text = json.dumps(doc, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
+    if meta is not None:
+        meta_path = table_path(name + ".meta.json")
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False) + "\n", encoding="utf-8")
     return path

@@ -28,6 +28,11 @@ def run_table(monkeypatch, tmp_path, name, *argv):
     return json.loads((tmp_path / name).read_text(encoding="utf-8"))
 
 
+def read_table_meta(tmp_path, name):
+    """표 옆 형제 meta 파일을 읽는다. 메타는 표 파일 안에 넣지 않는다(F172)."""
+    return json.loads((tmp_path / (name + ".meta.json")).read_text(encoding="utf-8"))
+
+
 def test_cli_bench_bandwidth_quick_columns(monkeypatch, tmp_path):
     doc = run_table(monkeypatch, tmp_path, "bw.json", "bench", "bandwidth", "--quick")
     assert [c["name"] for c in doc["columns"]] == ["bytes", "n", "median", "GB/s"]
@@ -43,8 +48,9 @@ def test_cli_bench_warmup_quick_columns(monkeypatch, tmp_path):
     # 행 수가 반복 수와 같다.
     assert len(doc["rows"]) == cli.QUICK_REPEAT
     assert [r[0] for r in doc["rows"]] == list(range(cli.QUICK_REPEAT))
-    assert doc["meta"]["requested_threads"] == 4
-    assert doc["meta"]["torch_threads"] == 4
+    meta = read_table_meta(tmp_path, "warm.json")
+    assert meta["requested_threads"] == 4
+    assert meta["torch_threads"] == 4
 
 
 @pytest.mark.parametrize("size_mode", ["llc", "rotate", "resident"])
@@ -62,8 +68,9 @@ def test_cli_bench_gemm_columns(monkeypatch, tmp_path, fake_llc, size_mode):
     )
     assert [c["name"] for c in doc["columns"]] == ["M", "GFLOP/s", "GB/s", "workset/llc"]
     assert len(doc["rows"]) >= 1
-    assert doc["meta"]["requested_threads"] == 4
-    assert doc["meta"]["torch_threads"] == 4
+    meta = read_table_meta(tmp_path, "gemm.json")
+    assert meta["requested_threads"] == 4
+    assert meta["torch_threads"] == 4
     for m, gflops, gbps, ratio in doc["rows"]:
         assert m >= 8
         assert gflops > 0

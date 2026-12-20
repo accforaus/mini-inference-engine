@@ -509,15 +509,15 @@ note = "실측(GPU). 같은 실험을 GPU에서 chunked prefill 켜기·끄기�
 [[record]]
 id = "ch11-distribution-test-cpu"
 kind = "measured"
-command = "pytest tests/test_ch11_distribution.py -k test_spec_output_matches_target_distribution -s"
+command = "python bench/run_ch11_distribution.py"
 unit = "chi2"
 columns = ["chi2", "p_value"]
-note = "시험 기반 진입점. 수용-거절 결과 분포 = 대상 분포 카이제곱 검정(자유도 3, seed 고정). -s가 chi2·p_value JSON 줄을 출력한다."
+note = "시험 기반 진입점. 수용-거절 결과 분포 = 대상 분포 카이제곱 검정(자유도 3, seed 고정). bench/run_ch11_distribution.py 래퍼가 pytest -s 실행을 감싸고 시험의 chi2 줄을 stdout 마지막 줄에 value로 낸다."
 
 [[record]]
 id = "ch11-acceptance-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main acceptance"
 unit = "ratio"
 columns = ["gamma", "temperature", "acceptance"]
 note = "실측. γ·온도별 수용률(수용 토큰/제안 토큰). 초안 SmolLM2-135M, 대상 SmolLM2-360M."
@@ -525,7 +525,7 @@ note = "실측. γ·온도별 수용률(수용 토큰/제안 토큰). 초안 Smo
 [[record]]
 id = "ch11-tokens-per-verify-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main tokens_per_verify"
 unit = "token"
 columns = ["gamma", "temperature", "tokens_per_verify"]
 note = "실측. 검증당 생성 토큰 수. ch11-expected-tokens-model의 기대값과 대조한다(H2)."
@@ -536,7 +536,7 @@ kind = "computed"
 command = "python bench/run_ch11_spec.py --expected --alpha 0.75 --gamma 4"
 unit = "token"
 columns = []
-note = "계산. (1-α^(γ+1))/(1-α). --alpha에 수용률 레코드의 측정값을 넣는다. α=1이면 극한값 γ+1."
+note = "계산. (1-α^(γ+1))/(1-α). command의 고정 --alpha 0.75 --gamma 4를 기준으로 하며, alpha 0.75는 예시 값이다(수용률 레코드의 측정값을 넣으면 그 값 기준). α=1이면 극한값 γ+1."
 
 [[record]]
 id = "ch11-speedup-smollm2-360m-135m-cpu"
@@ -901,7 +901,7 @@ kind = "measured"
 command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
 unit = "token"
 columns = ["combo", "match", "tokens"]
-note = "실측(CPU). 플래그 조합과 기준 판의 greedy 토큰열 일치를 combo, match, tokens 열로 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+note = "실측(CPU). 플래그 조합과 기준 판의 greedy 토큰열 일치를 combo, match, tokens 열로 기록합니다. 공통 pinned_threads와 thread_metadata의 스레드 메타는 표 파일 안에 넣지 않고 표 옆 .meta.json 형제 파일에 기록합니다."
 
 [[record]]
 id = "ch12-stage-time-smollm2-135m-cpu"

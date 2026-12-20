@@ -246,6 +246,9 @@ def tpot_table(trace_path: Path, *, limit: int = 4, max_new_tokens: int = 32,
 def _print_table(table: dict, as_json: bool, threads: int) -> None:
     if as_json:
         doc = {"columns": table["columns"], "rows": table["rows"], "threads": threads}
+        if table.get("value") is not None:
+            # stdout.value 계약(evidence.py 285-299): 마지막 줄의 주값.
+            doc["value"] = table["value"]
         if table.get("meta") is not None:
             doc["meta"] = table["meta"]
         print(json.dumps(doc, ensure_ascii=False))
@@ -304,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
+    if args.valid_rate and args.json and table["rows"]:
+        # stdout.value 계약(evidence.py 285-299): 주값은 첫 행(unconstrained)의
+        # valid_rate(unit ratio)다. 행 순서는 ("unconstrained", "constrained")이다.
+        names = [column["name"] for column in VALID_RATE_COLUMNS]
+        table["value"] = table["rows"][0][names.index("valid_rate")]
     _print_table(table, args.json, args.threads)
     return 0
 

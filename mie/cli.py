@@ -1188,6 +1188,9 @@ def _cmd_eval_passkey_impl(args: argparse.Namespace) -> int:
     meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
+        # stdout.value 계약(evidence.py 285-299): 마지막 줄의 주값은 첫 행
+        # (length → rope_scaling → policy 루프 순서의 첫 조합)의 accuracy다.
+        "value": rows[0]["accuracy"],
         "synthetic": True,
         "threads": args.threads,
         "meta": meta,
@@ -1234,6 +1237,9 @@ def _cmd_eval_ppl_policy(args: argparse.Namespace) -> int:
     meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
+        # stdout.value 계약(evidence.py 285-299): 주값은 첫 행(length → policy
+        # 루프 순서의 첫 조합)의 ppl이다.
+        "value": rows[0]["ppl"],
         "synthetic": True,
         "threads": args.threads,
         "meta": meta,
@@ -1295,6 +1301,9 @@ def _cmd_generate_policy(args: argparse.Namespace) -> int:
     meta = thread_metadata(args.threads)
     doc = {
         "rows": rows,
+        # stdout.value 계약(evidence.py 285-299): 주값은 첫 행(--kv-policy
+        # 인자 순서의 첫 정책)의 nbytes다.
+        "value": rows[0]["nbytes"],
         "generations": generations,
         "threads": args.threads,
         "meta": meta,

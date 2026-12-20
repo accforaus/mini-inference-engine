@@ -53,7 +53,10 @@ def main(argv: list[str] | None = None) -> int:
     doc = rope_table(args.config)
     if args.json:
         # 표 레코드 소비 도구가 rows와 columns를 그대로 읽는다.
-        print(json.dumps({"columns": doc["columns"][:2], "rows": doc["rows"]}, ensure_ascii=False, allow_nan=False))
+        # stdout.value 계약(evidence.py 285-299): 주값은 첫 행의 wavelength(unit token).
+        print(json.dumps({"columns": doc["columns"][:2], "rows": doc["rows"],
+                          "value": doc["rows"][0]["wavelength"]},
+                         ensure_ascii=False, allow_nan=False))
     else:
         print("dimension\twavelength")
         for row in doc["rows"]:

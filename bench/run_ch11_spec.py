@@ -7,7 +7,8 @@ CPU 스레드 수는 torch.set_num_threads(4)로 고정한다(지연 레코드 �
 
 표 레코드(S14)의 열: gamma, temperature, acceptance, tokens_per_verify,
 tokens_per_s, speedup. --table-out이면 $EVIDENCE_TABLE_DIR/<이름>에도 쓴다.
---json이면 행마다 JSON 한 줄을 낸다.
+--json이면 행마다 JSON 한 줄을 낸다. --json과 --main <열>을 함께 주면
+마지막 줄에 첫 행의 그 열 값을 {"value": ...}로 낸다(증거 계약 주값).
 
 --expected 모드는 계산 레코드 진입점이다: 측정 수용률 α와 γ를 넣으면
 검증당 기대 토큰 수 (1-α^(γ+1))/(1-α)를 JSON 한 줄로 낸다.
@@ -103,13 +104,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--table-out", default=None,
                         help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     parser.add_argument("--json", action="store_true", help="행마다 JSON 한 줄을 낸다")
+    parser.add_argument("--main", default=None,
+                        help="--json과 함께 쓰면 stdout 마지막 줄에 첫 행의 이 열 값을 "
+                             "{'value': ...}로 낸다(증거 계약 주값, 열은 COLUMNS 중 하나)")
     parser.add_argument("--expected", action="store_true",
                         help="계산 모드: --alpha·--gamma로 검증당 기대 토큰 수를 낸다")
     parser.add_argument("--alpha", type=float, default=None, help="--expected에서 쓰는 측정 수용률")
     parser.add_argument("--gamma", type=int, default=None, help="--expected에서 쓰는 추측 길이")
     args = parser.parse_args(argv)
 
+    if args.main is not None:
+        if not args.json:
+            parser.error("--main은 --json과 함께만 쓸 수 있다")
+        if args.main not in COLUMNS:
+            parser.error(f"--main은 {COLUMNS} 중 하나여야 하다: {args.main}")
+
     if args.expected:
+        if args.main is not None:
+            parser.error("--main은 --expected 모드에서 쓸 수 없다")
         from sim.spec_decode import expected_tokens_per_step
 
         if args.alpha is None or args.gamma is None:
@@ -191,6 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         for row in rows:
             print(json.dumps(dict(zip(COLUMNS, row)), ensure_ascii=False))
+        if args.main is not None:
+            # stdout.value 계약(evidence.py 285-299): 주값은 첫 행의 지정 열 값.
+            # 행 순서는 명령 인자 순서(outer temperature, inner gamma)이며
+            # 첫 행은 gamma=gammas[0], temperature=temps[0]이다(S14 행 순서).
+            first = dict(zip(COLUMNS, rows[0]))
+            print(json.dumps({"value": first[args.main]}, ensure_ascii=False))
     else:
         print("  ".join(COLUMNS))
         for row in rows:

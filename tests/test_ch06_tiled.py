@@ -244,9 +244,11 @@ def test_attn_memory_json_output(tmp_path):
         "--threads",
         "2",
     )
-    assert set(doc) == {"columns", "rows", "meta"}
-    assert doc["meta"]["requested_threads"] == 2
-    assert doc["meta"]["torch_threads"] == 2
+    assert set(doc) == {"columns", "rows"}
+    # 메타는 표 옆 형제 파일에 쓴다(F172).
+    meta = json.loads((tmp_path / "memory.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["requested_threads"] == 2
+    assert meta["torch_threads"] == 2
     direct = _last_json(
         _run_direct_memory("--seq", "8", "--impl", "naive", "--threads", "2", "--json")
     )

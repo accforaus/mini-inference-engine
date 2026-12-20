@@ -1,13 +1,14 @@
 """kb evidence CLI 출력 계약 시험(티켓 F172).
 
 kb 쪽 계약은 바꾸지 않고 lab 쪽 출력과 records.toml을 맞춘다. 계약 근거는
-kb tools/src/kb_tools/evidence.py와 schemas/evidence.schema.json의 파일:줄이다.
+증거 수집 도구의 소스(evidence.py)와 증거 스키마(evidence.schema.json)의
+파일:줄이다.
 
-- stdout 모드: `evidence run`이 명령 stdout의 마지막(비어 있지 않은) 줄을
+- stdout 모드: 수집 도구는 명령 stdout의 마지막(비어 있지 않은) 줄을
   JSON 객체로 파싱한다. `value`가 있어야 하고 유한한 숫자여야 하며(bool 제외),
   `stats`가 있으면 키는 n/mean/std/min/max/p50/p95/p99만 허용이다
   (evidence.py 285-299 `_parse_last_line`).
-- 표 모드: `evidence run --table-from <이름>`이면 EVIDENCE_TABLE_DIR 임시
+- 표 모드: 수집 도구에 `--table-from <이름>`을 주면 EVIDENCE_TABLE_DIR 임시
   디렉터리를 만들어 명령에 넘기고(evidence.py 613-638), 그 안의 표 파일을
   읽어 `table`에 넣는다(evidence.py 511-525 `_read_table_file`). 표 문서는
   `columns`와 `rows`만 허용한다(schemas/evidence.schema.json의 table
@@ -18,12 +19,12 @@ kb tools/src/kb_tools/evidence.py와 schemas/evidence.schema.json의 파일:줄�
   만들고(evidence.py 247-271), 마지막 줄 파서는 value·stats만 읽으며
   (285-299), note는 작성자 --note·CLI 실패 사유·작업 트리 변경 메모 전용이다
   (674-682). 그래서 lab의 메타는 표 옆 형제 파일 `<표 이름>.meta.json`으로
-  쓴다(mie/report.py write_table). evidence run의 임시 디렉터리는 실행 후
+  쓴다(mie/report.py write_table). 수집 도구가 만드는 임시 디렉터리는 실행 후
   사라지므로(637-638행) 형제 파일도 함께 사라진다. 재현성은 레코드의
   command·env·lab.commit이 보장한다.
 
 각 시험은 records.toml의 명령을 그대로(shlex.split, 셸 없음, cwd=저장소
-루트, evidence run과 같은 방식) subprocess로 실행한다. 표 6개는
+루트, 수집 도구와 같은 방식) subprocess로 실행한다. 표 6개는
 EVIDENCE_TABLE_DIR을 주고 표 파일과 형제 meta 파일을 검사하고, stdout 10개는
 마지막 줄이 계약 JSON이 되고 주값(레코드 unit의 대표 열)과 같은지 검사한다.
 주값 고정은 뮤턴트(주값 열 변경, 주값 줄 제거, 마지막 줄 뒤 추가 출력,
@@ -43,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # evidence.py _parse_last_line(285-299)의 stats 화이트리스트.
 STATS_WHITELIST = {"n", "mean", "std", "min", "max", "p50", "p95", "p99"}
 
-# evidence run이 표 파일을 읽는 방식으로 시험도 그렇게 한다. 각 명령의 시간 여유.
+# 수집 도구가 표 파일을 읽는 방식으로 시험도 그렇게 한다. 각 명령의 시간 여유.
 TIMEOUT = 3600
 
 
@@ -127,14 +128,18 @@ def _assert_stdout_record(rec, pin):
 
 
 def _json_rows(stdout: str, key: str) -> list[dict]:
-    """stdout에서 key를 가진 JSON 객체 행들을 모은다(출력 순서 그대로)."""
+    """stdout에서 key를 가진 JSON 객체 행들을 모은다(출력 순서 그대로).
+
+    pytest -s 출력은 파일 경로 접두사가 줄 앞에 붙을 수 있으므로 줄의 첫
+    "{"부터 파싱한다(run_ch11_distribution.py의 _chi2_from_pytest_output과 같은 방식).
+    """
     rows = []
     for line in stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
+        start = line.find("{")
+        if start < 0:
             continue
         try:
-            obj = json.loads(line)
+            obj = json.loads(line[start:])
         except json.JSONDecodeError:
             continue
         if isinstance(obj, dict) and key in obj:
@@ -246,7 +251,7 @@ def test_contract_ch14_regex_valid_rate_smollm2_135m_cpu():
 
 
 def test_contract_ch15_rope_wavelength_smollm2_135m_model():
-    """주값: 첫 행의 wavelength(unit token, 설계서 ch15 레코드 표)."""
+    """주값: 첫 행의 wavelength(unit token, ch15-rope-wavelength 레코드 표의 wavelength 열)."""
     def pin(obj, stdout):
         assert obj["rows"], "rope 행이 없다"
         assert obj["value"] == obj["rows"][0]["wavelength"], \

@@ -451,8 +451,9 @@ def _run_table_command(rec, extra_argv, tmp_path):
     """레코드 명령을 그대로 두고 $EVIDENCE_TABLE_DIR만 주어 돌려 쓴 JSON을 확인한다.
 
     증거 수집기는 명령을 바꾸지 않고 EVIDENCE_TABLE_DIR만 주고 돌린 뒤
-    $EVIDENCE_TABLE_DIR/<이름>의 JSON을 읽는다. 측정 표에는 columns·rows와 meta를,
-    그 외 표에는 columns·rows만 가진다. 시험은 그 경로를 그대로 읽는다
+    $EVIDENCE_TABLE_DIR/<이름>의 JSON을 읽는다. 표에는 columns·rows만 있고
+    측정 메타는 표 옆 형제 파일 <이름>.meta.json에 있다(F172, 증거 스키마는
+    표 문서에서 columns·rows 외 키를 거부한다). 시험은 그 경로를 그대로 읽는다
     (--table-out을 시험이 덧붙이지 않는다).
     """
     argv = shlex.split(rec["command"]) + list(extra_argv)
@@ -464,7 +465,7 @@ def _run_table_command(rec, extra_argv, tmp_path):
     path = tmp_path / out_name
     assert path.is_file(), f"{rec['id']}: $EVIDENCE_TABLE_DIR에 {out_name}이(가) 쓰이지 않았다"
     doc = json.loads(path.read_text(encoding="utf-8"))
-    expected_keys = {"columns", "rows"} | ({"meta"} if rec["kind"] == "measured" else set())
+    expected_keys = {"columns", "rows"}
     assert set(doc) == expected_keys, f"{rec['id']}: 표 JSON의 키가 {expected_keys}가 아니다"
     return doc
 
