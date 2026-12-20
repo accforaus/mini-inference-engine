@@ -196,6 +196,22 @@ def test_scan_includes_this_file_and_dockerfile_variants():
             assert name in scanned, name
 
 
+PRIVATE_CPU_IDENTIFIERS = [
+    ("cpu model", re.compile(_u("Xe¦on") + r"\s+[A-Za-z]+\s+\d+[A-Za-z]", re.IGNORECASE)),
+]
+
+
+def test_no_private_cpu_identifiers():
+    hits = [
+        f"{rel}:{no}: {kind}"
+        for rel, text in _text_files()
+        for no, line in enumerate(text.splitlines(), 1)
+        for kind, pattern in PRIVATE_CPU_IDENTIFIERS
+        if pattern.search(line)
+    ]
+    assert hits == [], "\n".join(hits)
+
+
 BINARY_SUFFIXES = {".png", ".webm", ".mp4", ".gif", ".jpg"}
 
 
