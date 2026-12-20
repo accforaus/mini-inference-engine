@@ -29,6 +29,10 @@ EVIDENCE_TABLE_DIR을 주고 표 파일과 형제 meta 파일을 검사하고, s
 마지막 줄이 계약 JSON이 되고 주값(레코드 unit의 대표 열)과 같은지 검사한다.
 주값 고정은 뮤턴트(주값 열 변경, 주값 줄 제거, 마지막 줄 뒤 추가 출력,
 표 JSON만 출력으로 되돌리기)를 잡는다.
+
+예외: F170 표 레코드 3개(ch11-speedup-vs-batch-vllm·sglang,
+ch12-vs-sglang, 모두 GPU 명령)는 subprocess로 돌릴 수 없어 프로세스 안에서
+GPU 확인·측정을 스텁으로 바꾸고 같은 표 계약 검사를 돌린다(파일 끝 부분).
 """
 
 import json
@@ -38,6 +42,8 @@ import shlex
 import subprocess
 import tomllib
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,18 +91,27 @@ def _assert_table_record(rec, tmp_path):
     name = argv[argv.index("--table-out") + 1]
     result = _run(rec, env_extra={"EVIDENCE_TABLE_DIR": str(tmp_path)})
     assert result.returncode == 0, f"{rec['id']}: 종료 코드 {result.returncode}: {result.stderr}"
-    path = tmp_path / name
-    assert path.is_file(), f"{rec['id']}: $EVIDENCE_TABLE_DIR에 {name} 이(가) 없다"
+    return _assert_table_files(tmp_path, name, rec["id"])
+
+
+def _assert_table_files(table_dir, name, rec_id):
+    """쓰어진 표 파일과 형제 meta를 표 모드 계약으로 검사한다.
+
+    subprocess로 돌는 레코드(위)와 GPU 없는 fixture로 돌는 F170 레코드(아래)가
+    함께 쓴다.
+    """
+    path = table_dir / name
+    assert path.is_file(), f"{rec_id}: $EVIDENCE_TABLE_DIR에 {name} 이(가) 없다"
     doc = json.loads(path.read_text(encoding="utf-8"))
     # schemas/evidence.schema.json: table은 columns·rows만 허용(additionalProperties false).
     assert set(doc) == {"columns", "rows"}, \
-        f"{rec['id']}: 표 문서 키가 {{columns, rows}}가 아니다: {sorted(doc)}"
-    assert _table_errors(doc) == [], f"{rec['id']}: {_table_errors(doc)}"
+        f"{rec_id}: 표 문서 키가 {{columns, rows}}가 아니다: {sorted(doc)}"
+    assert _table_errors(doc) == [], f"{rec_id}: {_table_errors(doc)}"
     # meta는 계약상 자리가 없으므로 표 옆 형제 파일로 쓴다(mie/report.py write_table).
-    sibling = tmp_path / (name + ".meta.json")
-    assert sibling.is_file(), f"{rec['id']}: 형제 meta 파일 {name}.meta.json 이(가) 없다"
+    sibling = table_dir / (name + ".meta.json")
+    assert sibling.is_file(), f"{rec_id}: 형제 meta 파일 {name}.meta.json 이(가) 없다"
     meta = json.loads(sibling.read_text(encoding="utf-8"))
-    assert isinstance(meta, dict) and meta, f"{rec['id']}: 형제 meta가 객체가 아니거나 비어 있다"
+    assert isinstance(meta, dict) and meta, f"{rec_id}: 형제 meta가 객체가 아니거나 비어 있다"
     return doc
 
 
@@ -314,3 +329,101 @@ def test_contract_ch15_kv_bytes_policy_smollm2_135m_cpu():
         assert obj["value"] == rows[0]["nbytes"], \
             f"value {obj['value']} 가 첫 행 nbytes {rows[0]['nbytes']} 와 다름"
     _assert_stdout_record(_records()["ch15-kv-bytes-policy-smollm2-135m-cpu"], pin)
+
+
+# --- F170 표 레코드 3개: 같은 계약을 GPU 없는 fixture로 ---
+#
+# 세 레코드는 GPU 명령(--device cuda --gpu 2)이라 subprocess로 직접 돌릴 수
+# 없다. tests/test_f170_records.py와 같은 방식으로 GPU 확인·메타데이터·측정을
+# 스텁으로 바꾸고 표를 쓰는 경로는 실제 코드로 돌린 뒤, 위 _assert_table_files로
+# 같은 스키마 계약을 검사한다. 다른 시험 파일을 import 하지 않고 스텁 설정을
+# 이 파일에 직접 둔다.
+
+
+def _run_f170_ch11_record(rid, monkeypatch, tmp_path):
+    """records.toml의 ch11 일괄 명령을 프로세스 안에서 실행하고 표 이름을 돌려준다."""
+    from bench import run_ch11_engine_batch as module
+
+    monkeypatch.chdir(ROOT)
+    argv = shlex.split(_records()[rid]["command"])
+    parser = module._parser()
+    args = parser.parse_args(argv[2:])
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    monkeypatch.setenv("F170_HF_CACHE_HOST", str(tmp_path))
+    plan = module._validate_args(args, parser)
+    monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
+    monkeypatch.setattr(module, "_gpu_metadata", lambda gpu: {"gpu_index": gpu})
+
+    def measure(_args, _plan, speculative, *_rest):
+        if speculative:
+            return {batch: {"tps": 8.0, "acceptance": 0.5}
+                    for batch in module.BATCHES}
+        return {batch: {"tps": 4.0} for batch in module.BATCHES}
+
+    monkeypatch.setattr(module, "_measure_mode", measure)
+    assert module._execute(args, parser, plan) == 0
+    return args.table_out
+
+
+def _run_f170_ch12_record(rid, monkeypatch, tmp_path):
+    """records.toml의 ch12 비교 명령을 프로세스 안에서 실행하고 표 이름을 돌려준다."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import bench.loadgen
+    from bench import run_ch12_vs_engine as module
+
+    monkeypatch.chdir(ROOT)
+    argv = shlex.split(_records()[rid]["command"])
+    parser = module._parser()
+    args = parser.parse_args(argv[2:])
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    monkeypatch.setenv("F170_HF_CACHE_HOST", str(tmp_path))
+    plan = module._validate_args(args, parser)
+    monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
+    monkeypatch.setattr(module, "_gpu_metadata", lambda gpu: {"gpu_index": gpu})
+    monkeypatch.setattr(module, "_free_port", lambda: 8000)
+    monkeypatch.setattr(bench.loadgen, "load_trace", lambda _path: ({}, []))
+    monkeypatch.setattr(module, "pinned_threads", lambda _threads: nullcontext())
+    monkeypatch.setattr(
+        module.subprocess, "Popen", lambda *_a, **_k: SimpleNamespace(pid=12345),
+    )
+    monkeypatch.setattr(module, "_wait_for_port", lambda *_a: None)
+    monkeypatch.setattr(module, "_stop_mie", lambda _process: None)
+    monkeypatch.setattr(module, "replay", lambda *_a: ([], 1.0))
+    summary = {
+        "n": 1, "completed": 1, "errors": 0, "throughput_req_s": 2.0,
+        "ttft_p50_s": 0.1, "ttft_p95_s": 0.1, "tpot_p50_s": 0.01,
+        "tpot_p95_s": 0.01, "max_concurrency": 1,
+    }
+    monkeypatch.setattr(module, "summarize_results", lambda *_a: dict(summary))
+
+    def start_external(_args, _plan, _external_args, _port, _run_dir, active, _meta):
+        active.append("external")
+        return "external"
+
+    monkeypatch.setattr(module, "_start_external", start_external)
+    monkeypatch.setattr(module, "_stop_container", lambda _name: None)
+    monkeypatch.setattr(module, "thread_metadata", lambda _threads: {"threads": 1})
+    assert module._execute(args, parser, plan) == 0
+    return args.table_out
+
+
+@pytest.mark.parametrize(
+    "rid",
+    [
+        "ch11-speedup-vs-batch-vllm-qwen3-8b-gpu",
+        "ch11-speedup-vs-batch-sglang-qwen3-8b-gpu",
+    ],
+)
+def test_contract_f170_ch11_table_record(rid, monkeypatch, tmp_path):
+    """주 검사: 표 문서는 columns·rows만, 형제 meta 파일이 차 있지 않다."""
+    name = _run_f170_ch11_record(rid, monkeypatch, tmp_path)
+    _assert_table_files(tmp_path, name, rid)
+
+
+def test_contract_f170_ch12_table_record(monkeypatch, tmp_path):
+    """주 검사: ch12 비교 표도 같은 계약(표 columns·rows만 + 형제 meta)."""
+    rid = "ch12-vs-sglang-qwen3-8b-gpu"
+    name = _run_f170_ch12_record(rid, monkeypatch, tmp_path)
+    _assert_table_files(tmp_path, name, rid)
