@@ -44,3 +44,7 @@ command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/
 [[command]]
 id = "ch12-flags-equivalence-smollm2-135m-cpu"
 command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
+
+[[command]]
+id = "ch12-vs-sglang-qwen3-8b-gpu"
+command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
