@@ -220,7 +220,8 @@ class _Handler(BaseHTTPRequestHandler):
                 piece = ""
             else:
                 pending_ids.clear()
-            self._send_sse({"choices": [{"delta": {"content": piece}}]})
+            if piece:
+                self._send_sse({"choices": [{"delta": {"content": piece}}]})
 
         try:
             serving.submit(prompt_ids, max_tokens, on_token=on_token)
