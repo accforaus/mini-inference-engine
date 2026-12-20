@@ -186,7 +186,8 @@ def _start_external(
     command = [
         "docker", "run", "-d", "--rm", "--pull=never", "--name", name,
         "--network", "host", *_docker_gpu_args(args.gpu),
-        "-e", "HF_HOME=/hf", "-v", f"{hf_cache}:/hf",
+        "-e", "HF_HOME=/hf", "-e", "HF_HUB_OFFLINE=1", "-e", "TRANSFORMERS_OFFLINE=1",
+        "-v", f"{hf_cache}:/hf:ro",
         plan["engine_image"], *external_args,
     ]
     started = subprocess.run(command, capture_output=True, text=True, timeout=120)
