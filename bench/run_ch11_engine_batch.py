@@ -467,7 +467,6 @@ def _measure_mode(
         )
         samples = {}
         for batch in BATCHES:
-            _assert_gpu_empty(args.gpu)
             samples[batch] = _run_batch(
                 url, args.model, args.engine, batch, args.output_len,
                 speculative, args.request_timeout,
