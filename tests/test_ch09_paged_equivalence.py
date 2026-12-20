@@ -512,6 +512,32 @@ def test_paged_append_exact_block_boundary_allocates_one_block():
     assert cache.allocator.free_blocks == (1, 2, 3)
 
 
+def test_paged_write_direct_exact_boundary_and_new_block_allocation():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cache = PagedKVCache(_cfg(), block_size=4, num_blocks=4, dtype=torch.float32)
+    for position in range(5):
+        for layer in range(cache.cfg.num_hidden_layers):
+            k = torch.full((2, 4), float(100 * layer + position), dtype=torch.float32)
+            v = torch.full((2, 4), float(1000 + 100 * layer + position), dtype=torch.float32)
+            cache.write(layer, position, k, v)
+        if position == 3:
+            assert cache.seq_len == 4
+            assert cache.block_table == [0]
+            assert cache.allocator.refcounts == (1, 0, 0, 0)
+
+    assert cache.seq_len == 5
+    assert cache.block_table == [0, 1]
+    assert cache._managed_ids == [0, 1]
+    assert cache.allocator.refcounts == (1, 1, 0, 0)
+    assert cache.allocator.free_blocks == (2, 3)
+    for layer in range(cache.cfg.num_hidden_layers):
+        assert torch.all(cache._k[layer][0, 3] == 100 * layer + 3)
+        assert torch.all(cache._v[layer][0, 3] == 1000 + 100 * layer + 3)
+        assert torch.all(cache._k[layer][1, 0] == 100 * layer + 4)
+        assert torch.all(cache._v[layer][1, 0] == 1000 + 100 * layer + 4)
+
+
 def test_paged_gather_exact_boundary_does_not_touch_unused_block():
     from mie.kv.paged_cache import PagedKVCache
 
