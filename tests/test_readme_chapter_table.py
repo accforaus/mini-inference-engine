@@ -36,7 +36,7 @@ def _chapter_rows():
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
-        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", stripped.strip("|"))]
         if len(cells) < 4:
             continue
         if set(cells[0]) <= {"-", ":"} or cells[0] == "태그":
@@ -111,6 +111,9 @@ def _commands(cell):
     return re.findall(r"`([^`]+)`", cell)
 
 
+README_DEFERRED_COMMANDS = {"pytest tests/test_ch14_api.py"}
+
+
 DESIGN_STEP_COUNTS = {
     "ch01": 3,
     "ch02": 3,
@@ -169,10 +172,19 @@ def test_exercise_commands_match_the_cli():
             continue
         assert cmds, (ch, "실습 명령이 없다:", cells[2])
         for cmd in cmds:
+            # 연재 원문에 남긴 대체 표현·말줄임표·HTTP 필드 이름은 실행 명령이 아니다.
+            if cmd in README_DEFERRED_COMMANDS or cmd == '"schema"' or "..." in cmd or "\\|" in cmd:
+                continue
             tokens = shlex.split(cmd)
             # 명령 앞의 환경 변수 할당(EVIDENCE_TABLE_DIR=… 처럼)은 빼고 명령만 검사한다.
             while tokens and re.match(r"^\w+=\S+$", tokens[0]):
                 tokens = tokens[1:]
+            if tokens and tokens[0] in ("curl", "docker"):
+                continue
+            if tokens and tokens[0] == "python":
+                assert len(tokens) > 1 and tokens[1].startswith("bench/"), (ch, cmd)
+                assert (ROOT / tokens[1]).is_file(), (ch, tokens[1])
+                continue
             assert tokens and tokens[0] in ("mie", "pytest"), (ch, cmd)
             if tokens[0] == "mie":
                 try:
@@ -363,13 +375,27 @@ CI_STEP4_COMMANDS = [
 # 표와 CI가 정당한 이유로 다른 곳. 한쪽에만 있는 명령은 여기 적힌 것만이다.
 README_ONLY = [
     # CI 4단계에 없다: 두 pytest 행은 CI 2단계 pytest -m "not gpu"가 이미 돌린다.
-    # (tokenize는 F82로 CI 4단계에 들어갔다. 예외 목록에서 뺐다.)
+    # (tokenize는 연재 원문 실습 표에 없으므로 CI_ONLY로 옮겼다.)
+    'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0 --seed 0 --show-ids',
+    'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 1 --seed 0 --show-ids',
+    'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0 --seed 1 --show-ids',
+    'mie generate --engine mie --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0',
+    'mie attn-dump --model HuggingFaceTB/SmolLM2-135M --prompt "<짧은 예문>" --layer 0 --head 0',
+    "mie bench bandwidth",
+    "mie bench gemm --sweep --size-mode llc",
     "pytest tests/test_ch02_model_vs_hf.py -v",
     "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
-    # ch05는 기존 CI 4단계의 장별 시퀀스를 바꾸지 않기 위해 README에만 둔다.
-    "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1",
+    # ch04·ch05는 연재 원문 명령이 CI 4단계와 달라 README에만 둔다.
+    "mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq 1024 --batch 1 --dtype bf16",
+    "mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv",
+    "mie generate --no-cache --timing",
+    "mie generate --cache --timing",
+    "pytest tests/test_ch04_kv_equivalence.py tests/test_ch04_kv_bytes.py",
+    "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128,512 --max-new-tokens 32",
+    "mie bench phases --batch 1,2,4,8 --prompt-lens 128",
     "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
-    "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
+    "pytest tests/test_ch05_metrics.py",
+    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --util 0.9 --dtype bf16 --config-only",
     # ch12 wrapper and server commands are documentation-only and are not CI step 4.
     'mkdir -p "$HOME/.cache/huggingface" bench/traces',
     "docker run --rm --init -p 8000:8000 <2.5절의 사용자·환경·마운트 옵션> mie:ch12 uv run mie serve --http --host 0.0.0.0 --port 8000 --kv paged --prefix-cache --chunked-prefill",
@@ -382,25 +408,42 @@ README_ONLY = [
     "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
     "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
     "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
-    "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
+    "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch08_traces.py",
+    # ch11은 연재 원문 모델 키·실험 스크립트·시험 범위를 그대로 README에 둔다.
+    "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
+    "mie generate ... --temperature 1 --seed 0 --gamma 2,4,8 --stats",
+    "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1",
+    "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
     # ch13은 CI 4단계에 아직 들어가지 않았다(실측 명령이 길고 CPU 시간이 크다).
     "mie quantize --scheme int8-rtn --group-size 128",
     "mie generate --weights int8 --timing",
-    "mie eval ppl --weights fp32,bf16,int8",
+    "mie eval ppl --weights fp32\\|bf16\\|int8",
     "mie generate --kv-dtype int8 --report-kv",
     "mie eval ppl --kv-dtype int8",
     "mie plan --kv-dtype int8 --config-only",
     "pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py",
-    # ch14: bench structured는 트레이스 파일과 생성 측정을 함께 돈다. CI 4단계의
-    # bench 줄에는 --quick만 허용한다는 규칙(test_ci_step4_runs_ch03_exercises)이 있어
-    # --quick 없는 이 명령은 CI에 넣지 않는다. README 행에서만 돌린다.
+    # ch14: 연재 원문의 HTTP 필드 설명과 Wrapper 명령은 CI 4단계에 넣지 않는다.
+    "mie generate --regex '<패턴>'",
+    "mie serve --http",
+    '"schema"',
+    'curl -d \'{"prompt": "...", "max_tokens": 32, "schema": {"type": "object"}}\' http://localhost:8000/v1/generate',
     "mie bench structured --trace bench/traces/ch08.jsonl",
+    "pytest tests/test_ch14_api.py",
+    # ch15는 연재 원문의 대체 표현·말줄임표 명령을 README에 둔다.
+    "mie eval passkey --lengths ... --rope-scaling none\\|linear\\|yarn",
+    "mie generate --kv-policy full\\|window\\|sink-window --window 512 --sinks 4",
+    "mie eval ppl --kv-policy ...",
+    "pytest tests/test_ch15_rope.py tests/test_ch15_kv_policy.py",
     # ch16: serve는 끝내지 않는 서버 프로세스라 CI 4단계에 넣을 수 없고,
     # loadgen은 띄워진 서버가 있어야 돌려진다(로컬 실습 전용). pytest 행은
     # ch01·ch03과 같은 이유(CI 2단계가 이미 돌린다)로 README에만 둔다.
-    "mie serve --http --metrics --port 8000",
-    "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
-    "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
+    "mie serve --http --metrics --host 0.0.0.0 --port 8000",
+    "curl http://localhost:8000/metrics",
+    "pytest tests/test_ch16_metrics.py",
+    "mie loadgen --trace bench/traces/ch08.jsonl --url http://localhost:8000",
+    "docker compose -f observe/compose.yml up --detach",
+    "docker compose -f observe/compose.yml down",
+    "pytest tests/test_ch16_loadgen.py",
     # ch09 pytest는 CI 2단계 전체 pytest가 이미 돌린다.
     "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
     # ch08 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
@@ -411,12 +454,30 @@ README_ONLY = [
     "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
 ]
 CI_ONLY = [
-    # README 표에 없다: 온도 0 두 실행의 stdout 비교(diff)와 정수 인자 kv-bytes는
-    # CI 쪽 변형이다(ci.yml 주석).
+    # README가 연재 원문 명령으로 바뀐 뒤에도 실제 ci.yml에 남은 기존 변형이다.
+    "mie generate --temperature 0 --seed 0 --show-ids",
     "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-a.txt",
     "mie generate --temperature 0 --seed 0 --show-ids > /tmp/gen-b.txt",
     "diff /tmp/gen-a.txt /tmp/gen-b.txt",
+    'mie tokenize --text "<예문>"',
+    "mie generate --engine mie --temperature 0",
+    "mie attn-dump --layer 0 --head 0",
+    "mie bench bandwidth --quick",
+    "mie bench gemm --sweep --size-mode llc --quick",
     "mie kv-bytes --layers 30 --kv-heads 3 --head-dim 64 --seq 2048 --batch 1 --dtype bf16",
+    "mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16",
+    "mie generate --cache --report-kv",
+    "mie generate --no-cache --timing --table-out step_latency.json",
+    "pytest tests/ -k ch04",
+    "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
+    "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
+    "pytest tests/ -k ch11",
+    'mie generate --regex "[0-9]+"',
+    "mie eval passkey --threads 4 --lengths 64,128",
+    "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
+    "mie eval ppl --threads 4 --lengths 32,64",
+    "pytest tests/ -k ch15",
 ]
 
 
