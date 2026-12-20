@@ -189,6 +189,11 @@ def test_each_record_has_required_fields():
             f"{rid}: 출력 열 이름이 비어 있다"
 
 
+def test_ch02_gqa_equivalence_record_unit_is_abs_error():
+    record = next(r for r in _load()["record"] if r["id"] == "ch02-gqa-equivalence-cpu")
+    assert record["unit"] == "abs error"
+
+
 def test_command_is_relative_or_absent():
     """명령은 저장소 기준 상대 경로 또는 설치된 진입점 이름만 쓴다(홈 경로 금지)."""
     for r in _load()["record"]:
