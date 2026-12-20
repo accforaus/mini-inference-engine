@@ -37,3 +37,13 @@ def test_write_table_has_only_columns_and_rows(monkeypatch, tmp_path):
     assert set(doc) == {"columns", "rows"}
     assert doc["columns"] == columns
     assert doc["rows"] == rows
+
+
+def test_write_table_keeps_legacy_meta_for_other_callers(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    columns = [{"name": "stage"}]
+    rows = [["loaded"]]
+    got = report.write_table("legacy.json", columns, rows, {"gpu_index": 2})
+    doc = json.loads(got.read_text(encoding="utf-8"))
+    assert doc["meta"] == {"gpu_index": 2}
+    assert not (tmp_path / "legacy.json.meta.json").exists()
