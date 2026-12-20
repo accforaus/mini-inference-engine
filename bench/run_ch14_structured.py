@@ -308,10 +308,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"오류: {e}", file=sys.stderr)
         return 1
     if args.valid_rate and args.json and table["rows"]:
-        # stdout.value 계약(evidence.py 285-299): 주값은 첫 행(unconstrained)의
-        # valid_rate(unit ratio)다. 행 순서는 ("unconstrained", "constrained")이다.
+        # stdout.value 계약(evidence.py 285-299): 주값은 제약 행(regex 제약이
+        # 걸린 행)의 valid_rate(unit ratio)다. unconstrained 행은 대조용이다.
         names = [column["name"] for column in VALID_RATE_COLUMNS]
-        table["value"] = table["rows"][0][names.index("valid_rate")]
+        constraint_col = names.index("constraint")
+        rate_col = names.index("valid_rate")
+        constrained = [row for row in table["rows"]
+                       if row[constraint_col] == "constrained"]
+        if len(constrained) != 1:
+            parser.error("주값을 내려면 제약 행이 정확히 1개여야 한다")
+        table["value"] = constrained[0][rate_col]
     _print_table(table, args.json, args.threads)
     return 0
 
