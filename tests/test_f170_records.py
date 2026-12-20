@@ -1,9 +1,9 @@
 """F170 additive record and command-table contracts.
 
-The table contract is the path used by kb ``evidence run --table-from``:
-``kb/tools/src/kb_tools/evidence.py:627-658`` reads the table file and assigns it
-to ``record["table"]``. ``kb/schemas/evidence.schema.json:98-105`` requires
-``columns`` and ``rows`` with ``additionalProperties: false``. The tests below
+The table contract is used by kb evidence `run` --table-from:
+`evidence.py:627-658` reads the table file and assigns it to `record["table"]`.
+`schemas/evidence.schema.json:98-105` requires `columns` and `rows` with
+`additionalProperties: false`. The tests below
 use fixture data through the real writer; they do not rerun or reuse GPU JSON.
 """
 
