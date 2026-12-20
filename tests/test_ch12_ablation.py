@@ -259,3 +259,40 @@ def test_committed_ch12_traces_and_generation_commands_are_reproducible():
         ), name
     assert any("run_ch12_ablation.py" in command for command in by_id.values())
     assert any("run_ch12_flags.py" in command for command in by_id.values())
+
+
+def test_gpu_ablation_records_gpu_name_and_driver(monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    import torch
+
+    from bench import run_ch12_ablation
+
+    table = {
+        "columns": [{"name": "step"}],
+        "rows": [["nocache"]],
+        "meta": {},
+    }
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(run_ch12_ablation, "run_ablation", lambda *args, **kwargs: table)
+    monkeypatch.setattr(run_ch12_ablation, "pinned_threads", lambda threads: nullcontext())
+    monkeypatch.setattr(run_ch12_ablation, "thread_metadata", lambda threads: {})
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer", lambda *args: (object(), object(), None)
+    )
+    monkeypatch.setattr(
+        run_ch12_ablation, "_gpu_metadata",
+        lambda: {"gpu_name": "DUMMY-GPU", "driver_version": "DUMMY-DRIVER"},
+        raising=False,
+    )
+
+    rc = run_ch12_ablation.main([
+        "--trace", "bench/traces/ch12-chat.jsonl", "--steps", "nocache,kv",
+        "--limit", "1", "--device", "cuda", "--dtype", "bf16",
+    ])
+
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["meta"]["gpu"] == {
+        "gpu_name": "DUMMY-GPU", "driver_version": "DUMMY-DRIVER",
+    }
