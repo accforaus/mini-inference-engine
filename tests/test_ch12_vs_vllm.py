@@ -7,6 +7,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
+_PINNED_VLLM_IMAGE = (
+    "vllm/vllm-openai:v0.34.0@sha256:"
+    "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+)
+_PINNED_VLLM_DIGEST = "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+
+
 class _CompletionHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -129,3 +136,101 @@ def test_gpu_metadata_accepts_a_single_remapped_container_gpu(monkeypatch):
         "gpu_name": "DUMMY-GPU",
         "driver_version": "DUMMY-DRIVER",
     }
+
+
+def test_gpu_metadata_rejects_missing_requested_gpu_in_multiple_rows(monkeypatch):
+    from subprocess import CompletedProcess
+
+    from bench import run_ch12_vs_vllm
+
+    def fake_run(command, **kwargs):
+        assert command[:2] == ["nvidia-smi", "--query-gpu=index,name,driver_version"]
+        return CompletedProcess(
+            command,
+            0,
+            stdout=(
+                "0, DUMMY-GPU-0, DUMMY-DRIVER-0\n"
+                "1, DUMMY-GPU-1, DUMMY-DRIVER-1\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(run_ch12_vs_vllm.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="GPU 2"):
+        run_ch12_vs_vllm._gpu_metadata(2)
+
+
+def test_comparison_rejects_stable_image_tag_without_digest(capsys):
+    from bench import run_ch12_vs_vllm
+
+    with pytest.raises(SystemExit) as exc_info:
+        run_ch12_vs_vllm.main([
+            "--dry-run", "--gpu", "2", "--model", "Qwen/Qwen3-8B",
+            "--trace", "bench/traces/ch12-chat.jsonl",
+            "--vllm-image", "vllm/vllm-openai:v0.34.0",
+        ])
+
+    assert exc_info.value.code == 2
+    assert "digest" in capsys.readouterr().err
+
+
+def test_comparison_dry_run_pins_vllm_image_metadata(capsys):
+    from bench import run_ch12_vs_vllm
+
+    rc = run_ch12_vs_vllm.main([
+        "--dry-run", "--gpu", "2", "--model", "Qwen/Qwen3-8B",
+        "--trace", "bench/traces/ch12-chat.jsonl",
+    ])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["vllm_version"] == "0.34.0"
+    assert plan["vllm_image"] == _PINNED_VLLM_IMAGE
+    assert plan["vllm_image_digest"] == _PINNED_VLLM_DIGEST
+
+
+def test_comparison_execution_metadata_helper_pins_vllm_image():
+    from bench import run_ch12_vs_vllm
+
+    parser = run_ch12_vs_vllm._parser()
+    args = parser.parse_args([
+        "--gpu", "2", "--model", "Qwen/Qwen3-8B",
+        "--trace", "bench/traces/ch12-chat.jsonl",
+    ])
+    version, _repository_tag, digest, revision, mie, vllm = run_ch12_vs_vllm._validate_args(
+        args, parser,
+    )
+
+    meta = run_ch12_vs_vllm._comparison_metadata(
+        args, version, digest, revision, mie, vllm,
+    )
+
+    assert meta["vllm_version"] == "0.34.0"
+    assert meta["vllm_image"] == _PINNED_VLLM_IMAGE
+    assert meta["vllm_image_digest"] == _PINNED_VLLM_DIGEST
+
+
+def test_comparison_dry_run_pins_vllm_model_revision(capsys):
+    from bench import run_ch12_vs_vllm
+
+    rc = run_ch12_vs_vllm.main([
+        "--dry-run", "--gpu", "2", "--model", "Qwen/Qwen3-8B",
+        "--trace", "bench/traces/ch12-chat.jsonl",
+    ])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    command = plan["vllm_command"]
+    assert "--revision" in command
+    assert command[command.index("--revision") + 1] == plan["model_revision"]
+
+
+def test_mie_pid_record_names_container_namespace_pid(tmp_path):
+    from bench import run_ch12_vs_vllm
+
+    meta = run_ch12_vs_vllm._record_mie_pid(tmp_path, 12345)
+
+    assert (tmp_path / "mie.container_pid").read_text(encoding="utf-8") == "12345\n"
+    assert meta == {"mie_container_pid": 12345}
+    assert not (tmp_path / "mie.pid").exists()
