@@ -125,7 +125,9 @@ EXEMPT = re.compile(r"public" r"-ok:\s*\S")
 def _is_private_ref(line):
     if EXEMPT.search(line):
         return False
-    return any(pat.search(line) for pat in PRIVATE_REFS) or bool(_name_hits(line, PRIVATE_NAME_HASHES))
+    return any(pat.search(line) for pat in PRIVATE_REFS) or any(
+        pattern.search(line) for _, pattern in PRIVATE_IDENTIFIER_PATTERNS
+    ) or bool(_name_hits(line, PRIVATE_NAME_HASHES))
 
 
 def _is_text_file(path):
