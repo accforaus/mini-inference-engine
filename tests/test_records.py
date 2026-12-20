@@ -164,6 +164,22 @@ def test_table_exists_and_has_records():
     assert records, "표에 record 행이 하나도 없다"
 
 
+def test_record_and_command_tables_document_separate_namespaces():
+    header = RECORDS_TOML.read_text(encoding="utf-8").split("[[record]]", 1)[0]
+    assert "command 표와 record 표는 별도 이름공간" in header
+    assert "같은 id는 같은 command 문자열" in header
+
+
+def test_same_id_has_same_command_in_record_and_command_tables():
+    data = _load()
+    records = {r["id"]: r for r in data["record"]}
+    commands = {c["id"]: c for c in data.get("command", [])}
+    shared = set(records) & set(commands)
+    assert shared, "비교할 같은 id가 없다"
+    for rid in shared:
+        assert records[rid]["command"] == commands[rid]["command"], rid
+
+
 def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
