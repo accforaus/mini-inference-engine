@@ -1,5 +1,6 @@
 """GPU-less contracts for external-engine ch11 batch benchmarks."""
 
+import io
 import json
 import subprocess
 
@@ -44,6 +45,21 @@ def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
     assert config["num_speculative_tokens"] == 4
     assert config["revision"] == plan["draft_model_revision"]
     assert spec[spec.index("--revision") + 1] == plan["model_revision"]
+
+
+def test_vllm_spec_decode_metrics_flag_is_only_on_speculative_command(capsys):
+    from bench import run_ch11_engine_batch
+
+    rc = run_ch11_engine_batch.main(["--dry-run", "--engine", "vllm", "--gpu", "2"])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    flag = "--per-request-spec-decode-metrics"
+    spec = plan["engine_commands"]["spec"]
+    base = plan["engine_commands"]["base"]
+    assert flag in spec
+    assert spec[spec.index(flag) + 1] == "summary"
+    assert flag not in base
 
 
 def test_vllm_default_budget_leaves_room_for_speculative_slots(capsys):
@@ -117,6 +133,9 @@ def test_speedup_is_spec_over_base_and_null_acceptance_has_a_reason():
     assert table["rows"][0] == ["vllm", 1, 4, 8.0, 4.0, 2.0, None]
     assert table["meta"]["acceptance_reasons"]
     assert table["meta"]["acceptance_reasons"][0]["batch"] == 1
+    assert table["meta"]["acceptance_reasons"][0]["reason"] == (
+        "speculative acceptance metrics were not present in the engine response"
+    )
 
 
 def test_acceptance_metrics_are_read_from_both_engine_response_shapes():
@@ -130,6 +149,33 @@ def test_acceptance_metrics_are_read_from_both_engine_response_shapes():
     }
     assert run_ch11_engine_batch._acceptance_from_payload(vllm_payload) == 0.5
     assert run_ch11_engine_batch._acceptance_from_payload(sglang_payload) == 0.25
+
+
+def test_request_completion_reads_final_usage_speculative_metrics(monkeypatch):
+    from bench import run_ch11_engine_batch as module
+
+    response_body = b"".join(
+        b"data: " + json.dumps(payload).encode("utf-8") + b"\n\n"
+        for payload in (
+            {"choices": [{"text": "draft"}]},
+            {
+                "usage": {"completion_tokens": 3},
+                "metrics": {
+                    "speculative_decoding": {"draft_acceptance_rate": 0.625},
+                },
+            },
+        )
+    ) + b"data: " + module._DONE.encode("utf-8") + b"\n\n"
+    monkeypatch.setattr(
+        module.urllib.request, "urlopen",
+        lambda *args, **kwargs: io.BytesIO(response_body),
+    )
+
+    result = module._request_completion(
+        "http://127.0.0.1:8000", "prompt", "model", "vllm", 32, True, 300,
+    )
+
+    assert result == {"tokens": 3, "acceptance": 0.625}
 
 
 def test_gpu_guard_rejects_a_compute_process(monkeypatch):
