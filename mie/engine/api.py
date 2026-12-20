@@ -233,9 +233,87 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send_sse({"choices": [{"delta": {"content": piece}}]})
         self._send_sse("[DONE]")
 
+    def _do_v1_completions(self, serving, body):
+        prompt_ids = body.get("prompt")
+        if (not isinstance(prompt_ids, list) or not prompt_ids
+                or any(not isinstance(v, int) or isinstance(v, bool) for v in prompt_ids)):
+            self._send_json(400, {"error": "prompt는 1개 이상의 정수 목록이어야 한다"})
+            return
+        max_tokens = body.get("max_tokens", _DEFAULT_OUTPUT_LEN)
+        if (not isinstance(max_tokens, int) or isinstance(max_tokens, bool)
+                or max_tokens < 1):
+            self._send_json(400, {"error": "max_tokens는 1 이상의 정수여야 한다"})
+            return
+        stream = body.get("stream", False)
+        if not isinstance(stream, bool):
+            self._send_json(400, {"error": "stream은 bool이어야 한다"})
+            return
+        tokenizer = getattr(serving.generator, "tokenizer", None)
+        if tokenizer is None:
+            self._send_json(500, {"error": "생성기에 토크나이저가 없다"})
+            return
+
+        token_count = 0
+
+        def count_token(_token):
+            nonlocal token_count
+            token_count += 1
+
+        if not stream:
+            try:
+                result = serving.submit(prompt_ids, max_tokens, on_token=count_token)
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(500, {"error": str(exc)})
+                return
+            self._send_json(200, {
+                "choices": [{
+                    "text": result["text"], "index": 0, "finish_reason": "length",
+                }],
+                "usage": {"completion_tokens": token_count},
+            })
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+
+        pending_ids = []
+
+        def on_stream_token(token):
+            nonlocal token_count
+            token_count += 1
+            pending_ids.append(token)
+            piece = tokenizer.decode(pending_ids)
+            if "\ufffd" in piece:
+                piece = ""
+            else:
+                pending_ids.clear()
+            if piece:
+                self._send_sse({"choices": [{
+                    "text": piece, "index": 0, "finish_reason": None,
+                }]})
+
+        try:
+            serving.submit(prompt_ids, max_tokens, on_token=on_stream_token)
+        except Exception as exc:  # noqa: BLE001 - SSE 헤더 이후에는 이벤트로 오류를 알린다
+            self._send_sse({"error": str(exc)})
+            self._send_sse("[DONE]")
+            return
+        if pending_ids:
+            piece = tokenizer.decode(pending_ids)
+            if piece and "\ufffd" not in piece:
+                self._send_sse({"choices": [{
+                    "text": piece, "index": 0, "finish_reason": None,
+                }]})
+        self._send_sse({"choices": [], "usage": {"completion_tokens": token_count}})
+        self._send_sse("[DONE]")
+
     def do_POST(self):
         serving = self.server.serving
-        if self.path not in ("/generate", "/v1/generate"):
+        if self.path not in ("/generate", "/v1/generate", "/v1/completions"):
             self._send_json(404, {"error": f"없는 경로: {self.path}"})
             return
         try:
@@ -246,6 +324,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(body, dict):
             self._send_json(400, {"error": "본문은 객체여야 한다"})
+            return
+        if self.path == "/v1/completions":
+            self._do_v1_completions(serving, body)
             return
         if self.path == "/v1/generate":
             self._do_v1_generate(serving, body)

@@ -850,6 +850,22 @@ id = "ch12-ablation-smollm2-135m-longdoc-cpu"
 command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --table-out ch12_ablation_longdoc.json"
 
 [[command]]
+id = "ch12-ablation-qwen3-8b-chat-gpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_chat_gpu.json"
+
+[[command]]
+id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_sharedprefix_gpu.json"
+
+[[command]]
+id = "ch12-ablation-qwen3-8b-longdoc-gpu"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_longdoc_gpu.json"
+
+[[command]]
+id = "ch12-vs-vllm-qwen3-8b-gpu"
+command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_vllm.json"
+
+[[command]]
 id = "ch12-flags-equivalence-smollm2-135m-cpu"
 command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
 
@@ -905,31 +921,31 @@ note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, st
 [[record]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"
 kind = "measured"
-command = "없음"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_chat_gpu.json"
 unit = "req/s"
 columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "GPU 후속 티켓. 짧은 대화 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+note = "실측(GPU). CPU 판과 같은 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
 kind = "measured"
-command = "없음"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_sharedprefix_gpu.json"
 unit = "req/s"
 columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "GPU 후속 티켓. 공통 앞부분 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+note = "실측(GPU). CPU 판과 같은 공통 앞부분 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-longdoc-gpu"
 kind = "measured"
-command = "없음"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_longdoc_gpu.json"
 unit = "req/s"
 columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "GPU 후속 티켓. 긴 문서 부하의 ablation을 GPU에서 측정할 항목이며 현재 명령과 측정을 실행하지 않습니다."
+note = "실측(GPU). CPU 판과 같은 긴 문서 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
 
 [[record]]
 id = "ch12-vs-vllm-qwen3-8b-gpu"
 kind = "measured"
-command = "없음"
+command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_vllm.json"
 unit = "req/s"
-columns = []
-note = "GPU 후속 티켓. vLLM 비교 명령과 출력 열은 후속 작업에서 확정하며 현재 실행하지 않습니다."
+columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
+note = "실측(GPU). 같은 model·trace로 mie HTTP와 고정 vLLM 이미지를 차례로 실행하고 같은 completions-stream 클라이언트로 비교한다. 이미지 tag·digest·vLLM 버전과 GPU 종류·드라이버를 meta에 기록한다."

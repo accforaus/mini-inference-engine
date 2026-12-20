@@ -2164,7 +2164,7 @@ def _cmd_serve_offline(args: argparse.Namespace) -> int:
     if args.trace is None:
         args.parser.error("--offline에는 --trace가 필요하다")
     if args.dtype is None:
-        # --http에서는 --dtype·--device를 거부하므로, 기본값(fp32·cpu)은 여기서 복원한다.
+        # HTTP와 offline이 같은 인자를 쓰므로 offline 기본값(fp32)을 복원한다.
         args.dtype = "fp32"
     if args.device is None:
         args.device = "cpu"
@@ -2671,9 +2671,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default=None,
-                   help="연산 dtype. --offline 전용(기본 fp32). --http에는 줄 수 없다")
+                   help="연산 dtype. offline 기본 fp32, HTTP는 --device와 함께 지정")
     p.add_argument("--device", choices=["cpu", "cuda"], default=None,
-                   help="장치. --offline 전용(기본 cpu). --http에는 줄 수 없다")
+                   help="장치. offline 기본 cpu, HTTP는 --dtype와 함께 지정")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.set_defaults(func=_cmd_serve, parser=p)
@@ -2748,10 +2748,9 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
     """생성 서버. 모델은 읽기 전에 인자를 먼저 검사한다(실패 경로 시험이 모델 로딩을 기다리지 않게)."""
     if not args.http:
         args.parser.error("serve는 --http 없이는 켤 수 없다(HTTP 인터페이스가 ch16의 측정 경로다)")
-    if args.dtype is not None:
-        args.parser.error("--http는 --dtype을 받지 않는다: 생성 서버의 dtype은 fp32로 고정이다")
-    if args.device is not None:
-        args.parser.error("--http는 --device을 받지 않는다: 생성 서버의 장치는 cpu로 고정이다")
+    if (args.dtype is None) != (args.device is None):
+        flag = "--dtype" if args.dtype is not None else "--device"
+        args.parser.error(f"--http는 {flag}을 받지 않는다: --dtype과 --device를 함께 지정해야 한다")
     if not 1 <= args.port <= 65535:
         args.parser.error(f"포트는 1~65535 이어야 한다: {args.port}")
     if args.token_budget is not None:
@@ -2777,6 +2776,7 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
             args.kv is not None or args.prefix_cache or args.chunked_prefill
             or args.token_budget is not None or args.block_size is not None
         )
+        engine_kwargs = {}
         if engine_flags:
             config_kwargs = {
                 "paged": args.kv == "paged" or (
@@ -2790,7 +2790,12 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
             }
             if args.block_size is not None:
                 config_kwargs["block_size"] = args.block_size[0]
-            engine = GenerationEngine(args.model, config=EngineConfig(**config_kwargs))
+            engine_kwargs["config"] = EngineConfig(**config_kwargs)
+        if args.dtype is not None:
+            engine_kwargs["dtype"] = args.dtype
+            engine_kwargs["device"] = args.device
+        if engine_kwargs:
+            engine = GenerationEngine(args.model, **engine_kwargs)
         else:
             # ch16 시험과 호출자가 GenerationEngine(model)만 제공하는 호환성을 유지한다.
             engine = GenerationEngine(args.model)
