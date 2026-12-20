@@ -111,6 +111,38 @@ def _commands(cell):
     return re.findall(r"`([^`]+)`", cell)
 
 
+DESIGN_STEP_COUNTS = {
+    "ch01": 3,
+    "ch02": 3,
+    "ch03": 4,
+    "ch04": 4,
+    "ch05": 4,
+    "ch06": 4,
+    "ch07": 4,
+    "ch08": 4,
+    "ch09": 4,
+    "ch10": 5,
+    "ch11": 4,
+    "ch12": 4,
+    "ch13": 7,
+    "ch14": 5,
+    "ch15": 4,
+    "ch16": 7,
+}
+
+
+@pytest.mark.parametrize("ch,count", sorted(DESIGN_STEP_COUNTS.items()))
+def test_readme_command_cell_preserves_design_step_count(ch, count):
+    cells = _chapter_rows()[ch]
+    assert len(cells[2].split("<br>")) == count
+
+
+def test_readme_preserves_escaped_table_pipes():
+    cells = _chapter_rows()
+    assert "fp32\\|bf16\\|int8" in cells["ch13"][2]
+    assert "full\\|window\\|sink-window" in cells["ch15"][2]
+
+
 def test_ch12_step_one_preserves_the_wrapper_text():
     commands = README_ROW_COMMANDS["ch12"]
     cells = _chapter_rows()["ch12"]
@@ -168,31 +200,34 @@ def test_exercise_commands_match_the_cli():
 README_ROW_COMMANDS = {
     "ch00": [],
     "ch01": [
-        "mie generate --temperature 0 --seed 0 --show-ids",
-        'mie tokenize --text "<예문>"',
+        'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0 --seed 0 --show-ids',
+        'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 1 --seed 0 --show-ids',
+        'mie generate --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0 --seed 1 --show-ids',
         "pytest tests/test_ch01_sampling.py tests/test_ch01_generate.py",
     ],
     "ch02": [
         "pytest tests/test_ch02_model_vs_hf.py -v",
-        "mie generate --engine mie --temperature 0",
-        "mie attn-dump --layer 0 --head 0",
+        'mie generate --engine mie --model HuggingFaceTB/SmolLM2-135M --prompt "<예문>" --temperature 0',
+        'mie attn-dump --model HuggingFaceTB/SmolLM2-135M --prompt "<짧은 예문>" --layer 0 --head 0',
     ],
     "ch03": [
         "mie env",
-        "mie bench bandwidth --quick",
-        "mie bench gemm --sweep --size-mode llc --quick",
+        "mie bench bandwidth",
+        "mie bench gemm --sweep --size-mode llc",
         "pytest tests/test_ch03_cost.py tests/test_ch03_harness.py",
     ],
     "ch04": [
-        "mie kv-bytes --model smollm2-135m --seq 2048 --dtype bf16",
-        "mie generate --cache --report-kv",
-        "EVIDENCE_TABLE_DIR=/tmp mie generate --no-cache --timing --table-out step_latency.json",
-        "pytest tests/ -k ch04",
+        "mie kv-bytes --model HuggingFaceTB/SmolLM2-135M --seq 1024 --batch 1 --dtype bf16",
+        "mie generate --model HuggingFaceTB/SmolLM2-135M --cache --max-new-tokens 64 --report-kv",
+        "mie generate --no-cache --timing",
+        "mie generate --cache --timing",
+        "pytest tests/test_ch04_kv_equivalence.py tests/test_ch04_kv_bytes.py",
     ],
     "ch05": [
-        "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128 --max-new-tokens 4 --repeat 1",
+        "mie bench phases --model HuggingFaceTB/SmolLM2-135M --prompt-lens 32,128,512 --max-new-tokens 32",
+        "mie bench phases --batch 1,2,4,8 --prompt-lens 128",
         "mie cost phases --model HuggingFaceTB/SmolLM2-135M --prompt-len 128",
-        "pytest tests/test_ch05_metrics.py tests/test_ch05_variants_tiny.py",
+        "pytest tests/test_ch05_metrics.py",
     ],
     "ch06": [
         "mie attn-check --seq 256 --block 32 --causal",
@@ -201,7 +236,7 @@ README_ROW_COMMANDS = {
         "pytest tests/test_ch06_tiled.py",
     ],
     "ch07": [
-        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --config-only",
+        "mie plan --model Qwen/Qwen3-8B --budget 24GiB --util 0.9 --dtype bf16 --config-only",
         "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
         "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
         "pytest tests/test_ch07_memory.py",
@@ -211,12 +246,13 @@ README_ROW_COMMANDS = {
         "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
         "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
         "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
-        "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py",
+        "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch08_traces.py",
     ],
     "ch11": [
-        "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
-        "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
-        "pytest tests/ -k ch11",
+        "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
+        "mie generate ... --temperature 1 --seed 0 --gamma 2,4,8 --stats",
+        "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1",
+        "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
     ],
     "ch12": [
         'mkdir -p "$HOME/.cache/huggingface" bench/traces',
@@ -228,27 +264,35 @@ README_ROW_COMMANDS = {
     "ch13": [
         "mie quantize --scheme int8-rtn --group-size 128",
         "mie generate --weights int8 --timing",
-        "mie eval ppl --weights fp32,bf16,int8",
+        "mie eval ppl --weights fp32\\|bf16\\|int8",
         "mie generate --kv-dtype int8 --report-kv",
         "mie eval ppl --kv-dtype int8",
         "mie plan --kv-dtype int8 --config-only",
         "pytest tests/test_ch13_quantization.py tests/test_ch13_memory_budget.py",
     ],
     "ch14": [
-        'mie generate --regex "[0-9]+"',
+        "mie generate --regex '<패턴>'",
         "pytest tests/test_ch14_fsm.py",
+        "mie serve --http",
+        '"schema"',
+        'curl -d \'{"prompt": "...", "max_tokens": 32, "schema": {"type": "object"}}\' http://localhost:8000/v1/generate',
         "mie bench structured --trace bench/traces/ch08.jsonl",
+        "pytest tests/test_ch14_api.py",
     ],
     "ch16": [
-        "mie serve --http --metrics --port 8000",
-        "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json",
-        "pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py",
+        "mie serve --http --metrics --host 0.0.0.0 --port 8000",
+        "curl http://localhost:8000/metrics",
+        "pytest tests/test_ch16_metrics.py",
+        "mie loadgen --trace bench/traces/ch08.jsonl --url http://localhost:8000",
+        "docker compose -f observe/compose.yml up --detach",
+        "docker compose -f observe/compose.yml down",
+        "pytest tests/test_ch16_loadgen.py",
     ],
     "ch15": [
-        "mie eval passkey --threads 4 --lengths 64,128",
-        "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
-        "mie eval ppl --threads 4 --lengths 32,64",
-        "pytest tests/ -k ch15",
+        "mie eval passkey --lengths ... --rope-scaling none\\|linear\\|yarn",
+        "mie generate --kv-policy full\\|window\\|sink-window --window 512 --sinks 4",
+        "mie eval ppl --kv-policy ...",
+        "pytest tests/test_ch15_rope.py tests/test_ch15_kv_policy.py",
     ],
     "ch09": [
         "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
