@@ -6,6 +6,8 @@
 측정 명령이 meta를 주면 표 파일 안에 넣지 않고 같은 디렉터리의 형제 파일
 `<이름>.meta.json`으로 쓴다. 증거 수집기는 실행 후 임시 디렉터리를 지우므로
 형제 파일도 함께 사라진다. 재현성은 레코드의 command·env·lab.commit이 보장한다.
+F170 엔진 호출부(ch11 일괄·ch12 비교)는 같은 모양을 명시적으로 고르는
+write_table_with_meta_sidecar를 쓴다.
 """
 
 import json
@@ -36,4 +38,16 @@ def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | N
     if meta is not None:
         meta_path = table_path(name + ".meta.json")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def write_table_with_meta_sidecar(
+    name: str, columns: list[dict], rows: list[list], meta: dict,
+) -> Path:
+    """Write columns/rows only and put meta in ``<name>.meta.json``."""
+    path = write_table(name, columns, rows)
+    meta_path = table_path(name + ".meta.json")
+    meta_path.write_text(
+        json.dumps(meta, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8",
+    )
     return path

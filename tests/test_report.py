@@ -53,3 +53,18 @@ def test_write_table_writes_meta_to_sibling_file(monkeypatch, tmp_path):
     sibling = tmp_path / "memory_rss.json.meta.json"
     assert sibling.is_file()
     assert json.loads(sibling.read_text(encoding="utf-8")) == meta
+
+
+def test_write_table_with_meta_sidecar_separates_engine_meta(monkeypatch, tmp_path):
+    # F170 엔진 호출부(ch11 일괄·ch12 비교)의 메타 분리 의도를 유지한다. 원래 시험은
+    # 표 안 meta를 단정했지만 증거 스키마가 표 문서에서 columns·rows 외 키를 거부하므로
+    # (F172) 같은 시나리오를 형제 파일 계약으로 검사한다.
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    columns = [{"name": "stage"}]
+    rows = [["loaded"]]
+    got = report.write_table_with_meta_sidecar("legacy.json", columns, rows, {"gpu_index": 2})
+    doc = json.loads(got.read_text(encoding="utf-8"))
+    assert set(doc) == {"columns", "rows"}
+    sibling = tmp_path / "legacy.json.meta.json"
+    assert sibling.is_file()
+    assert json.loads(sibling.read_text(encoding="utf-8")) == {"gpu_index": 2}
