@@ -141,6 +141,7 @@ def _engine_args(
             }
             command.extend([
                 "--speculative-config", json.dumps(config, separators=(",", ":")),
+                "--per-request-spec-decode-metrics", "summary",
             ])
         return command
 
@@ -374,7 +375,7 @@ def build_table(engine: str, gamma: int, samples: dict, meta: dict) -> dict:
                 "engine": engine,
                 "batch": batch,
                 "gamma": gamma,
-                "reason": "engine did not expose speculative acceptance metrics",
+                "reason": "speculative acceptance metrics were not present in the engine response",
             })
         rows.append([engine, batch, gamma, spec_tps, base_tps, speedup, acceptance])
     table_meta = dict(meta)

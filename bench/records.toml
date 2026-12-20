@@ -960,7 +960,7 @@ kind = "measured"
 command = "python bench/run_ch11_engine_batch.py --engine vllm --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 32 --gpu 2 --table-out ch11_speedup_vs_batch_vllm.json"
 unit = "tokens/s"
 columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
-note = "실측(GPU). 고정된 16개 프롬프트와 출력 길이·온도 0을 배치 1,2,4,8,16에서 투기적 켬과 끔으로 비교한다. speedup은 tps_spec/tps_base이며 수용률이 없으면 null과 meta.acceptance_reasons의 이유를 기록한다."
+note = "실측(GPU). 고정된 16개 프롬프트와 출력 길이·온도 0을 배치 1,2,4,8,16에서 투기적 켬과 끔으로 비교한다. speedup은 tps_spec/tps_base이며 vLLM은 --per-request-spec-decode-metrics summary를 켜고 마지막 usage 청크의 metrics.speculative_decoding.draft_acceptance_rate를 읽는다. metrics가 여전히 없으면 acceptance는 null이며 meta.acceptance_reasons에 응답에 수용률 metrics가 없다는 정확한 이유를 기록한다."
 
 [[record]]
 id = "ch11-speedup-vs-batch-sglang-qwen3-8b-gpu"
