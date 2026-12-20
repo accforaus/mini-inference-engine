@@ -15,17 +15,29 @@ import json
 from mie.engine import api
 
 
+_BYTE_TOKENS = {
+    4: b"A",
+    5: b"B",
+    6: b"C",
+    127: "é".encode("utf-8")[:1],
+    102: "é".encode("utf-8")[1:],
+}
+_KOREAN_TOKENS = list(range(200, 200 + len("안녕하세요".encode("utf-8"))))
+for _index, _byte in enumerate("안녕하세요".encode("utf-8")):
+    _BYTE_TOKENS[200 + _index] = bytes([_byte])
+
+
 class _Tokenizer:
     def encode(self, text):
-        return [7] if text == "unicode" else [1, 2, 3]
+        if text == "unicode":
+            return [7]
+        if text == "korean":
+            return [8]
+        return [1, 2, 3]
 
     def decode(self, ids):
-        ids = list(ids)
-        if ids == [127, 102]:
-            return "é"
-        if ids == [127] or ids == [102]:
-            return "\ufffd"
-        return "".join({4: "A", 5: "B", 6: "C"}.get(token, "") for token in ids)
+        data = b"".join(_BYTE_TOKENS.get(token, b"") for token in ids)
+        return data.decode("utf-8", errors="replace")
 
 
 class _Generator:
@@ -34,7 +46,12 @@ class _Generator:
     def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None):
         if on_first_token is not None:
             on_first_token()
-        tokens = [127, 102] if prompt_ids == [7] else [4, 5, 6]
+        if prompt_ids == [7]:
+            tokens = [127, 102]
+        elif prompt_ids == [8]:
+            tokens = _KOREAN_TOKENS
+        else:
+            tokens = [4, 5, 6]
         generated = tokens[:output_len]
         for token in generated:
             if on_token is not None:
@@ -140,5 +157,59 @@ def test_v1_generate_stream_matches_full_decode_for_split_multibyte_token():
 
         assert full == "é"
         assert streamed == full
+    finally:
+        _stop_server(process)
+
+
+def _stream_payloads(body):
+    prefix = "data" + ":"
+    events = [line[len(prefix):].strip() for line in body.splitlines()
+              if line.startswith(prefix)]
+    assert events[-1] == "[" + "DONE" + "]"
+    return [json.loads(event) for event in events[:-1]]
+
+
+def _deltas(payloads):
+    return [payload["choices"][0]["delta"]["content"] for payload in payloads]
+
+
+def _korean_request(port, max_tokens, stream):
+    body = {"prompt": "korean", "max_tokens": max_tokens, "stream": stream}
+    return urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/generate",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+
+
+def test_v1_generate_korean_stream_matches_nonstream_text():
+    process, port = _start_server()
+    try:
+        with urllib.request.urlopen(_korean_request(port, 13, True), timeout=15) as response:
+            assert response.status == 200
+            payloads = _stream_payloads(response.read().decode("utf-8"))
+        streamed = "".join(_deltas(payloads))
+
+        with urllib.request.urlopen(_korean_request(port, 13, False), timeout=15) as response:
+            assert response.status == 200
+            full = json.loads(response.read().decode("utf-8"))["text"]
+
+        assert full == "안녕하세요"
+        assert streamed == full
+        assert _deltas(payloads) == ["안", "녕", "하", "세", "요"]
+    finally:
+        _stop_server(process)
+
+
+def test_v1_generate_korean_stream_has_no_empty_deltas_at_truncated_character():
+    process, port = _start_server()
+    try:
+        with urllib.request.urlopen(_korean_request(port, 12, True), timeout=15) as response:
+            assert response.status == 200
+            payloads = _stream_payloads(response.read().decode("utf-8"))
+        deltas = _deltas(payloads)
+
+        assert deltas == ["안", "녕", "하", "세", "\ufffd"]
+        assert all(delta for delta in deltas)
     finally:
         _stop_server(process)
