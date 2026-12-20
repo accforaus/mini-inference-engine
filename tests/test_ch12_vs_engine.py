@@ -97,3 +97,29 @@ def test_gpu_less_execution_returns_a_clean_failure(monkeypatch, capsys, tmp_pat
 
     assert rc == 1
     assert "GPU 2 is unavailable" in capsys.readouterr().err
+
+
+def test_external_container_forbids_downloads_and_uses_read_only_cache(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from bench import run_ch12_vs_engine as module
+
+    args = SimpleNamespace(engine="sglang", gpu=2)
+    plan = {"engine_image": "pinned-image"}
+    commands = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="123\n", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
+    monkeypatch.setattr(module, "_wait_for_container_port", lambda *args: None)
+    monkeypatch.setenv("F170_HF_CACHE_HOST", "/cache")
+
+    module._start_external(args, plan, ["serve"], 8001, tmp_path, [], {})
+
+    docker_run = next(command for command in commands if command[:2] == ["docker", "run"])
+    assert "HF_HUB_OFFLINE=1" in docker_run
+    assert "TRANSFORMERS_OFFLINE=1" in docker_run
+    assert "/cache:/hf:ro" in docker_run
