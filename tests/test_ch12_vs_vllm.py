@@ -51,6 +51,8 @@ def test_comparison_dry_run_is_gpu_less_and_lists_explicit_vllm_flags(capsys):
         "--max-num-batched-tokens", "--block-size", "--gpu-memory-utilization",
     ):
         assert flag in command
+    assert command[0] == "Qwen/Qwen3-8B"
+    assert plan["docker_gpu_args"] == ["--gpus", "device=2"]
 
 
 def test_comparison_rejects_an_unpinned_image_before_starting_servers(capsys):
