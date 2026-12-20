@@ -98,8 +98,8 @@ apply_causal_mask → softmax_rows → attention_output`을 돌려 비교한 결
   넣어 `3 failed, 14 deselected`(`redverify.log`, 이미지 `mie:lab-vec2-redcheck`).
   세 시험 모두 수정 전에서 실패하고 수정 후 통과한다.
 - 베이스라인(시작 커밋 `d1d9c1a`, 컨테이너 `mie-labvec2-test1`):
-  `614 passed, 2 deselected`, exit 0. 로컬 컨테이너(Xeon Gold 6526Y, AVX512)에서는
-  시작 커밋도 통과한다. 실패는 러너의 다른 CPU 분기에서만 난다(지시서와 같음).
+  614 passed, 2 deselected, exit 0. 로컬 컨테이너에서도 시작 커밋은 통과한다.
+  실패는 러너의 다른 CPU 분기에서만 난다(지시서과 같음).
 - `mie/` 엔진은 고치지 않았다. 벡터 비교 허용 오차는 느슨하게 바꾸지 않았다.
 
 ## 4. 넘길 것
