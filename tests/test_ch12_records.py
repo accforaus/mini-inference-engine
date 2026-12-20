@@ -21,6 +21,7 @@ GPU_IDS = (
     "ch12-ablation-qwen3-8b-sharedprefix-gpu",
     "ch12-ablation-qwen3-8b-longdoc-gpu",
     "ch12-vs-vllm-qwen3-8b-gpu",
+    "ch12-vs-sglang-qwen3-8b-gpu",
 )
 ABLATION_IDS = (
     "ch12-ablation-smollm2-135m-chat-cpu",
@@ -92,6 +93,10 @@ EXPECTED_GPU_COMMANDS = {
         "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B "
         "--trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 "
         "--table-out ch12_vs_vllm.json",
+    "ch12-vs-sglang-qwen3-8b-gpu":
+        "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B "
+        "--trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 "
+        "--table-out ch12_vs_sglang.json",
 }
 COMPARISON_COLUMNS = [
     "engine", "n", "completed", "errors", "throughput_req_s",
