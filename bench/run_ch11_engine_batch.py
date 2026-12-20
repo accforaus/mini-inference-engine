@@ -106,6 +106,10 @@ def _model_revision(model: str) -> str:
     raise ValueError(f"models.toml has no revision for model: {model}")
 
 
+def _hf_snapshot_path(model: str, revision: str) -> str:
+    return f"/hf/hub/models--{model.replace('/', '--')}/snapshots/{revision}"
+
+
 def _default_image(engine: str) -> str:
     return VLLM_IMAGE if engine == "vllm" else SGLANG_IMAGE
 
@@ -150,7 +154,7 @@ def _engine_args(
     if speculative:
         command.extend([
             "--speculative-algorithm", "STANDALONE",
-            "--speculative-draft-model-path", args.draft_model,
+            "--speculative-draft-model-path", _hf_snapshot_path(args.draft_model, draft_revision),
             "--speculative-draft-model-revision", draft_revision,
             "--speculative-num-steps", str(args.gamma),
             "--speculative-eagle-topk", "1",
