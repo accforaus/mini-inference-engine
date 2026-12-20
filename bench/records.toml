@@ -128,7 +128,7 @@ note = "짧은 문장(FIXED_PROMPT)의 어텐션 행렬(token×token)을 내는 
 id = "ch02-gqa-equivalence-cpu"
 kind = "measured"
 command = "pytest tests/test_ch02_attention.py -k test_gqa_with_hkv_equal_h_is_mha"
-unit = "logit"
+unit = "abs error"
 columns = []
 note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
 
