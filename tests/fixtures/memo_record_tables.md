@@ -158,6 +158,15 @@
 | `ch11-expected-tokens-model` | computed | 표 레코드(S14). 측정 수용률을 넣은 기대값 | 계산 |
 | `ch11-speedup-smollm2-360m-135m-cpu` | measured | 표 레코드(S14). tokens/s 비 | CPU |
 | `ch11-speedup-vs-batch-qwen3-8b-gpu` | measured | 표 레코드(S14). 배치별 속도 향상 | **GPU** |
+
+## series 01 문서 ch12 레코드 표
+
+| 레코드 id | kind | 무엇을 어떻게 | 환경 |
+|---|---|---|---|
+| `ch12-flags-equivalence-smollm2-135m-cpu` | measured | 표 레코드(S14). 플래그 조합별 행. 열: `combo`(x), `match`(조합과 기준 판의 greedy 토큰열 일치 0/1), `tokens`(비교한 토큰 수). 그림은 `y="match"`로 그린다(기본 규칙대로면 `match`가 빠진다) | CPU |
+| `ch12-stage-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 요청 하나의 단계별 시간과 비율. 배치 크기 고정. 기능 조합별 행이고, 첫 행은 기준 판(모든 최적화를 끈 판)이다. 단계 열은 `prefill`, `decode`, `sched`(스케줄링 오버헤드), `other`(전체 지연에서 앞 세 단계를 뺀 나머지: 토큰화, 샘플링, 입출력)다. 네 열의 합이 전체 지연이다. 비율 \(f_i\)는 기준 판 행에서 계산한다 | CPU |
+| `ch12-amdahl-smollm2-135m-cpu` | computed (측정 파생, 4.1절) | 표 레코드(S14). 기능 조합별 행. 열: `combo`(x), `predicted_speedup`, `measured_latency_ratio`, `limit_speedup`. 단위는 모두 배이고, 세 열 모두 1보다 크면 빨라진 것이다. 열 정의는 아래 목록에 있다. `inputs` = `ch12-stage-time-smollm2-135m-cpu` | CPU |
+
 ## series 01 문서 ch15 레코드 표
 
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |

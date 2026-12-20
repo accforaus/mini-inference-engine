@@ -309,6 +309,16 @@ def _parse_memo_fixture():
                 assert columns[rid], f"{rid}: 메모 열 (단위) cell에서 열 이름을 못 읽었다: {col_cell!r}"
             if isinstance(columns[rid], list):
                 prev_columns = columns[rid]
+        elif section.startswith(FIXTURE_SERIES_PREFIX) and "ch12" in section:
+            if rid == "ch12-stage-time-smollm2-135m-cpu":
+                # 조합과 전체 지연은 구조 열이고, 연재 원문은 네 단계 열을 명시한다.
+                m = re.search(r"단계 열은 (.+?)다\. 네 열의 합", cells[2])
+                assert m, f"{rid}: 단계 열 목록을 읽지 못했다"
+                columns[rid] = ["combo", *re.findall(r"`([^`]+)`", m.group(1)), "total"]
+            else:
+                m = re.search(r"열: (`[^`]+`.+?)(?:\. |$)", cells[2])
+                if m:
+                    columns[rid] = _column_names(m.group(1))
         elif section.startswith(FIXTURE_SERIES_PREFIX) and "ch04" not in section:
             # ch01~ch03 메모 표에서는 "열 `이름`, ..."이라고 쓴 행만 열 이름을 준다.
             # "토큰열 일치" 같은 낱말 속 "열 "에 걸리지 않게 백틱으로 시작하는지 본다.
