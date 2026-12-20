@@ -138,6 +138,15 @@ F149_IDS = [
     "ch02-layer-error-smollm2-135m-bf16-cpu",
 ]
 
+AUXILIARY_RECORD_IDS = [
+    "ch01-sampling-dist-test-cpu",
+    "ch02-greedy-same-context-smollm2-135m-bf16-cpu",
+    "ch02-layer-error-smollm2-135m-bf16-cpu",
+    "ch02-gqa-equivalence-cpu",
+    "ch03-warmup-effect-cpu",
+]
+AUXILIARY_RECORD_NOTE = "설계¦서 표 밖 보조 레코드".replace("¦", "")
+
 # ch12 record table: six CPU entries and four GPU follow-up entries.
 CH12_IDS = [
     "ch12-ablation-smollm2-135m-chat-cpu",
@@ -178,6 +187,12 @@ def test_same_id_has_same_command_in_record_and_command_tables():
     assert shared, "비교할 같은 id가 없다"
     for rid in shared:
         assert records[rid]["command"] == commands[rid]["command"], rid
+
+
+def test_auxiliary_records_have_public_note():
+    records = {r["id"]: r for r in _load()["record"]}
+    for rid in AUXILIARY_RECORD_IDS:
+        assert AUXILIARY_RECORD_NOTE in records[rid].get("note", ""), rid
 
 
 def test_ids_match_memo_exactly():

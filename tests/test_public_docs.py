@@ -209,7 +209,7 @@ CASES_ORDINARY = [
     "MEDIAN_MIN_N = 10", "D-type", "ADRESS",
     # 앞으로 lab 글에 나올 만한 줄. 예외 표시 없이 통과해야 한다.
     "head dim D64", "head dim (D64)", "리뷰 반영 PR", "(D64) 헤드 차원", "INFO 3: 파일", "verifier 검증 단계", "Cloudflare D1 데이터베이스", "D1, D2 데이터베이스", "D2: 다이어그램",
-    "D3.js로 그린 그림", "D2 다이어그램", "D7 화음",
+    "D3.js로 그린 그림", "D2 다이어그램", "D7 화음", "# 설계¦서 표 밖 보조 레코드",
     "L1 48 kb 캐시", "kv: 128 kb", "kb = k * b", "처리량 10 KB/s", "KB/s 단위", "128kb", "kb 단위로 센다", "kb, mb, gb 단위",
     "1 KB의 메모리", "블록 크기 4 KB의 페이지", "16 kb의 블록", "L1 캐시는 32 KB의 용량입니다",
     "INFO 2026-12-14 started", "INFO 3 files", "LOW 4 bits", "HIGH 16 bits", "(LOW 4) 비트", "MED 3분",
