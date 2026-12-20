@@ -147,3 +147,31 @@ def test_gpu_less_execution_returns_a_clean_failure(monkeypatch, capsys, tmp_pat
 
     assert rc == 1
     assert "GPU 2 is unavailable" in capsys.readouterr().err
+
+
+def test_measure_mode_does_not_require_empty_gpu_while_engine_is_running(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from bench import run_ch11_engine_batch as module
+
+    args = SimpleNamespace(
+        gpu=2, model="Qwen/Qwen3-8B", engine="vllm", output_len=32, request_timeout=300,
+    )
+    active = []
+    checks = []
+    monkeypatch.setattr(module, "_free_port", lambda: 8000)
+
+    def start(*_args):
+        active.append("engine")
+        return "engine"
+
+    monkeypatch.setattr(module, "_start_container", start)
+    monkeypatch.setattr(module, "_request_completion", lambda *args: {})
+    monkeypatch.setattr(module, "_run_batch", lambda *args: {"tps": 1.0})
+    monkeypatch.setattr(module, "_stop_container", lambda _name: None)
+    monkeypatch.setattr(module, "_assert_gpu_empty", lambda gpu: checks.append(gpu))
+
+    samples = module._measure_mode(args, {}, True, tmp_path, active, {})
+
+    assert len(samples) == len(module.BATCHES)
+    assert checks == []
