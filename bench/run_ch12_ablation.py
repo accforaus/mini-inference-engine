@@ -418,6 +418,29 @@ def run_ablation(
     return table
 
 
+def _gpu_metadata() -> dict:
+    """Read the GPU kind and driver from the device used by this process."""
+    import subprocess
+
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("GPU 메타를 읽을 수 있는 장치가 없다")
+    result = subprocess.run(
+        ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("nvidia-smi로 GPU 드라이버를 읽을 수 없다")
+    rows = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not rows:
+        raise RuntimeError("nvidia-smi에 GPU 드라이버가 없다")
+    return {
+        "gpu_name": torch.cuda.get_device_name(0),
+        "driver_version": rows[0],
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="run_ch12_ablation.py", allow_abbrev=False)
     parser.add_argument("--trace", required=True, type=Path)
@@ -478,6 +501,8 @@ def run_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 token_budget=args.token_budget, block_size=args.block_size,
                 num_blocks=args.num_blocks, device=args.device,
             )
+            if args.device == "cuda":
+                table["meta"]["gpu"] = _gpu_metadata()
             table["meta"]["threads"] = thread_metadata(args.threads)
     except (OSError, TypeError, ValueError, RuntimeError, KeyError) as exc:
         parser.error(str(exc))

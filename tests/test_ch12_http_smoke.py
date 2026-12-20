@@ -127,6 +127,31 @@ def test_v1_generate_streams_token_events_and_stops_only_spawned_pid():
     assert process.poll() is not None
 
 
+def test_v1_completions_stream_uses_the_openai_response_shape():
+    process, port = _start_server()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/completions",
+            data=json.dumps({
+                "model": "Qwen/Qwen3-8B", "prompt": [1, 2, 3],
+                "max_tokens": 2, "stream": True,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            assert response.status == 200
+            body = response.read().decode("utf-8")
+        events = [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]
+        assert events[-1] == "[" + "DONE]"
+        payloads = [json.loads(event) for event in events[:-1]]
+        texts = [payload["choices"][0]["text"] for payload in payloads if payload["choices"]]
+        assert [text for text in texts if text] == ["A", "B"]
+        assert payloads[-1]["usage"]["completion_tokens"] == 2
+    finally:
+        _stop_server(process)
+    assert process.poll() is not None
+
+
 def test_v1_generate_stream_matches_full_decode_for_split_multibyte_token():
     process, port = _start_server()
     try:

@@ -75,6 +75,29 @@ EXPECTED_COMMANDS = {
         "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --threads 4",
 }
 
+EXPECTED_GPU_COMMANDS = {
+    "ch12-ablation-qwen3-8b-chat-gpu":
+        "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
+        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_chat_gpu.json",
+    "ch12-ablation-qwen3-8b-sharedprefix-gpu":
+        "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
+        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_sharedprefix_gpu.json",
+    "ch12-ablation-qwen3-8b-longdoc-gpu":
+        "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
+        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_longdoc_gpu.json",
+    "ch12-vs-vllm-qwen3-8b-gpu":
+        "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B "
+        "--trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 "
+        "--table-out ch12_vs_vllm.json",
+}
+COMPARISON_COLUMNS = [
+    "engine", "n", "completed", "errors", "throughput_req_s",
+    "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency",
+]
+
 
 def _records():
     with (ROOT / "bench" / "records.toml").open("rb") as stream:
@@ -120,17 +143,18 @@ def test_amdahl_input_is_the_stage_time_json_record():
     assert amdahl["kind"] == "computed"
 
 
-def test_gpu_records_are_follow_up_entries_only():
+def test_gpu_records_have_commands_and_columns():
     records = _records()
     assert set(GPU_IDS) <= set(records)
     for rid in GPU_IDS:
-        assert records[rid]["command"] == "없음"
-        assert "GPU 후속 티켓" in records[rid]["note"]
+        assert records[rid]["command"] == EXPECTED_GPU_COMMANDS[rid]
+        assert "GPU 후속 티켓" not in records[rid]["note"]
     for rid in GPU_ABLATION_IDS:
         assert records[rid]["columns"] == ABLATION_COLUMNS
+    assert records["ch12-vs-vllm-qwen3-8b-gpu"]["columns"] == COMPARISON_COLUMNS
 
 
-def test_gpu_command_skeleton_supports_help_without_running_a_comparison():
+def test_gpu_command_supports_help_without_running_a_comparison():
     result = subprocess.run(
         [sys.executable, "bench/run_ch12_vs_vllm.py", "--help"],
         cwd=ROOT,
@@ -143,9 +167,11 @@ def test_gpu_command_skeleton_supports_help_without_running_a_comparison():
     assert "--model" in result.stdout
     assert "--trace" in result.stdout
     assert "--table-out" in result.stdout
+    assert "--gpu" in result.stdout
+    assert "--dry-run" in result.stdout
 
 
-def test_gpu_command_skeleton_rejects_execution_without_running_a_comparison():
+def test_gpu_command_requires_gpu_selection_without_running_a_comparison():
     result = subprocess.run(
         [sys.executable, "bench/run_ch12_vs_vllm.py"],
         cwd=ROOT,
@@ -154,5 +180,4 @@ def test_gpu_command_skeleton_rejects_execution_without_running_a_comparison():
         timeout=30,
     )
     assert result.returncode == 2, result.stderr
-    assert "GPU comparison execution" in result.stderr
-    assert "follow-up ticket" in result.stderr
+    assert "--gpu" in result.stderr

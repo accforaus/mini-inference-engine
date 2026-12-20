@@ -175,9 +175,11 @@ def _install_fake_http_server(monkeypatch):
     captured = {}
 
     class FakeEngine:
-        def __init__(self, model, *, config=None):
+        def __init__(self, model, *, config=None, dtype=None, device=None):
             captured["engine_loaded"] = True
             captured["config"] = config
+            captured["dtype"] = dtype
+            captured["device"] = device
 
     class FakeServing:
         def __init__(self, engine, metrics_enabled=False):
@@ -221,6 +223,19 @@ def test_http_cli_passes_engine_flags(monkeypatch):
     assert config.prefix_cache is True
     assert config.chunked_prefill is True
     assert config.token_budget == 3
+
+
+def test_http_cli_passes_gpu_dtype_and_device_as_a_pair(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--device", "cuda", "--dtype", "bf16",
+    ])
+
+    assert rc == 0
+    assert captured["dtype"] == "bf16"
+    assert captured["device"] == "cuda"
 
 
 @pytest.mark.parametrize(
