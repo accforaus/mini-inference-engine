@@ -196,17 +196,47 @@ def test_scan_includes_this_file_and_dockerfile_variants():
             assert name in scanned, name
 
 
-PRIVATE_CPU_IDENTIFIERS = [
-    ("cpu model", re.compile(_u("Xe¦on") + r"\s+[A-Za-z]+\s+\d+[A-Za-z]", re.IGNORECASE)),
+PRIVATE_IDENTIFIER_PATTERNS = [
+    ("private IPv4", re.compile(_u(r"192\.16¦8\."), re.IGNORECASE)),
+    ("GPU UUID", re.compile(_u(r"GP¦U-[0-9a-f]{8}-"), re.IGNORECASE)),
+    ("private handle", re.compile(_u(r"@all4¦land"), re.IGNORECASE)),
+    ("absolute home path", re.compile(_u(r"/h¦ome/su¦per"), re.IGNORECASE)),
+    ("company name", re.compile(_u(r"All4¦Land"), re.IGNORECASE)),
+    ("server name", re.compile(_u(r"Eu¦ler"), re.IGNORECASE)),
+    ("CPU vendor", re.compile(_u(r"EP¦YC"), re.IGNORECASE)),
+    ("CPU model", re.compile(_u(r"Thread¦ripper"), re.IGNORECASE)),
+    ("CPU model", re.compile(_u(r"Xe¦on"), re.IGNORECASE)),
 ]
 
 
-def test_no_private_cpu_identifiers():
+AUTHORITATIVE_PRIVATE_IDENTIFIER_CASES = [
+    _u("DUMMY 192.16¦8."),
+    _u("DUMMY GP¦U-01234567-"),
+    _u("DUMMY @all4¦land"),
+    _u("DUMMY /h¦ome/su¦per"),
+    _u("DUMMY All4¦Land"),
+    _u("DUMMY Eu¦ler"),
+    _u("DUMMY EP¦YC"),
+    _u("DUMMY Thread¦ripper"),
+    _u("DUMMY Xe¦on"),
+]
+
+
+def test_authoritative_private_identifier_forms_are_caught():
+    missed = [
+        index
+        for index, line in enumerate(AUTHORITATIVE_PRIVATE_IDENTIFIER_CASES, 1)
+        if not _is_private_ref(line)
+    ]
+    assert missed == [], f"uncaught cases: {missed}"
+
+
+def test_no_authoritative_private_identifiers():
     hits = [
         f"{rel}:{no}: {kind}"
         for rel, text in _text_files()
         for no, line in enumerate(text.splitlines(), 1)
-        for kind, pattern in PRIVATE_CPU_IDENTIFIERS
+        for kind, pattern in PRIVATE_IDENTIFIER_PATTERNS
         if pattern.search(line)
     ]
     assert hits == [], "\n".join(hits)
