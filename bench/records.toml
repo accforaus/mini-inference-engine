@@ -65,7 +65,7 @@ kind = "measured"
 command = "pytest tests/test_ch01_sampling.py -k test_sample_distribution_chi_square"
 unit = "chi2"
 columns = ["chi2"]
-note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed 고정)은 tests/test_ch01_sampling.py에 있다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
+note = "시험 기반 진입점. 카이제곱 검정(유의수준 0.001, seed 고정)은 tests/test_ch01_sampling.py에 있다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다. 설계서 표 밖 보조 레코드."
 
 # --- ch02 (메모 4.6절) ---
 
@@ -99,7 +99,7 @@ kind = "measured"
 command = "python bench/run_ch02_maxabs.py --dtype bf16 --threads 4 --same-context"
 unit = "비율"
 columns = []
-note = "F149. 기준 토큰열(우리 엔진의 독립 생성 greedy 토큰열)을 고정한 같은 문맥 비교. 스칼라 값은 same_context.rate이고 agree·first_mismatch_step·첫 불일치 상위 2개 로짓과 margin·동점 표시를 함께 낸다. 스레드 4 고정, threads에 기록."
+note = "F149. 기준 토큰열(우리 엔진의 독립 생성 greedy 토큰열)을 고정한 같은 문맥 비교. 스칼라 값은 same_context.rate이고 agree·first_mismatch_step·첫 불일치 상위 2개 로짓과 margin·동점 표시를 함께 낸다. 스레드 4 고정, threads에 기록. 설계서 표 밖 보조 레코드."
 
 [[record]]
 id = "ch02-layer-error-smollm2-135m-bf16-cpu"
@@ -107,7 +107,7 @@ kind = "measured"
 command = "python bench/run_ch02_maxabs.py --dtype bf16 --threads 4 --layer-table"
 unit = "hidden"
 columns = ["layer", "max_abs", "mean_abs"]
-note = "F149. 레이어별 hidden 오차 표. 대응은 ours[0..29] ↔ hf.hidden_states[0..29], ours[31] ↔ hf.hidden_states[30]이고 ours[30]은 HF hidden_states에 대응 항목이 없다(ours 32 / HF 31). 스레드 4 고정, threads에 기록."
+note = "F149. 레이어별 hidden 오차 표. 대응은 ours[0..29] ↔ hf.hidden_states[0..29], ours[31] ↔ hf.hidden_states[30]이고 ours[30]은 HF hidden_states에 대응 항목이 없다(ours 32 / HF 31). 스레드 4 고정, threads에 기록. 설계서 표 밖 보조 레코드."
 
 [[record]]
 id = "ch02-attn-flops-per-layer-smollm2-135m-model"
@@ -131,7 +131,7 @@ kind = "measured"
 command = "pytest tests/test_ch02_attention.py -k test_gqa_with_hkv_equal_h_is_mha"
 unit = "abs error"
 columns = []
-note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다."
+note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를 시험이 판정한다. 스레드 고정과 메타 기록은 pytest 진입점에서 제공하지 않는다. 설계서 표 밖 보조 레코드."
 
 # --- ch03 (메모 5.4절. 5.6절에는 레코드 표가 없다) ---
 
@@ -179,6 +179,7 @@ kind = "measured"
 command = "mie bench warmup --threads 4 --table-out warmup_effect.json"
 unit = "ns"
 columns = ["iteration", "ns"]
+note = "설계서 표 밖 보조 레코드."
 
 [[record]]
 id = "ch03-ridge-point-cpu"

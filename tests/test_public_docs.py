@@ -35,7 +35,7 @@ _NOT_ALNUM = r"(?<![A-Za-z0-9_])"
 PRIVATE_REFS = [
     re.compile(r"(?i)(?<![a-z])adr(?:[_-]?\d{1,4}|\s\d{2,4})(?![0-9a-z])"),  # 번호가 붙은 결정 기록. "1st" 는 제외
     re.compile(r"결정 ?기록\s*(?:\d|에서|에 따)"),                      # "결정 기록을 남긴다" 는 제외
-    re.compile(r"설계 ?(?:서|문서)"),
+    re.compile(r"설계 ?(?:서(?! 표 밖 보조 레코드)|문서)"),
     re.compile(r"(?:\d\s*차\s*|r\d+\s*)리뷰"),
     re.compile(r"리뷰\s*(?:[A-Z]\d+|MED|LOW|HIGH|INFO|r\d+|지적)|리뷰\s*반영(?!\s*PR)"),
     re.compile(r"(?i)(?<![a-z])review\s+(?:[A-Z]\d+|round\b|r\d+)"),  # "code review is welcome" 는 제외
