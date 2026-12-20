@@ -185,12 +185,12 @@ def _korean_request(port, max_tokens, stream):
 def test_v1_generate_korean_stream_matches_nonstream_text():
     process, port = _start_server()
     try:
-        with urllib.request.urlopen(_korean_request(port, 13, True), timeout=15) as response:
+        with urllib.request.urlopen(_korean_request(port, 15, True), timeout=15) as response:
             assert response.status == 200
             payloads = _stream_payloads(response.read().decode("utf-8"))
         streamed = "".join(_deltas(payloads))
 
-        with urllib.request.urlopen(_korean_request(port, 13, False), timeout=15) as response:
+        with urllib.request.urlopen(_korean_request(port, 15, False), timeout=15) as response:
             assert response.status == 200
             full = json.loads(response.read().decode("utf-8"))["text"]
 
@@ -204,7 +204,7 @@ def test_v1_generate_korean_stream_matches_nonstream_text():
 def test_v1_generate_korean_stream_has_no_empty_deltas_at_truncated_character():
     process, port = _start_server()
     try:
-        with urllib.request.urlopen(_korean_request(port, 12, True), timeout=15) as response:
+        with urllib.request.urlopen(_korean_request(port, 14, True), timeout=15) as response:
             assert response.status == 200
             payloads = _stream_payloads(response.read().decode("utf-8"))
         deltas = _deltas(payloads)
