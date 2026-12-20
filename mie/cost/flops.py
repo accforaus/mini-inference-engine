@@ -23,7 +23,10 @@ def model_forward_flops(cfg_like, *, n_ctx: int) -> dict[str, int]:
       'attention' 4 · L · n_ctx · H_q · d. QKᵀ(2·L·n_ctx·H_q·d)와 AV(같은 크기)를 모두 센 직접값(Chinchilla 부록 F 방식).
                   Kaplan Table 1의 Attention (Mask) 항은 2·n_layer·n_ctx·d_attn뿐이며, 그 항이 무엇을 센 값인지는 설명하지 않는다.
                   이 함수는 decode 한 단계에서 QKᵀ와 AV를 모두 세므로 attention을 4·n_layer·n_ctx·d_attn으로 센다(d_attn = H_q · head_dim, d_model이 아니다).
-                  인과 마스크를 위치마다 평균하면 평균 키 수가 n_ctx/2이므로 QKᵀ+AV는 4·n_layer·(n_ctx/2)·d_attn = 2·n_layer·n_ctx·d_attn이 되어 Table 1의 Attention (Mask) 항과 같다.
+                  현재 토큰을 포함한 위치 0..n_ctx-1의 정확한 평균 키 수는 (n_ctx+1)/2이므로
+                  QKᵀ+AV 위치 평균은 2·n_layer·(n_ctx+1)·d_attn이다. n_ctx가 큰 값일 때
+                  n_ctx/2로 leading-order 근사하면 QKᵀ+AV 위치 평균은
+                  2·n_layer·n_ctx·d_attn이 되어 Table 1의 Attention (Mask) 항과 같다.
                   위 계산은 위치 평균 값이며, decode 한 단계의 값과 구분한다.
       'total'     세 항의 합.
     RoPE, softmax, SwiGLU 원소별 곱, norm 연산은 넣지 않는다(Kaplan Table 1의 sub-leading 처리와 같다)."""
