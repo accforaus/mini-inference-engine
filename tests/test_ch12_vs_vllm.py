@@ -109,3 +109,23 @@ def test_comparison_table_has_one_row_per_engine_and_finite_metrics():
     assert [row[0] for row in table["rows"]] == ["mie", "vllm"]
     assert all(value is None or isinstance(value, (int, float)) for row in table["rows"] for value in row[1:])
     assert table["meta"] == {"gpu_index": 2}
+
+
+def test_gpu_metadata_accepts_a_single_remapped_container_gpu(monkeypatch):
+    from subprocess import CompletedProcess
+
+    from bench import run_ch12_vs_vllm
+
+    def fake_run(command, **kwargs):
+        assert command[:2] == ["nvidia-smi", "--query-gpu=index,name,driver_version"]
+        return CompletedProcess(
+            command, 0, stdout="0, DUMMY-GPU, DUMMY-DRIVER\n", stderr="",
+        )
+
+    monkeypatch.setattr(run_ch12_vs_vllm.subprocess, "run", fake_run)
+
+    assert run_ch12_vs_vllm._gpu_metadata(2) == {
+        "gpu_index": 2,
+        "gpu_name": "DUMMY-GPU",
+        "driver_version": "DUMMY-DRIVER",
+    }
