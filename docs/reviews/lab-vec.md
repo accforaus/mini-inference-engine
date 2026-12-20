@@ -247,7 +247,7 @@ GitHub Actions run 49585597689(커밋 `bc21e32`)에서 `tests/test_vectors.py` 4
   확인하지 않았다(지시서대로 CI를 재실행하지 않았다).
 - 하트비트 파일 이름을 지시서는 `F79-ready-fix1.md`로, 티켓 전달 메시지는
   `F79-fix1-ready.md`로 적었다. 더 최근인 전달 메시지대로
-  `/home/super/tmp/kb-hb/F79-fix1-ready.md`에 썼다.
+  `$HOME/tmp/kb-hb/F79-fix1-ready.md`에 썼다.
 
 ### 질문(수정 1)
 
