@@ -352,6 +352,12 @@ CI_STEP4_COMMANDS = [
     "mie plan --model HuggingFaceTB/SmolLM2-135M --budget 2GiB",
     "mie bench memory --model HuggingFaceTB/SmolLM2-135M --seq 1024",
     "pytest tests/test_ch07_memory.py",
+    # ch08: CI가 커밋된 트레이스를 임시 폴더에 복사하고 해당 폴더를
+    # /app/bench/traces에 마운트한 뒤 트레이스 생성·재생과 pytest를 실행한다.
+    "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
+    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
+    "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
     # ch09: 연속·paged 서빙 비교와 fork 시뮬레이터. pytest는 README_ONLY에 둔다.
     "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
     "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
@@ -361,6 +367,8 @@ CI_STEP4_COMMANDS = [
     "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
     "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
     "pytest tests/ -k ch11",
+    # ch12 HTTP 스모크. 서버 기동과 종료는 시험이 자기 PID로 처리한다.
+    "pytest tests/test_ch12_http_smoke.py",
     # ch14: 정규식 제약 생성(형식 일치율·허용 토큰 표)과 FSM 시험.
     # README 행의 `mie bench structured --trace …`는 CI에 없다(README_ONLY 참조).
     'mie generate --regex "[0-9]+"',
@@ -446,12 +454,6 @@ README_ONLY = [
     "pytest tests/test_ch16_loadgen.py",
     # ch09 pytest는 CI 2단계 전체 pytest가 이미 돌린다.
     "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
-    # ch08 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
-    # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 세 시험 파일을 이미 돌린다).
-    "mie trace make --seed 0 --rate 2 --n 64 --len-dist lognormal --out bench/traces/ch08.jsonl",
-    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler static --max-batch 8",
-    "mie serve --offline --trace bench/traces/ch08.jsonl --scheduler continuous --max-batch 8",
-    "pytest tests/test_ch08_scheduler.py tests/test_ch08_equivalence.py tests/test_ch08_traces.py",
 ]
 CI_ONLY = [
     # README가 연재 원문 명령으로 바뀐 뒤에도 실제 ci.yml에 남은 기존 변형이다.
@@ -473,6 +475,9 @@ CI_ONLY = [
     "mie generate --model smollm2-360m --draft-model smollm2-135m --gamma 4 --temperature 0 --stats",
     "mie generate --model smollm2-360m --draft-model smollm2-135m --temperature 1 --gamma 2,4,8 --stats",
     "pytest tests/ -k ch11",
+    # README ch12는 flags와 HTTP smoke를 `uv run pytest tests/test_ch12_flags.py tests/test_ch12_http_smoke.py`
+    # 한 명령으로 묶고, CI는 HTTP smoke만 단독 실행한다.
+    "pytest tests/test_ch12_http_smoke.py",
     'mie generate --regex "[0-9]+"',
     "mie eval passkey --threads 4 --lengths 64,128",
     "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json",
