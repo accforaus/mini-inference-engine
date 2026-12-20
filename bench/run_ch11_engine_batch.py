@@ -79,7 +79,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
     parser.add_argument("--engine-image", default=None)
     parser.add_argument("--table-out", default=None)
-    parser.add_argument("--max-num-batched-tokens", type=_positive, default=256)
+    parser.add_argument("--max-num-batched-tokens", type=_positive, default=8192)
     parser.add_argument("--block-size", type=_positive, default=16)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--request-timeout", type=_positive, default=300)
