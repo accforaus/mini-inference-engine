@@ -121,6 +121,20 @@ def _docker_gpu_args(gpu_index: int) -> list[str]:
     return ["--gpus", f"device={gpu_index}"]
 
 
+def _comparison_metadata(args, version, digest, revision, mie, vllm) -> dict:
+    return {
+        "gpu_index": args.gpu, "model": args.model, "trace": _trace_name(args.trace),
+        "device": args.device, "dtype": args.dtype, "model_revision": revision,
+        "vllm_version": version, "vllm_image": args.vllm_image,
+        "vllm_image_digest": digest, "vllm_command": vllm,
+        "mie_command": ["python", *mie],
+        "docker_gpu_args": _docker_gpu_args(args.gpu),
+        "token_budget": args.token_budget, "block_size": args.block_size,
+        "max_num_batched_tokens": args.max_num_batched_tokens,
+        "gpu_memory_utilization": args.gpu_memory_utilization,
+    }
+
+
 def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser):
     if args.gpu < 0:
         parser.error("--gpu는 0 이상의 호스트 GPU 번호여야 한다")
@@ -319,6 +333,12 @@ def _wait_for_port(port: int, process=None, timeout: float = 180) -> None:
     raise RuntimeError(f"서버 포트 {port}가 준비되지 않았다")
 
 
+def _record_mie_pid(run_dir: Path, pid: int) -> dict[str, int]:
+    # mie_process.pid is in this container's PID namespace, not the host namespace.
+    (run_dir / "mie.container_pid").write_text(f"{pid}\n", encoding="utf-8")
+    return {"mie_container_pid": pid}
+
+
 def _stop_mie(process) -> None:
     if process is None:
         return
@@ -358,18 +378,8 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     mie_log = None
     vllm_cleanup = False
     try:
-        meta = {
-            "model": args.model, "model_revision": revision,
-            "trace": _trace_name(args.trace), "device": args.device, "dtype": args.dtype,
-            "vllm_version": version, "vllm_image": args.vllm_image,
-            "vllm_image_digest": digest, "vllm_command": vllm,
-            "mie_command": ["python", *mie],
-            "docker_gpu_args": _docker_gpu_args(args.gpu),
-            "token_budget": args.token_budget, "block_size": args.block_size,
-            "max_num_batched_tokens": args.max_num_batched_tokens,
-            "gpu_memory_utilization": args.gpu_memory_utilization,
-            "vllm_container": container_name,
-        }
+        meta = _comparison_metadata(args, version, digest, revision, mie, vllm)
+        meta["vllm_container"] = container_name
         meta.update(_gpu_metadata(args.gpu))
         from bench.loadgen import load_trace
 
@@ -380,12 +390,11 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 [sys.executable, *mie], cwd=ROOT,
                 stdout=mie_log, stderr=subprocess.STDOUT,
             )
-            (run_dir / "mie.pid").write_text(f"{mie_process.pid}\n", encoding="utf-8")
+            meta.update(_record_mie_pid(run_dir, mie_process.pid))
             _wait_for_port(mie_port, mie_process)
             mie_results, mie_elapsed = replay(
                 requests, f"http://127.0.0.1:{mie_port}", args.model,
             )
-            meta["mie_pid"] = mie_process.pid
             _stop_mie(mie_process)
             mie_process = None
 
@@ -408,6 +417,7 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             )
             if inspected.returncode != 0:
                 raise RuntimeError(f"vLLM 컨테이너 PID를 읽을 수 없다: {inspected.stderr.strip()}")
+            # docker inspect reports a host PID, unlike mie.container_pid.
             vllm_pid = int(inspected.stdout.strip())
             (run_dir / "vllm.pid").write_text(f"{vllm_pid}\n", encoding="utf-8")
             (run_dir / "vllm.container").write_text(container_name + "\n", encoding="utf-8")
@@ -449,17 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         version, repository_tag, digest, revision, mie, vllm = _validate_args(args, parser)
         if args.dry_run:
-            plan = {
-                "gpu_index": args.gpu, "model": args.model, "trace": _trace_name(args.trace),
-                "device": args.device, "dtype": args.dtype, "model_revision": revision,
-                "vllm_version": version, "vllm_image": args.vllm_image,
-                "vllm_image_digest": digest, "vllm_command": vllm,
-                "mie_command": ["python", *mie],
-                "docker_gpu_args": _docker_gpu_args(args.gpu),
-                "token_budget": args.token_budget, "block_size": args.block_size,
-                "max_num_batched_tokens": args.max_num_batched_tokens,
-                "gpu_memory_utilization": args.gpu_memory_utilization,
-            }
+            plan = _comparison_metadata(args, version, digest, revision, mie, vllm)
             print(json.dumps(plan, ensure_ascii=False, allow_nan=False))
             return 0
         return _execute(args, parser)
