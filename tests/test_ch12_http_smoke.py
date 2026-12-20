@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -211,5 +212,46 @@ def test_v1_generate_korean_stream_has_no_empty_deltas_at_truncated_character():
 
         assert deltas == ["안", "녕", "하", "세", "\ufffd"]
         assert all(delta for delta in deltas)
+    finally:
+        _stop_server(process)
+
+
+def _assert_v1_generate_400(port, body, expected_error):
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/generate",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        urllib.request.urlopen(request, timeout=15)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 400
+        payload = json.loads(exc.read().decode("utf-8"))
+        exc.close()
+        assert payload == {"error": expected_error}
+    else:
+        raise AssertionError("expected HTTP 400")
+
+
+def test_v1_generate_rejects_zero_max_tokens():
+    process, port = _start_server()
+    try:
+        _assert_v1_generate_400(
+            port,
+            {"prompt": "korean", "max_tokens": 0, "stream": False},
+            "max_tokens는 1 이상의 정수여야 한다",
+        )
+    finally:
+        _stop_server(process)
+
+
+def test_v1_generate_rejects_non_boolean_stream():
+    process, port = _start_server()
+    try:
+        _assert_v1_generate_400(
+            port,
+            {"prompt": "korean", "max_tokens": 1, "stream": "yes"},
+            "stream은 bool이어야 한다",
+        )
     finally:
         _stop_server(process)
