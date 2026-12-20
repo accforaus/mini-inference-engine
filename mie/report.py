@@ -2,7 +2,8 @@
 
 진입점의 `--table-out <이름>`은 이 이름을 $EVIDENCE_TABLE_DIR/<이름>에 쓴다.
 이 경로는 증거 수집 도구가 실행마다 만들어 넘기는 임시 디렉터리다.
-파일 안에는 "columns"와 "rows"를 쓴다. 측정 명령이 meta를 주면 함께 쓴다.
+기본 write_table은 기존 동작을 유지한다. F170 대상처럼 meta를 표와 분리해야
+하는 호출부는 write_table_with_meta_sidecar를 opt-in으로 사용한다.
 """
 
 import json
@@ -28,4 +29,16 @@ def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | N
         doc["meta"] = meta
     text = json.dumps(doc, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
+    return path
+
+
+def write_table_with_meta_sidecar(
+    name: str, columns: list[dict], rows: list[list], meta: dict,
+) -> Path:
+    """Write columns/rows only and put meta in ``<name>.meta.json``."""
+    path = write_table(name, columns, rows)
+    meta_path = table_path(name + ".meta.json")
+    meta_path.write_text(
+        json.dumps(meta, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8",
+    )
     return path

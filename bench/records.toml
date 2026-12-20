@@ -960,7 +960,7 @@ kind = "measured"
 command = "python bench/run_ch11_engine_batch.py --engine vllm --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 32 --gpu 2 --table-out ch11_speedup_vs_batch_vllm.json"
 unit = "tokens/s"
 columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
-note = "실측(GPU). 고정된 16개 프롬프트와 출력 길이·온도 0을 배치 1,2,4,8,16에서 투기적 켬과 끔으로 비교한다. speedup은 tps_spec/tps_base이며 vLLM은 --per-request-spec-decode-metrics summary를 켜고 마지막 usage 청크의 metrics.speculative_decoding.draft_acceptance_rate를 읽는다. metrics가 여전히 없으면 acceptance는 null이며 meta.acceptance_reasons에 응답에 수용률 metrics가 없다는 정확한 이유를 기록한다."
+note = "실측(GPU). 고정된 16개 프롬프트와 출력 길이·온도 0을 배치 1,2,4,8,16에서 투기적 켬과 끔으로 비교한다. speedup은 tps_spec/tps_base이며 vLLM은 --per-request-spec-decode-metrics summary를 켜고 마지막 usage 청크의 metrics.speculative_decoding.draft_acceptance_rate를 읽는다. metrics가 여전히 없으면 acceptance는 null이며 ch11_speedup_vs_batch_vllm.json.meta.json의 acceptance_reasons에 응답에 수용률 metrics가 없다는 정확한 이유를 기록한다."
 
 [[record]]
 id = "ch11-speedup-vs-batch-sglang-qwen3-8b-gpu"
@@ -968,7 +968,7 @@ kind = "measured"
 command = "python bench/run_ch11_engine_batch.py --engine sglang --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 32 --gpu 2 --table-out ch11_speedup_vs_batch_sglang.json"
 unit = "tokens/s"
 columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
-note = "실측(GPU). STANDALONE 초안 모델 방식과 vLLM과 같은 프롬프트·출력 길이·온도·배치 조건을 사용한다. 수용률이 없으면 null과 meta.acceptance_reasons의 이유를 기록한다."
+note = "실측(GPU). STANDALONE 초안 모델 방식과 vLLM과 같은 프롬프트·출력 길이·온도·배치 조건을 사용한다. 수용률이 없으면 null과 ch11_speedup_vs_batch_sglang.json.meta.json의 acceptance_reasons 이유를 기록한다."
 
 [[record]]
 id = "ch12-vs-sglang-qwen3-8b-gpu"
@@ -976,4 +976,4 @@ kind = "measured"
 command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
 unit = "req/s"
 columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
-note = "실측(GPU). 기존 vLLM 비교와 같은 trace·completions-stream 클라이언트·열을 사용한다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 meta에 기록한다."
+note = "실측(GPU). 기존 vLLM 비교와 같은 trace·completions-stream 클라이언트·열을 사용한다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 ch12_vs_sglang.json.meta.json에 기록한다."

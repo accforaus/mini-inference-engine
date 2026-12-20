@@ -49,6 +49,7 @@ SGLANG_IMAGE = (
     "lmsysorg/sglang:v0.5.21@sha256:"
     "b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
 )
+_META_SIDECAR_TABLE_OUTS = frozenset({"ch12_vs_sglang.json"})
 
 
 def _positive(value: str) -> int:
@@ -265,7 +266,12 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
         }
         table = build_comparison_table(summaries, args.engine, meta)
         if args.table_out is not None:
-            report.write_table(args.table_out, table["columns"], table["rows"], table["meta"])
+            writer = (
+                report.write_table_with_meta_sidecar
+                if args.table_out in _META_SIDECAR_TABLE_OUTS
+                else report.write_table
+            )
+            writer(args.table_out, table["columns"], table["rows"], table["meta"])
         print(json.dumps(table, ensure_ascii=False, allow_nan=False))
         return 0 if all(row["errors"] == 0 for row in summaries.values()) else 1
     finally:

@@ -26,6 +26,10 @@ from mie import report
 ROOT = Path(__file__).resolve().parents[1]
 BATCHES = (1, 2, 4, 8, 16)
 COLUMNS = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
+_META_SIDECAR_TABLE_OUTS = frozenset({
+    "ch11_speedup_vs_batch_vllm.json",
+    "ch11_speedup_vs_batch_sglang.json",
+})
 VLLM_VERSION = "0.34.0"
 VLLM_IMAGE = (
     "vllm/vllm-openai:v0.34.0@sha256:"
@@ -508,7 +512,12 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
         }
         table = build_table(args.engine, args.gamma, samples, meta)
         if args.table_out is not None:
-            report.write_table(args.table_out, table["columns"], table["rows"], table["meta"])
+            writer = (
+                report.write_table_with_meta_sidecar
+                if args.table_out in _META_SIDECAR_TABLE_OUTS
+                else report.write_table
+            )
+            writer(args.table_out, table["columns"], table["rows"], table["meta"])
         print(json.dumps(table, ensure_ascii=False, allow_nan=False))
         return 0
     finally:
