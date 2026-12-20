@@ -46,6 +46,20 @@ def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
     assert spec[spec.index("--revision") + 1] == plan["model_revision"]
 
 
+def test_vllm_default_budget_leaves_room_for_speculative_slots(capsys):
+    from bench import run_ch11_engine_batch
+
+    rc = run_ch11_engine_batch.main(["--dry-run", "--engine", "vllm", "--gpu", "2"])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    budgets = []
+    for mode in ("spec", "base"):
+        command = plan["engine_commands"][mode]
+        budgets.append(command[command.index("--max-num-batched-tokens") + 1])
+    assert budgets == ["8192", "8192"]
+
+
 def test_sglang_dry_run_uses_standalone_draft_and_gamma_mapping(capsys):
     from bench import run_ch11_engine_batch
 
