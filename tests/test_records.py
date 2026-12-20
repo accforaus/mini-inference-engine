@@ -362,6 +362,27 @@ def test_columns_match_memo():
     assert checked, "메모 열 대조가 한 번도 돌지 않았다"
 
 
+def test_series_column_contracts_include_inherited_and_structural_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    _kind, columns, _no_kind = _parse_memo_fixture()
+    expected = {
+        "ch04-step-latency-smollm2-135m-cpu": ["position", "mode", "n", "median", ["p95", "max"]],
+        "ch04-cache-impl-latency-smollm2-135m-cpu": ["position", "mode", "n", "median", ["p95", "max"]],
+        "ch12-flags-equivalence-smollm2-135m-cpu": ["combo", "match", "tokens"],
+        "ch12-stage-time-smollm2-135m-cpu": ["combo", "prefill", "decode", "sched", "other", "total"],
+        "ch12-amdahl-smollm2-135m-cpu": ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"],
+    }
+    for rid, memo_columns in expected.items():
+        table_columns = records[rid]["columns"]
+        assert len(table_columns) == len(memo_columns)
+        for table_col, memo_col in zip(table_columns, memo_columns):
+            if isinstance(memo_col, list):
+                assert table_col in memo_col
+            else:
+                assert table_col == memo_col
+        assert columns[rid] == memo_columns
+
+
 def test_computed_table_commands_emit_table_columns(tmp_path):
     """computed이고 --table-out이 있는 명령을 실제로 돌려 낸 열 이름이 표의 열과 같다."""
     ran = 0
