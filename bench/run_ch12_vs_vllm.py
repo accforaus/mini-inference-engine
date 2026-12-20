@@ -295,6 +295,8 @@ def _gpu_metadata(gpu_index: int) -> dict:
         (row for row in rows if len(row) >= 3 and int(row[0]) == gpu_index),
         None,
     )
+    if selected is None and len(rows) == 1 and rows[0][0].strip() == "0":
+        selected = rows[0]
     if selected is None:
         raise RuntimeError(f"nvidia-smi에 GPU {gpu_index}가 없다")
     return {
