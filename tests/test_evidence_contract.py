@@ -234,19 +234,25 @@ def test_contract_ch11_tokens_per_verify_smollm2_360m_135m_cpu():
 
 
 def test_contract_ch14_regex_valid_rate_smollm2_135m_cpu():
-    """주값: 첫 행(unconstrained)의 valid_rate(unit ratio).
+    """주값: 제약 행(regex 제약이 걸린 행)의 valid_rate(unit ratio).
 
+    unconstrained 행(첫 행)은 대조용이며 주값이 되면 안 된다.
     행 순서는 코드가 정한다(bench/run_ch14_structured.py:
     ("unconstrained", "constrained") 순서). 표 JSON만 출력하면 마지막 줄
     파싱이 실패해야 한다(뮤턴트: 표 JSON만으로 되돌리기).
     """
     def pin(obj, stdout):
         names = [column["name"] for column in obj["columns"]]
-        index = names.index("valid_rate")
-        assert obj["rows"][0][0] == "unconstrained", \
+        constraint_col = names.index("constraint")
+        rate_col = names.index("valid_rate")
+        assert obj["rows"][0][constraint_col] == "unconstrained", \
             f"첫 행이 unconstrained가 아니다: {obj['rows'][0]}"
-        assert obj["value"] == obj["rows"][0][index], \
-            f"value {obj['value']} 가 첫 행 valid_rate {obj['rows'][0][index]} 와 다름"
+        constrained = [row for row in obj["rows"]
+                       if row[constraint_col] == "constrained"]
+        assert len(constrained) == 1, \
+            f"제약 행이 1개가 아니다: {obj['rows']}"
+        assert obj["value"] == constrained[0][rate_col], \
+            f"value {obj['value']} 가 제약 행 valid_rate {constrained[0][rate_col]} 와 다름"
     _assert_stdout_record(_records()["ch14-regex-valid-rate-smollm2-135m-cpu"], pin)
 
 
