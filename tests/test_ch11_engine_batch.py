@@ -75,7 +75,7 @@ def test_sglang_dry_run_uses_standalone_draft_and_gamma_mapping(capsys):
     assert not any(flag.startswith("--speculative-") for flag in base)
     expected = {
         "--speculative-algorithm": "STANDALONE",
-        "--speculative-draft-model-path": "Qwen/Qwen3-0.6B",
+        "--speculative-draft-model-path": "/hf/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca",
         "--speculative-draft-model-revision": plan["draft_model_revision"],
         "--speculative-num-steps": "4",
         "--speculative-eagle-topk": "1",
