@@ -1,0 +1,149 @@
+"""GPU-less contracts for external-engine ch11 batch benchmarks."""
+
+import json
+import subprocess
+
+import pytest
+
+
+_PINNED_VLLM_IMAGE = (
+    "vllm/vllm-openai:v0.34.0@sha256:"
+    "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+)
+_PINNED_VLLM_DIGEST = "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+_PINNED_SGLANG_IMAGE = (
+    "lmsysorg/sglang:v0.5.21@sha256:"
+    "b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
+)
+_PINNED_SGLANG_DIGEST = "sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
+
+
+def test_batch_contract_contains_every_required_batch():
+    from bench import run_ch11_engine_batch
+
+    assert run_ch11_engine_batch.BATCHES == (1, 2, 4, 8, 16)
+
+
+def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
+    from bench import run_ch11_engine_batch
+
+    rc = run_ch11_engine_batch.main(["--dry-run", "--engine", "vllm", "--gpu", "2"])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["batches"] == [1, 2, 4, 8, 16]
+    assert plan["engine_version"] == "0.34.0"
+    assert plan["engine_image"] == _PINNED_VLLM_IMAGE
+    assert plan["engine_image_digest"] == _PINNED_VLLM_DIGEST
+    spec = plan["engine_commands"]["spec"]
+    base = plan["engine_commands"]["base"]
+    assert "--speculative-config" not in base
+    config = json.loads(spec[spec.index("--speculative-config") + 1])
+    assert config["method"] == "draft_model"
+    assert config["model"] == "Qwen/Qwen3-0.6B"
+    assert config["num_speculative_tokens"] == 4
+    assert config["revision"] == plan["draft_model_revision"]
+    assert spec[spec.index("--revision") + 1] == plan["model_revision"]
+
+
+def test_sglang_dry_run_uses_standalone_draft_and_gamma_mapping(capsys):
+    from bench import run_ch11_engine_batch
+
+    rc = run_ch11_engine_batch.main(["--dry-run", "--engine", "sglang", "--gpu", "2"])
+
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["engine_version"] == "0.5.21"
+    assert plan["engine_image"] == _PINNED_SGLANG_IMAGE
+    assert plan["engine_image_digest"] == _PINNED_SGLANG_DIGEST
+    spec = plan["engine_commands"]["spec"]
+    base = plan["engine_commands"]["base"]
+    assert not any(flag.startswith("--speculative-") for flag in base)
+    expected = {
+        "--speculative-algorithm": "STANDALONE",
+        "--speculative-draft-model-path": "Qwen/Qwen3-0.6B",
+        "--speculative-draft-model-revision": plan["draft_model_revision"],
+        "--speculative-num-steps": "4",
+        "--speculative-eagle-topk": "1",
+        "--speculative-num-draft-tokens": "5",
+    }
+    for flag, value in expected.items():
+        assert spec[spec.index(flag) + 1] == value
+    assert spec[spec.index("--revision") + 1] == plan["model_revision"]
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_unpinned_engine_image_is_rejected_before_execution(engine, capsys):
+    from bench import run_ch11_engine_batch
+
+    with pytest.raises(SystemExit) as exc_info:
+        run_ch11_engine_batch.main([
+            "--dry-run", "--engine", engine, "--gpu", "2",
+            "--engine-image", f"example/{engine}:nightly",
+        ])
+
+    assert exc_info.value.code == 2
+    assert "digest" in capsys.readouterr().err
+
+
+def test_speedup_is_spec_over_base_and_null_acceptance_has_a_reason():
+    from bench import run_ch11_engine_batch
+
+    samples = {
+        batch: {"spec_tps": 8.0, "base_tps": 4.0, "acceptance": None}
+        for batch in run_ch11_engine_batch.BATCHES
+    }
+    table = run_ch11_engine_batch.build_table(
+        "vllm", 4, samples, {"gpu_index": 2},
+    )
+
+    assert [column["name"] for column in table["columns"]] == [
+        "engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance",
+    ]
+    assert table["rows"][0] == ["vllm", 1, 4, 8.0, 4.0, 2.0, None]
+    assert table["meta"]["acceptance_reasons"]
+    assert table["meta"]["acceptance_reasons"][0]["batch"] == 1
+
+
+def test_acceptance_metrics_are_read_from_both_engine_response_shapes():
+    from bench import run_ch11_engine_batch
+
+    vllm_payload = {
+        "metrics": {"speculative_decoding": {"draft_acceptance_rate": 0.5}}
+    }
+    sglang_payload = {
+        "choices": [{"sglext": {"spec_tokens_details": {"spec_accept_rate": 0.25}}}]
+    }
+    assert run_ch11_engine_batch._acceptance_from_payload(vllm_payload) == 0.5
+    assert run_ch11_engine_batch._acceptance_from_payload(sglang_payload) == 0.25
+
+
+def test_gpu_guard_rejects_a_compute_process(monkeypatch):
+    from bench import run_ch11_engine_batch
+
+    def fake_run(command, **kwargs):
+        if "--query-gpu=memory.used" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="0 MiB\n", stderr="")
+        if "--query-compute-apps=pid,used_memory" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="123, 128 MiB\n", stderr="")
+        raise AssertionError(command)
+
+    monkeypatch.setattr(run_ch11_engine_batch.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="compute"):
+        run_ch11_engine_batch._assert_gpu_empty(2)
+
+
+def test_gpu_less_execution_returns_a_clean_failure(monkeypatch, capsys, tmp_path):
+    from bench import run_ch11_engine_batch
+
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    monkeypatch.setenv("F170_HF_CACHE_HOST", str(tmp_path))
+
+    def unavailable(_gpu):
+        raise RuntimeError("GPU 2 is unavailable")
+
+    monkeypatch.setattr(run_ch11_engine_batch, "_assert_gpu_empty", unavailable)
+    rc = run_ch11_engine_batch.main(["--engine", "vllm", "--gpu", "2"])
+
+    assert rc == 1
+    assert "GPU 2 is unavailable" in capsys.readouterr().err
