@@ -161,6 +161,33 @@ def test_no_private_document_references():
     assert hits == [], "\n".join(hits)
 
 
+ABSOLUTE_HOME_PREFIX = _u("/h¦ome/")
+CONTAINER_HOME_PATHS = {
+    ".devcontainer/devcontainer.json": {_u("/h¦ome/d¦ev")},
+    "Dockerfile": {_u("/h¦ome/d¦ev")},
+    "Dockerfile.gpu": {_u("/h¦ome/d¦ev")},
+    "Dockerfile.rec": {_u("/h¦ome/l¦ab")},
+    "tests/test_devcontainer.py": {_u("/h¦ome/d¦ev")},
+}
+ABSOLUTE_HOME_PATH = re.compile(re.escape(ABSOLUTE_HOME_PREFIX) + r"[A-Za-z0-9_.-]+")
+
+
+def test_no_absolute_home_paths_outside_container_accounts():
+    hits = []
+    for rel, text in _text_files():
+        for no, line in enumerate(text.splitlines(), 1):
+            for match in ABSOLUTE_HOME_PATH.finditer(line):
+                if match.group() in CONTAINER_HOME_PATHS.get(str(rel), set()):
+                    continue
+                hits.append(f"{rel}:{no}")
+    assert hits == [], "\n".join(hits)
+
+
+def test_absolute_home_path_checker_catches_a_user_path():
+    line = _u("예시 /h¦ome/us¦er/tmp/를 쓴다")
+    assert ABSOLUTE_HOME_PATH.search(line)
+
+
 def test_scan_includes_this_file_and_dockerfile_variants():
     scanned = {str(rel) for rel, _ in _text_files()}
     assert str(Path(__file__).resolve().relative_to(ROOT)) in scanned
