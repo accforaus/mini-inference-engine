@@ -71,10 +71,10 @@ EXPECTED_COMMANDS = {
     "ch12-stage-time-smollm2-135m-cpu":
         "python bench/run_ch12_stage_time.py --threads 4 "
         "--table-out ch12_stage_time.json",
-    # The derived record reads the measured stage-time JSON and writes JSON to stdout.
+    # The derived record reads the measured stage-time JSON and writes a table and sidecar.
     "ch12-amdahl-smollm2-135m-cpu":
         "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json "
-        "--input-id ch12-stage-time-smollm2-135m-cpu --threads 4",
+        "--input-id ch12-stage-time-smollm2-135m-cpu --threads 4 --table-out ch12_amdahl.json",
 }
 
 EXPECTED_GPU_COMMANDS = {

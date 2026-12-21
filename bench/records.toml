@@ -914,11 +914,11 @@ note = "실측(CPU). 배치 1의 단계별 지연을 combo, prefill, decode, sch
 [[record]]
 id = "ch12-amdahl-smollm2-135m-cpu"
 kind = "computed"
-command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --input-id ch12-stage-time-smollm2-135m-cpu --threads 4"
+command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --input-id ch12-stage-time-smollm2-135m-cpu --threads 4 --table-out ch12_amdahl.json"
 unit = "x"
 columns = ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"]
 inputs = "ch12-stage-time-smollm2-135m-cpu"
-note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 stdout JSON에 inputs와 스레드 메타를 기록합니다. run2는 같은 명령의 입력 파일과 --input-id를 해당 run2 stage-time ID로 바꾼다. 공통 pinned_threads와 thread_metadata를 사용합니다."
+note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 표와 sidecar meta에 inputs와 스레드 메타를 기록합니다. run2는 같은 명령의 입력 파일과 --input-id를 해당 run2 stage-time ID로 바꾼다. 공통 pinned_threads와 thread_metadata를 사용합니다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"
