@@ -163,7 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--json", action="store_true", help="표 한 줄 JSON(columns·rows·meta)을 출력한다")
+    parser.add_argument("--main", default=None,
+                        help="--json과 함께 첫 행의 이 열 값을 value로 출력한다")
     args = parser.parse_args(argv)
+    if args.main is not None and not args.json:
+        parser.error("--main은 --json과 함께만 쓸 수 있다")
     if args.seq < 1:
         parser.error(f"--seq는 1 이상이어야 한다(받은 것: {args.seq})")
     if args.device == "cuda":
@@ -186,6 +190,13 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             parser.error(str(e))
     if args.json:
+        if args.main is not None:
+            names = [column["name"] for column in table["columns"]]
+            if args.main not in names:
+                parser.error(f"--main은 {names} 중 하나여야 한다: {args.main}")
+            if not table["rows"]:
+                parser.error("value를 출력할 행이 없다")
+            table["value"] = table["rows"][0][names.index(args.main)]
         print(json.dumps(table, ensure_ascii=False))
         return 0
     names = [column["name"] for column in table["columns"]]

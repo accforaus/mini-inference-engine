@@ -417,6 +417,16 @@ def test_computed_table_commands_emit_table_columns(tmp_path):
         else:
             raise AssertionError(f"{r['id']}: 지원하지 않는 명령 시작: {command}")
         out_name = argv[argv.index("--table-out") + 1]
+        if r["id"] == "ch12-amdahl-smollm2-135m-cpu":
+            stage_columns = ["combo", "prefill", "decode", "sched", "other", "total"]
+            stage_doc = {
+                "columns": [{"name": name} for name in stage_columns],
+                "rows": [["nocache", 8, 4, 2, 6, 20]],
+                "meta": {"inputs": r["inputs"], "batch_size": 1},
+            }
+            (tmp_path / "ch12_stage_time.json").write_text(
+                json.dumps(stage_doc), encoding="utf-8"
+            )
         env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
         result = subprocess.run(
             cmd,

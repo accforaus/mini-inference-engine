@@ -274,9 +274,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace", type=Path, default=None, help="--tpot의 트레이스 JSONL")
     parser.add_argument("--limit", type=int, default=4, help="--tpot의 요청 수")
     parser.add_argument("--json", action="store_true", help="JSON 한 줄로 출력한다")
+    parser.add_argument("--main", default=None,
+                        help="--index-build --json과 함께 첫 행의 이 열 값을 value로 출력한다")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     args = parser.parse_args(argv)
+    if args.main is not None and (not args.index_build or not args.json):
+        parser.error("--main은 --index-build --json과 함께만 쓸 수 있다")
 
     if args.samples < 1:
         parser.error(f"--samples는 1 이상이어야 하다(받은 것: {args.samples})")
@@ -307,6 +311,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
+    if args.index_build and args.main is not None:
+        names = [column["name"] for column in INDEX_BUILD_COLUMNS]
+        if args.main not in names:
+            parser.error(f"--main은 {names} 중 하나여야 한다: {args.main}")
+        if not table["rows"]:
+            parser.error("value를 출력할 행이 없다")
+        table["value"] = table["rows"][0][names.index(args.main)]
     if args.valid_rate and args.json and table["rows"]:
         # stdout.value 계약(evidence.py 285-299): 주값은 제약 행(regex 제약이
         # 걸린 행)의 valid_rate(unit ratio)다. unconstrained 행은 대조용이다.

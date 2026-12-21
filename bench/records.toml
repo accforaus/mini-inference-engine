@@ -448,7 +448,7 @@ note = "실측(GPU). 같은 단계별 memory_allocated·memory_reserved. diff는
 [[record]]
 id = "ch07-plan-vs-actual-qwen3-8b-gpu"
 kind = "computed"
-command = "python bench/run_ch07_memory.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json"
+command = "python bench/run_ch07_memory.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json --main diff_bytes"
 unit = "B"
 columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
 note = "측정 파생(GPU). inputs = ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model. 단계별 계획값과 실제 할당량의 차이를 JSON 한 줄로 낸다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
@@ -541,7 +541,7 @@ note = "계산. (1-α^(γ+1))/(1-α). command의 고정 --alpha 0.75 --gamma 4�
 [[record]]
 id = "ch11-speedup-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main speedup"
 unit = "ratio"
 columns = ["gamma", "temperature", "speedup"]
 note = "실측. tokens/s 비(투기적/대상 단독 기준선). CPU에서는 초안 비용 비 c가 커서 이득이 없거나 손해일 수 있다."
@@ -633,7 +633,7 @@ note = "정규식 제약 유무별 형식 일치율(H1). 형식 검증은 FSM으
 [[record]]
 id = "ch14-index-build-time-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch14_structured.py --index-build --json"
+command = "python bench/run_ch14_structured.py --index-build --json --main build_ms"
 unit = "ms"
 columns = ["pattern", "n_states", "build_ms"]
 note = "패턴별 어휘 색인 구축 시간(H2). 구축은 전체 어휘(모델 토크나이저의 모든 토큰)에 대해 한 번이다. 기본 패턴: [0-9]+, [a-zA-Z_][a-zA-Z0-9_]*, (ab|cd)+."
@@ -658,23 +658,23 @@ id = "ch16-metrics-vs-log-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json"
 unit = "ms"
-columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads", "thread_env"]
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads"]
 note = "실측. 히스토그램 보간으로 추정한 p95 TTFT(p95_ttft_ms_hist)와 오프라인 로그 p95(p95_ttft_ms_log)를 도착률 행마다 나란히 놓는다. 표는 단위가 섞여 있어 unit 열은 분위 열(ms)을 따른다."
 
 [[record]]
 id = "ch16-metrics-overhead-smollm2-135m-cpu"
 kind = "measured"
-command = "mie loadgen --trace bench/traces/ch08.jsonl --url <url> --table-out ch16_overhead.json"
+command = "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl --table-out ch16_overhead.json"
 unit = "req/s"
-columns = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms", "threads", "thread_env"]
-note = "실측. 서버를 --metrics 켠 판과 끈 판으로 두 번 띄우고 같은 트레이스를 각각 재생해 throughput_req_s 열을 비교한다(지표 오버헤드 방향·크기). <url>은 띄운 서버 주소 자리표시자다."
+columns = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms", "threads"]
+note = "실측. 명령이 로컬 서버를 --metrics 끔·킴 순서로 두 번 띄우고 같은 트레이스를 각각 재생한다. 각 서버는 자기 PID로 정리하며 외부·운영 주소를 쓰지 않는다. thread_env는 표 셀 대신 sidecar meta에 기록한다."
 
 [[record]]
 id = "ch16-saturation-sweep-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch16_saturation.py --table-out ch16_saturation.json"
 unit = "ms"
-columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads", "thread_env"]
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads"]
 note = "실측. 도착률 스윕의 포화 신호 열(kv_cache_usage_max, num_preemptions, queue_length_max)이 도착률에 따라 어떻게 변하는지 본다. 임계값은 이 표의 결과로만 말한다."
 # --- ch15 (긴 문맥) ---
 
@@ -914,11 +914,11 @@ note = "실측(CPU). 배치 1의 단계별 지연을 combo, prefill, decode, sch
 [[record]]
 id = "ch12-amdahl-smollm2-135m-cpu"
 kind = "computed"
-command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --threads 4"
+command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --input-id ch12-stage-time-smollm2-135m-cpu --threads 4 --table-out ch12_amdahl.json"
 unit = "x"
 columns = ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"]
 inputs = "ch12-stage-time-smollm2-135m-cpu"
-note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 stdout JSON에 inputs와 스레드 메타를 기록합니다. 공통 pinned_threads와 thread_metadata를 사용합니다."
+note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 표와 sidecar meta에 inputs와 스레드 메타를 기록합니다. run2는 같은 명령의 입력 파일과 --input-id를 해당 run2 stage-time ID로 바꾼다. 공통 pinned_threads와 thread_metadata를 사용합니다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"

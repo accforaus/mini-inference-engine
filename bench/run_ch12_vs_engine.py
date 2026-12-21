@@ -70,6 +70,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--table-out", default=None)
     parser.add_argument("--engine-image", default=None)
     parser.add_argument("--gpu", type=int, required=True)
+    parser.add_argument("--container-prefix", default="kb-f170")
     parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS)
@@ -177,12 +178,17 @@ def build_comparison_table(summaries: dict, engine: str, meta: dict) -> dict:
     return table
 
 
+def _container_name(args: argparse.Namespace) -> str:
+    prefix = getattr(args, "container_prefix", "kb-f170")
+    return f"{prefix}-ch12-{args.engine}-{os.getpid()}"
+
+
 def _start_external(
     args: argparse.Namespace, plan: dict, external_args: list[str], port: int,
     run_dir: Path, active: list[str], meta: dict,
 ) -> str:
     _assert_gpu_empty(args.gpu)
-    name = f"kb-f170-ch12-{args.engine}-{os.getpid()}"
+    name = _container_name(args)
     hf_cache = os.environ["F170_HF_CACHE_HOST"]
     command = [
         "docker", "run", "-d", "--rm", "--pull=never", "--name", name,

@@ -28,7 +28,7 @@ SATURATION_COLUMNS = [
     "rate", "n", "completed", "errors", "throughput_req_s",
     "p95_ttft_ms_log", "p95_ttft_ms_hist",
     "kv_cache_usage_max", "num_preemptions", "queue_length_max",
-    "threads", "thread_env",
+    "threads",
 ]
 
 
@@ -147,8 +147,15 @@ def main(trace, rates_text, table_out=None, threads=DEFAULT_THREADS):
         print(row)
     if table_out is not None:
         try:
-            path = write_table(table_out, [{"name": name} for name in SATURATION_COLUMNS],
-                               [[row[name] for name in SATURATION_COLUMNS] for row in rows])
+            thread_env = (
+                rows[0]["thread_env"] if rows
+                else loadgen.thread_metadata(threads)["thread_env"]
+            )
+            path = write_table(
+                table_out, [{"name": name} for name in SATURATION_COLUMNS],
+                [[row[name] for name in SATURATION_COLUMNS] for row in rows],
+                {"thread_env": thread_env},
+            )
         except (ValueError, OSError) as exc:
             print(f"표를 쓸 수 없다: {exc}", file=sys.stderr)
             return 1

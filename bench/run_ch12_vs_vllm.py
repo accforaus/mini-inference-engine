@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--table-out", default=None, help="table name under EVIDENCE_TABLE_DIR")
     parser.add_argument("--vllm-image", default=VLLM_IMAGE, help="stable vLLM tag and digest")
     parser.add_argument("--gpu", type=int, required=True, help="host GPU index to use exclusively")
+    parser.add_argument("--container-prefix", default="kb-f164")
     parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS)
@@ -361,6 +362,11 @@ def _stop_vllm(name: str | None) -> None:
         raise RuntimeError(f"vLLM 컨테이너 종료 실패: {result.stderr.strip()}")
 
 
+def _container_name(args: argparse.Namespace) -> str:
+    prefix = getattr(args, "container_prefix", "kb-f164")
+    return f"{prefix}-vllm-{os.getpid()}"
+
+
 def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     version, _repository_tag, digest, revision, _mie, vllm = _validate_args(args, parser)
     if "EVIDENCE_TABLE_DIR" not in os.environ:
@@ -373,7 +379,7 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     mie_port = _free_port()
     vllm_port = _free_port()
     mie, vllm = _server_commands(args, revision, mie_port, vllm_port)
-    container_name = f"kb-f164-vllm-{os.getpid()}"
+    container_name = _container_name(args)
     mie_process = None
     mie_log = None
     vllm_cleanup = False

@@ -26,7 +26,7 @@ from mie import stats
 from mie.report import write_table
 
 LOADGEN_COLUMNS = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms",
-                   "threads", "thread_env"]
+                   "threads"]
 
 # 스레드 수를 조이는 환경 변수(지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다).
 THREAD_ENV_KEYS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -174,8 +174,11 @@ def main(trace, url, table_out=None, threads=DEFAULT_THREADS):
                       **summary}, ensure_ascii=False))
     if table_out is not None:
         try:
-            path = write_table(table_out, [{"name": name} for name in LOADGEN_COLUMNS],
-                               [[summary[name] for name in LOADGEN_COLUMNS]])
+            path = write_table(
+                table_out, [{"name": name} for name in LOADGEN_COLUMNS],
+                [[summary[name] for name in LOADGEN_COLUMNS]],
+                {"thread_env": summary["thread_env"]},
+            )
         except (ValueError, OSError) as exc:
             print(f"표를 쓸 수 없다: {exc}", file=sys.stderr)
             return 1

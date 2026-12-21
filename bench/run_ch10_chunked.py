@@ -126,7 +126,8 @@ def _compare_rows(model, cfg, dtype, trace, args, *, config_column: str,
                                 dtype=dtype, device=args.device)
         m = _metrics(results)
         if flag_column:
-            rows.append([chunked, m["ttft_long_p50_s"], m["ttft_long_p95_s"], m["itl_p95_s"]])
+            rows.append(["on" if chunked else "off", m["ttft_long_p50_s"],
+                         m["ttft_long_p95_s"], m["itl_p95_s"]])
         else:
             rows.append([f"chunked-{'on' if chunked else 'off'}",
                          m["itl_p95_s"], m["ttft_long_p50_s"], m["ttft_long_p95_s"]])

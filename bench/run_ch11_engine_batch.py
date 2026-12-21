@@ -79,6 +79,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--gamma", type=_positive, default=4)
     parser.add_argument("--output-len", type=_positive, default=32)
     parser.add_argument("--gpu", type=int, required=True)
+    parser.add_argument("--container-prefix", default="kb-f170")
     parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
     parser.add_argument("--engine-image", default=None)
@@ -424,13 +425,18 @@ def _stop_container(name: str) -> None:
         raise RuntimeError(f"cannot stop engine container {name}: {result.stderr.strip()}")
 
 
+def _container_name(args: argparse.Namespace, mode: str) -> str:
+    prefix = getattr(args, "container_prefix", "kb-f170")
+    return f"{prefix}-ch11-{args.engine}-{mode}-{os.getpid()}"
+
+
 def _start_container(
     args: argparse.Namespace, plan: dict, speculative: bool, port: int,
     run_dir: Path, active: list[str], meta: dict,
 ) -> str:
     _assert_gpu_empty(args.gpu)
     mode = "spec" if speculative else "base"
-    name = f"kb-f170-ch11-{args.engine}-{mode}-{os.getpid()}"
+    name = _container_name(args, mode)
     engine_args = _engine_args(
         args, plan["model_revision"], plan["draft_model_revision"], port, speculative,
     )
