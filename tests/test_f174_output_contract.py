@@ -74,6 +74,7 @@ def test_f174_q1_ch08_table_keeps_meta_in_sidecar(monkeypatch, tmp_path):
 def test_f174_q2_ch07_json_main_is_numeric(monkeypatch, capsys):
     import bench.run_ch07_memory as runner
 
+    assert "--main diff_bytes" in _records()["ch07-plan-vs-actual-qwen3-8b-gpu"]["command"]
     monkeypatch.setattr(
         runner, "memory_table",
         lambda *args, **kwargs: {
@@ -124,6 +125,7 @@ def test_f174_q2_ch11_record_command_emits_speedup_value(monkeypatch, capsys):
 def test_f174_q2_ch14_index_json_main_is_numeric(monkeypatch, capsys):
     import bench.run_ch14_structured as runner
 
+    assert "--main build_ms" in _records()["ch14-index-build-time-smollm2-135m-cpu"]["command"]
     monkeypatch.setattr(
         runner, "index_build_table",
         lambda *args, **kwargs: {
@@ -145,7 +147,7 @@ def test_f174_q3_ch10_boolean_cells_become_strings(monkeypatch):
     )
     import mie.engine.paged_serve as paged
     monkeypatch.setattr(paged, "serve_offline", lambda *args, **kwargs: [])
-    args = SimpleNamespace(token_budget=256)
+    args = SimpleNamespace(token_budget=256, device="cpu")
     rows = runner._compare_rows(
         object(), object(), object(), object(), args,
         config_column="chunked_prefill", flag_column="chunked_prefill",
@@ -166,6 +168,8 @@ def _stage_document(input_id):
 def test_f174_q4_amdahl_run1_and_run2_use_their_input_ids(tmp_path, capsys):
     from bench import run_ch12_amdahl as runner
 
+    command = _records()["ch12-amdahl-smollm2-135m-cpu"]["command"]
+    assert "--input-id ch12-stage-time-smollm2-135m-cpu" in command
     outputs = []
     for run, input_id in ((1, "ch12-stage-time-smollm2-135m-cpu"),
                           (2, "ch12-stage-time-smollm2-135m-cpu-r2")):
@@ -188,6 +192,7 @@ def test_f174_q5_overhead_record_has_no_url_placeholder():
         "--table-out ch16_overhead.json"
     )
     assert "<url>" not in command
+    assert "thread_env" not in _records()["ch16-metrics-overhead-smollm2-135m-cpu"]["columns"]
 
 
 def test_f174_q5_overhead_stops_each_server_it_started(monkeypatch, tmp_path):
