@@ -260,7 +260,7 @@ class TestSummarize:
     def test_table_columns(self):
         assert loadgen.LOADGEN_COLUMNS == [
             "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms",
-            "threads", "thread_env"]
+            "threads"]
 
     def test_thread_metadata_records_threads_and_env(self):
         # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
@@ -292,7 +292,9 @@ class TestLoadgenCli:
         assert len(doc["rows"]) == 1
         row = doc["rows"][0]
         assert isinstance(row[loadgen.LOADGEN_COLUMNS.index("threads")], int)
-        assert isinstance(row[loadgen.LOADGEN_COLUMNS.index("thread_env")], dict)
+        assert "thread_env" not in loadgen.LOADGEN_COLUMNS
+        meta = json.loads((tmp_path / "tables" / "loadgen.json.meta.json").read_text(encoding="utf-8"))
+        assert set(meta["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
 
     def test_requested_threads_are_applied(self, slow_server, tmp_path, monkeypatch, capsys):
         url, _state = slow_server
@@ -366,7 +368,7 @@ class TestSaturationSweep:
             "rate", "n", "completed", "errors", "throughput_req_s",
             "p95_ttft_ms_log", "p95_ttft_ms_hist",
             "kv_cache_usage_max", "num_preemptions", "queue_length_max",
-            "threads", "thread_env"]
+            "threads"]
 
     def test_hist_p95_interpolates_within_bucket(self):
         # 결정론적 히스토그램: 경계 (1.0, 2.0], 관측 0.5·0.5·1.5·1.5 → 누적 [2, 4, 4].
