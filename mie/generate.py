@@ -48,7 +48,7 @@ class GenerateResult:
 def _sync_if_cuda(device) -> None:
     """cuda 장치면 시계를 읽기 직전에 부르는 동기화다(ch03 하네스의 sync와 같다)."""
     if torch.device(device).type == "cuda":
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
 
 
 def prefill(model, ids: Tensor, cache: ContiguousKVCache) -> Tensor:

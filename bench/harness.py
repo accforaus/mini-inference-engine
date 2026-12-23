@@ -23,6 +23,8 @@ def measure(
     """fn을 warmup회(측정하지 않음) 부른 뒤 repeat회 측정하고 표본(ns)을 요약한다.
 
     sync가 주어지면 측정 표본마다 앞뒤로 한 번씩 부른다(워밍업 호출은 감싸지 않는다).
+    순서는 sync → 시작 시각 → fn → sync → 종료 시각이다. 비동기 작업이면 두 번째 sync가
+    끝까지 기다린 뒤에 종료 시각을 읽는다.
     표본 수는 repeat이며 mie.stats.summarize가 최소 표본 수 미만이면 ValueError다.
     """
     if type(warmup) is not int or warmup < 0:
@@ -37,9 +39,9 @@ def measure(
             sync()
         start = time.perf_counter_ns()
         fn()
-        stop = time.perf_counter_ns()
         if sync is not None:
             sync()
+        stop = time.perf_counter_ns()
         samples.append(stop - start)
     return summarize(samples)
 

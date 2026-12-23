@@ -173,6 +173,40 @@ F178_IDS = [
     "ch03-gemv-llc-cpu",
 ]
 
+# F183 adds the large-SRAM HBM traffic record without changing the memo fixture.
+F183_IDS = [
+    "ch06-hbm-traffic-model-large-sram",
+]
+
+# F184 adds M sweep and GEMV rotate comparison records without changing the memo fixture.
+F184_IDS = [
+    "ch03-gemm-m-sweep-resident-cpu",
+    "ch03-gemm-m-sweep-llc-cpu",
+    "ch03-gemv-rotate-cpu",
+]
+
+# F187 adds computed ch07 records without changing the historical memo fixture.
+F187_IDS = [
+    "ch07-alloc-rounding-qwen3-8b-model",
+    "ch07-kv-delta-qwen3-8b-gpu",
+    "ch07-plan-quant-qwen3-8b-24gib-model",
+    "ch07-peak-qwen3-8b-gpu",
+    "ch07-rss-split-smollm2-135m-cpu",
+]
+
+# F186 adds five ch08 records without changing the historical memo fixture.
+F186_IDS = [
+    "ch08-trace-summary-cpu",
+    "ch08-little-law-check-smollm2-135m-cpu",
+    "ch08-queue-breakdown-smollm2-135m-cpu",
+    "ch08-variance-fixed-mean-smollm2-135m-cpu",
+    "ch08-variance-fixed-mean-burst-smollm2-135m-cpu",
+    "ch08-fixed-mean-steps-model",
+]
+
+
+BURST_ADMISSION_NOTE = "모든 요청이 0초에 도착해 입장할 때 자리가 비지 않는 조건이며, 실행 내내 8자리가 차 있다는 뜻은 아니다"
+
 
 def _load():
     with open(RECORDS_TOML, "rb") as f:
@@ -207,11 +241,94 @@ def test_auxiliary_records_have_public_note():
         assert AUXILIARY_RECORD_NOTE in records[rid].get("note", ""), rid
 
 
+def test_f186_records_have_commands_and_columns():
+    records = {r["id"]: r for r in _load()["record"]}
+    for rid in F186_IDS:
+        assert rid in records, rid
+        assert records[rid]["command"] != NO_COMMAND, rid
+        assert records[rid]["columns"], rid
+
+
+def test_f186_fixed_mean_record_uses_population_variance_column():
+    records = {r["id"]: r for r in _load()["record"]}
+    record = records["ch08-variance-fixed-mean-smollm2-135m-cpu"]
+    assert "population_variance_output_len" in record["columns"]
+    assert "sample_variance_output_len" not in record["columns"]
+
+
+def test_f186_burst_fixed_mean_record_matches_fixed_mean_contract():
+    records = {r["id"]: r for r in _load()["record"]}
+    fixed_mean = records["ch08-variance-fixed-mean-smollm2-135m-cpu"]
+    burst = records["ch08-variance-fixed-mean-burst-smollm2-135m-cpu"]
+
+    assert burst["kind"] == fixed_mean["kind"]
+    assert burst["unit"] == fixed_mean["unit"]
+    assert burst["columns"] == fixed_mean["columns"]
+    assert "population_variance_output_len" in burst["columns"]
+    assert "sample_variance_output_len" not in burst["columns"]
+    note = burst["note"]
+    assert "원래 분포에서 뽑은 길이를 목표 평균에 맞춰 늘리거나 줄이고" in note
+    assert "정수로 만든 뒤 합을 맞춘다" in note
+    assert "분포의 모양과 분산이 원래와 달라지며" in note
+    assert "실제로 쓴 길이의 모집단 분산(n으로 나눔)" in note
+    assert "모든 요청이 0초에 함께 도착" in note
+    assert BURST_ADMISSION_NOTE in note
+
+
+def test_f186_fixed_mean_record_note_describes_adjustment_and_population_variance():
+    records = {r["id"]: r for r in _load()["record"]}
+    note = records["ch08-variance-fixed-mean-smollm2-135m-cpu"]["note"]
+    assert "원래 분포에서 뽑은 길이를 목표 평균에 맞춰 늘리거나 줄이고" in note
+    assert "정수로 만든 뒤 합을 맞춘다" in note
+    assert "분포의 모양과 분산이 원래와 달라지며" in note
+    assert "실제로 쓴 길이의 모집단 분산(n으로 나눔)" in note
+
+
+def test_f186_fixed_mean_steps_model_record_contract():
+    records = {r["id"]: r for r in _load()["record"]}
+    record = records["ch08-fixed-mean-steps-model"]
+
+    assert record["kind"] == "computed"
+    assert record["columns"] == [
+        "len_dist", "seeds", "variance_mean", "static_steps_median",
+        "continuous_steps_median", "ratio_median", "ratio_p5", "ratio_p95",
+        "static_slot_use_mean", "continuous_slot_use_mean",
+    ]
+    note = record["note"]
+    assert note.startswith("한 단계 비용은 배치 크기와 관계없이 1로 둔다.")
+    assert "prefill은 단계로 세지 않고" in note
+    assert "두 스케줄러에 동일하게 적용" in note
+    assert BURST_ADMISSION_NOTE in note
+    assert "자리 사용률은 최대 배치 수와 makespan" in note
+    assert "분모" in note
+    assert "nearest-rank" in note
+    assert "ceil(p*N/100)" in note
+    assert "순위-1" in note
+
+
+def test_ch08_comparison_commands_use_warmup_and_gpu_trials():
+    from bench.run_ch08_serving import _parser
+
+    expected = {
+        "ch08-throughput-static-vs-cont-smollm2-135m-cpu": (1, 5),
+        "ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu": (1, 5),
+        "ch08-variance-sweep-smollm2-135m-cpu": (1, 5),
+        "ch08-serving-qwen3-8b-gpu": (1, 5),
+    }
+    records = {r["id"]: r for r in _load()["record"]}
+    for rid, (warmup, trials) in expected.items():
+        argv = shlex.split(records[rid]["command"])
+        args = _parser().parse_args(argv[2:])
+        assert (args.warmup, args.trials) == (warmup, trials), rid
+
+
 def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
     ids = [r["id"] for r in records]
-    expected = set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS) | set(F178_IDS)
+    expected = (set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
+                | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
+                | set(F187_IDS))
     missing = sorted(expected - set(ids))
     extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
@@ -344,7 +461,9 @@ def test_kinds_match_memo():
     """레코드마다 kind가 메모의 kind와 같다. 메모가 kind를 안 주는 id는 대조에서 뺀다."""
     records = {r["id"]: r for r in _load()["record"]}
     kind, _columns, no_kind = _parse_memo_fixture()
-    covered = set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS) | set(F178_IDS)
+    covered = (set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
+               | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
+               | set(F187_IDS))
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"
@@ -405,8 +524,47 @@ def test_series_column_contracts_include_inherited_and_structural_columns():
         assert columns[rid] == memo_columns
 
 
+def _write_ch07_input_fixtures(directory):
+    memory_columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
+    memory_document = {
+        "columns": [{"name": name} for name in memory_columns],
+        "rows": [
+            ["loaded", 690692096, 16383586304, 16536043520, 16918341632, -534755328],
+            ["prefill", 1193406464, 16534736896, 17811111936, 17119668224, -584931328],
+            ["decode", 1244934144, 16534737408, 17811111936, 17119864832, -585127424],
+        ],
+    }
+    plan_columns = [
+        "budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache",
+        "max_tokens", "requests_128", "requests_512", "requests_1024", "requests_2048",
+    ]
+    plan_document = {
+        "columns": [{"name": name} for name in plan_columns],
+        "rows": [[
+            25769803776, 23192823398, 16381470720, 2013265920, 536870912,
+            4261183488, 28898, 225, 56, 28, 14,
+        ]],
+    }
+    records = {row["id"]: row for row in _load()["record"]}
+    for record_id, document in (
+        ("ch07-alloc-breakdown-qwen3-8b-gpu", memory_document),
+        ("ch07-plan-qwen3-8b-24gib-model", plan_document),
+    ):
+        record = {
+            "id": record_id,
+            "status": "ok",
+            "lab": {"commit": "a" * 40},
+            "command": records[record_id]["command"],
+            "table": document,
+        }
+        (directory / f"{record_id}.json").write_text(
+            json.dumps({"records": [record]}), encoding="utf-8"
+        )
+
+
 def test_computed_table_commands_emit_table_columns(tmp_path):
     """computed이고 --table-out이 있는 명령을 실제로 돌려 낸 열 이름이 표의 열과 같다."""
+    _write_ch07_input_fixtures(tmp_path)
     ran = 0
     for r in _load()["record"]:
         if r["kind"] != "computed":
@@ -659,8 +817,8 @@ def test_f78_ridge_point_runs():
     """ch03-ridge-point-cpu: π/β. 자리표시자를 작은 값(π=8, β=4)으로 채워 돌린다."""
     records = {r["id"]: r for r in _load()["record"]}
     command = records["ch03-ridge-point-cpu"]["command"]
-    assert "<GFLOP/s>" in command and "<GB/s>" in command, command
-    command = command.replace("<GFLOP/s>", "8").replace("<GB/s>", "4")
+    assert "<GFLOP/s>" in command and "<traffic GB/s>" in command, command
+    command = command.replace("<GFLOP/s>", "8").replace("<traffic GB/s>", "4")
     result = _run_mie(shlex.split(command)[1:])
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout.strip().splitlines()[-1])

@@ -53,7 +53,9 @@ def check_env_schema(doc):
     if m is None:
         assert "apt_manifest_sha256" in doc["notes"]
     cpu = doc["cpu"]
-    assert set(cpu) == {"model", "logical_cores", "usable_cores", "llc"}
+    assert set(cpu) == {
+        "model", "logical_cores", "usable_cores", "llc", "llcs", "affinity", "threads",
+    }
     assert cpu["model"] is None or isinstance(cpu["model"], str)
     assert isinstance(cpu["logical_cores"], int) and cpu["logical_cores"] >= 1
     assert isinstance(cpu["usable_cores"], int)
@@ -62,6 +64,16 @@ def check_env_schema(doc):
         assert set(cpu["llc"]) == {"level", "size_bytes", "type", "shared_cpu_list"}
         assert isinstance(cpu["llc"]["level"], int)
         assert isinstance(cpu["llc"]["size_bytes"], int) and cpu["llc"]["size_bytes"] > 0
+    assert isinstance(cpu["llcs"], list)
+    for entry in cpu["llcs"]:
+        assert set(entry) == {"level", "type", "id", "size", "shared_cpu_list"}
+        assert isinstance(entry["level"], int)
+        assert isinstance(entry["id"], int)
+        assert isinstance(entry["size"], int) and entry["size"] > 0
+    assert isinstance(cpu["affinity"], list)
+    assert all(isinstance(cpu_number, int) for cpu_number in cpu["affinity"])
+    assert isinstance(cpu["threads"], dict)
+    assert set(cpu["threads"]) >= {"torch_threads", "OMP_NUM_THREADS", "env"}
     assert isinstance(doc["python"], str)
     assert set(doc["packages"]) >= {"numpy", "mini-inference-engine"}
     assert set(doc["os"]) == {"system", "release"}

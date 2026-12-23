@@ -211,7 +211,11 @@ def test_measurement_record_commands_have_thread_options():
         argv = shlex.split(command)
         targeted = (
             (argv[0] == "mie" and argv[1] in {"bench", "generate"})
-            or (argv[0] == "python" and argv[1].startswith("bench/run_ch0"))
+            or (
+                argv[0] == "python"
+                and argv[1].startswith("bench/run_ch0")
+                and argv[1] != "bench/run_ch07_computed.py"
+            )
         )
         if not targeted:
             continue

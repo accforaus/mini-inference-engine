@@ -16,7 +16,12 @@ from bench.run_ch03_bandwidth import (
     bandwidth_table,
     warmup_table,
 )
-from bench.run_ch03_gemm import gemm_sweep_table, sweep_sides
+from bench.run_ch03_gemm import (
+    gemm_m_sweep_table,
+    gemm_sweep_table,
+    gemv_compare_table,
+    sweep_sides,
+)
 from mie import report
 from mie.config import ModelConfig
 from mie.cost.memory import (
@@ -106,6 +111,33 @@ def _cmd_env(args: argparse.Namespace) -> int:
 
 
 def _cmd_llc_size(args: argparse.Namespace) -> int:
+    if args.table_out is not None:
+        llcs, reason = sysinfo.read_llcs(Path("/sys"))
+        if not llcs:
+            args.parser.error(f"LLC를 읽지 못했다: {reason}")
+        columns = [
+            {"name": "level", "unit": "단계"},
+            {"name": "type", "unit": "문자열"},
+            {"name": "id", "unit": "개"},
+            {"name": "size", "unit": "B"},
+            {"name": "shared_cpu_list", "unit": "문자열"},
+        ]
+        rows = [
+            [entry["level"], entry["type"], entry["id"], entry["size"],
+             entry["shared_cpu_list"]]
+            for entry in llcs
+        ]
+        table = {
+            "columns": columns,
+            "rows": rows,
+            "meta": {
+                "llcs": len(llcs),
+                "affinity": sysinfo.affinity_cpus(),
+                "threads": sysinfo.thread_settings(),
+            },
+        }
+        _emit_table(args.parser, table, args.table_out)
+        return 0
     llc, reason = sysinfo.read_llc(Path("/sys"))
     if llc is None:
         args.parser.error(f"LLC를 읽지 못했다: {reason}")
@@ -444,12 +476,50 @@ def _cmd_bench_bandwidth(args: argparse.Namespace) -> int:
 
 
 def _cmd_bench_gemm(args: argparse.Namespace) -> int:
+    if args.m_sweep and args.gemv_compare:
+        args.parser.error("--m-sweep과 --gemv-compare는 함께 쓸 수 없다")
+    if args.m_sweep and args.sweep:
+        args.parser.error("--m-sweep과 --sweep은 함께 쓸 수 없다")
     llc, reason = sysinfo.read_llc(Path("/sys"))
     if llc is None:
         args.parser.error(f"LLC를 읽지 못했다: {reason}")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     if args.m is not None and args.m < 1:
         args.parser.error(f"--m은 1 이상이어야 하다(받은 것: {args.m})")
+    if args.m_sweep or args.gemv_compare:
+        llcs, _ = sysinfo.read_llcs(Path("/sys"))
+        reachable = sysinfo.llcs_for_affinity(llcs, sysinfo.affinity_cpus())
+        if reachable:
+            llc_total_bytes = sum(entry["size"] for entry in reachable)
+            llc_count = len(reachable)
+        else:
+            llc_total_bytes = llc["size_bytes"]
+            llc_count = 1
+    if args.m_sweep:
+        if args.size_mode not in ("resident", "llc"):
+            args.parser.error("--m-sweep의 --size-mode는 resident 또는 llc여야 한다")
+        table = trials.run_trials(
+            args.parser, args.trials,
+            lambda: gemm_m_sweep_table(
+                llc["size_bytes"], mode=args.size_mode, quick=args.quick,
+                warmup=args.warmup, repeat=repeat,
+                llc_total_bytes=llc_total_bytes, llc_count=llc_count,
+                threads=args.threads,
+            ),
+        )
+        _emit_table(args.parser, table, args.table_out)
+        return 0
+    if args.gemv_compare:
+        table = trials.run_trials(
+            args.parser, args.trials,
+            lambda: gemv_compare_table(
+                llc["size_bytes"], warmup=args.warmup, repeat=repeat,
+                llc_total_bytes=llc_total_bytes, llc_count=llc_count,
+                threads=args.threads,
+            ),
+        )
+        _emit_table(args.parser, table, args.table_out)
+        return 0
     sides = None
     if not args.sweep:
         # 스윕이 아니면 그 모드의 가장 큰 변 한 개만 돌린다.
@@ -2127,6 +2197,51 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_trace_summarize(args: argparse.Namespace) -> int:
+    from bench.ch08_metrics import trace_summary
+    from bench.workload import load_trace
+
+    try:
+        document = load_trace(args.trace)
+        rows = document.get("requests", document.get("rows"))
+        if rows is None:
+            raise ValueError("트레이스에 requests 또는 rows가 없다")
+        summary = trace_summary(rows)
+    except (OSError, TypeError, ValueError, KeyError) as error:
+        args.parser.error(str(error))
+    names = (
+        "request_count", "last_arrival", "mean_arrival_interval",
+        "mean_output_len", "median_output_len", "p95_output_len", "max_output_len",
+        "longest_request_id", "longest_request_arrival",
+        "longest_request_arrival_ordinal",
+    )
+    units = {
+        "request_count": "count",
+        "last_arrival": "s",
+        "mean_arrival_interval": "s",
+        "mean_output_len": "token",
+        "median_output_len": "token",
+        "p95_output_len": "token",
+        "max_output_len": "token",
+        "longest_request_arrival": "s",
+        "longest_request_arrival_ordinal": "count",
+    }
+    table = {
+        "columns": [
+            {"name": name, **({"unit": units[name]} if name in units else {})}
+            for name in names
+        ],
+        "rows": [[summary[name] for name in names]],
+    }
+    if args.table_out:
+        try:
+            report.write_table(args.table_out, table["columns"], table["rows"])
+        except (OSError, ValueError) as error:
+            args.parser.error(str(error))
+    print(json.dumps(table, ensure_ascii=False))
+    return 0
+
+
 def _cmd_serve_ch08(args: argparse.Namespace) -> int:
     with pinned_threads(args.threads):
         return _cmd_serve_ch08_impl(args)
@@ -2429,6 +2544,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_env, parser=p)
 
     p = sub.add_parser("llc-size", help="LLC 바이트 수를 JSON value로 출력한다", allow_abbrev=False)
+    p.add_argument("--table-out", default=None,
+                   help="LLC 인스턴스 전체 표(level, type, id, size, shared_cpu_list)를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.set_defaults(func=_cmd_llc_size, parser=p)
 
     p = sub.add_parser("kv-bytes", help="KV 캐시 바이트 수를 정수로 출력한다", allow_abbrev=False)
@@ -2473,6 +2590,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--m", type=int, default=None,
                    help="GEMM의 행 수 M. 기본값은 정사각(M=K=N). 1이면 GEMV"
                         "(ch03-gemv-resident-cpu는 --m 1 --size-mode resident)")
+    p.add_argument("--m-sweep", action="store_true",
+                   help="K·N을 고정하고 M만 바꿔 훑는다(M=1 포함). --size-mode resident는 가중치가 LLC에 들어가는 조건, llc는 들어가지 않는 조건")
+    p.add_argument("--gemv-compare", action="store_true",
+                   help="같은 모양의 resident·rotate GEMV 대조와 호출 부담(call-only) 행을 낸다")
     p.add_argument("--warmup", type=int, default=3, help="측정 전에 버리는 호출 수")
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
     p.add_argument("--quick", action="store_true", help="작은 변과 적은 반복으로 돌린다(CI용)")
@@ -2495,7 +2616,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--peak-gflops", type=float, default=None,
                    help="최대 성능 π(GFLOP/s). ch03-gemm-peak-cpu 레코드 값을 쓴다")
     p.add_argument("--bandwidth-gbps", type=float, default=None,
-                   help="복사 대역폭 β(GB/s). ch03-copy-bw-cpu 레코드 값을 쓴다")
+                   help="복사 대역폭 β(GB/s). ch03-copy-bw-cpu 레코드의 traffic GB/s 열 값(STREAM copy 기준, 읽기+쓰기)을 쓴다")
     p.add_argument("--intensity", action="store_true",
                    help="dtype별 M=1 연산 강도 표(2/b)를 낸다")
     p.add_argument("--table-out", default=None,
@@ -2734,6 +2855,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True,
                    help="JSONL 출력 경로(상위 폴더는 만들지 않는다: 없으면 종료 코드 2)")
     p.set_defaults(func=_cmd_trace_make, parser=p)
+
+    p = trace_sub.add_parser("summarize", help="트레이스 부하와 출력 길이를 요약한다", allow_abbrev=False)
+    p.add_argument("--trace", required=True, type=Path, help="요청 트레이스 JSONL")
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    p.set_defaults(func=_cmd_trace_summarize, parser=p)
 
     p = sub.add_parser("serve", help="트레이스 오프라인 서빙(ch10)과 생성 서버(ch16)",
                        allow_abbrev=False)

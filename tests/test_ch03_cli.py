@@ -35,11 +35,14 @@ def read_table_meta(tmp_path, name):
 
 def test_cli_bench_bandwidth_quick_columns(monkeypatch, tmp_path):
     doc = run_table(monkeypatch, tmp_path, "bw.json", "bench", "bandwidth", "--quick")
-    assert [c["name"] for c in doc["columns"]] == ["bytes", "n", "median", "GB/s"]
+    assert [c["name"] for c in doc["columns"]] == [
+        "bytes", "n", "median", "GB/s", "traffic GB/s",
+    ]
     assert len(doc["rows"]) == 1
     row = doc["rows"][0]
     assert row[0] > 0
     assert row[1] == cli.QUICK_REPEAT
+    assert row[4] == round(2 * row[0] / (row[2] * 1e6), 3)
 
 
 def test_cli_bench_warmup_quick_columns(monkeypatch, tmp_path):

@@ -14,6 +14,7 @@ __all__ = [
     "max_concurrent_requests",
     "max_resident_tokens",
     "memory_breakdown",
+    "quantization_plan_comparison",
     "weight_bytes",
 ]
 
@@ -87,7 +88,7 @@ def weight_bytes(
     i = intermediate_size
     d = head_dim
     projection = h * num_attention_heads * d + 2 * h * num_key_value_heads * d + num_attention_heads * d * h
-    bias = (num_attention_heads * d + 2 * num_key_value_heads * d + num_attention_heads * d) if attention_bias else 0
+    bias = (num_attention_heads * d + 2 * num_key_value_heads * d + h) if attention_bias else 0
     qk_norm_elems = 2 * d if qk_norm else 0
     per_layer = projection + bias + qk_norm_elems + 2 * h + 3 * h * i
     elements = v * h + num_hidden_layers * per_layer + h
@@ -132,6 +133,82 @@ def max_resident_tokens(
     if tokens > MAX_SAFE_INTEGER:
         raise ValueError(f"토큰 수가 2^53-1을 넘는다: {tokens}")
     return int(tokens)
+
+
+def _reduction_fraction(name: str, value: object, *, allow_one: bool) -> Fraction:
+    if isinstance(value, bool):
+        raise ValueError(f"{name}은 0과 1 사이여야 한다: {value!r}")
+    try:
+        reduction = value if isinstance(value, Fraction) else Fraction(str(value))
+    except (ValueError, ZeroDivisionError) as exc:
+        raise ValueError(f"{name}을 수로 읽을 수 없다: {value!r}") from exc
+    upper_ok = reduction <= 1 if allow_one else reduction < 1
+    if reduction < 0 or not upper_ok:
+        raise ValueError(f"{name}은 허용 범위를 벗어났다: {value!r}")
+    return reduction
+
+
+def _json_number(value: Fraction) -> int | float:
+    if value.denominator == 1:
+        return int(value)
+    return float(value)
+
+
+def quantization_plan_comparison(
+    *,
+    budget_bytes: int,
+    util: float | int | Fraction,
+    weight_bytes: int,
+    activation_bytes: int,
+    runtime_overhead_bytes: int,
+    layers: int,
+    kv_heads: int,
+    head_dim: int,
+    dtype: str,
+    weight_reduction: float | int | Fraction = Fraction(1, 2),
+    kv_reduction: float | int | Fraction = Fraction(1, 2),
+) -> list[dict]:
+    """Compare four fixed reduction plans without executing quantization.
+
+    The available-byte value is deliberately not clamped before a weight
+    reduction is added. Quantization scales and zero points are not inputs.
+    """
+    budget_bytes = _check_int("budget_bytes", budget_bytes, 0)
+    weight_bytes = _check_int("weight_bytes", weight_bytes, 0)
+    activation_bytes = _check_int("activation_bytes", activation_bytes, 0)
+    runtime_overhead_bytes = _check_int("runtime_overhead_bytes", runtime_overhead_bytes, 0)
+    u = _util_fraction(util)
+    weight_reduction = _reduction_fraction("weight_reduction", weight_reduction, allow_one=True)
+    kv_reduction = _reduction_fraction("kv_reduction", kv_reduction, allow_one=False)
+    per_token = Fraction(str(kv_bytes_per_token(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype,
+    )))
+    usable = (u.numerator * budget_bytes) // u.denominator
+    base_available = usable - weight_bytes - activation_bytes - runtime_overhead_bytes
+    rows = []
+    for name, reduce_weights, reduce_kv in (
+        ("baseline", False, False),
+        ("weights_only", True, False),
+        ("kv_only", False, True),
+        ("both", True, True),
+    ):
+        planned_weights = weight_bytes * (1 - weight_reduction) if reduce_weights else weight_bytes
+        planned_per_token = per_token * (1 - kv_reduction) if reduce_kv else per_token
+        if planned_weights.denominator != 1:
+            raise ValueError("계획 가중치 바이트가 정수가 아니다")
+        if planned_per_token <= 0:
+            raise ValueError("계획 토큰당 KV 바이트는 양수여야 한다")
+        available = base_available + (weight_bytes * weight_reduction if reduce_weights else 0)
+        tokens = max(0, available // planned_per_token)
+        if tokens > MAX_SAFE_INTEGER:
+            raise ValueError(f"토큰 수가 2^53-1을 넘는다: {tokens}")
+        rows.append({
+            "plan": name,
+            "weights_bytes": int(planned_weights),
+            "kv_bytes_per_token": _json_number(planned_per_token),
+            "max_tokens": int(tokens),
+        })
+    return rows
 
 
 def max_concurrent_requests(max_tokens: int, avg_seq: int) -> int:

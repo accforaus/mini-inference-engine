@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from mie.generate import _sync_if_cuda
 from mie.sampling import sample_index
 from mie.spec.draft import draft_probabilities, propose_draft
 from mie.spec.verify import accept_reject
@@ -156,6 +157,7 @@ def spec_generate(
         if done:
             break
 
+    _sync_if_cuda(device)
     wall_ns = time.perf_counter_ns() - start
     return SpecResult(new_ids=new_ids, rounds=rounds, proposed=proposed,
                       accepted=accepted, wall_ns=wall_ns)

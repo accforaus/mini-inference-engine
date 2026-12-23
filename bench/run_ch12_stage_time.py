@@ -138,17 +138,37 @@ def build_stage_time_table(measurements, meta=None) -> dict:
     }
 
 
+def _is_cuda_device(device) -> bool:
+    if isinstance(device, str):
+        return device == "cuda" or device.startswith("cuda:")
+    return getattr(device, "type", None) == "cuda"
+
+
+def _cuda_synchronize(device) -> None:
+    import torch
+    torch.cuda.synchronize(device)
+
+
 @contextmanager
-def _timed_engine(engine, clock):
-    """Temporarily add timers without changing the engine's implementation."""
+def _timed_engine(engine, clock, *, device="cpu", sync=None):
+    """Temporarily add timers without changing the engine's implementation.
+
+    Only CUDA measurements wait for outstanding GPU work before a frame's end
+    clock is read.  CPU runs add no synchronize call.
+    """
     records = {"prefill": 0.0, "decode": 0.0, "sched": 0.0}
     original_step = getattr(engine, "step", None)
     original_step_logits = getattr(engine, "step_logits", None)
     original_special = getattr(engine, "_generate_paged_special", None)
     active = []
+    sync_fn = None
+    if _is_cuda_device(device):
+        sync_fn = sync if sync is not None else (lambda: _cuda_synchronize(device))
 
     def finish_frame(started, frame, phase):
         active.pop()
+        if sync_fn is not None:
+            sync_fn()
         elapsed = clock() - started
         own = max(0.0, elapsed - frame["accounted"])
         records[phase] += own
@@ -252,8 +272,14 @@ def _timed_engine(engine, clock):
             scheduler.schedule = original_schedule
 
 
-def _measure_engine(engine, combo: str, clock, prompt_ids, output_len: int) -> dict:
-    with _timed_engine(engine, clock) as records:
+def _measure_engine(
+    engine, combo: str, clock, prompt_ids, output_len: int,
+    *, device=None, sync=None,
+) -> dict:
+    if device is None:
+        model = getattr(engine, "model", None)
+        device = getattr(model, "device", "cpu")
+    with _timed_engine(engine, clock, device=device, sync=sync) as records:
         started = clock()
         token_times = []
 
@@ -294,6 +320,8 @@ def measure_configuration(
     config_factory=None,
     config_kwargs=None,
     clock=None,
+    device=None,
+    sync=None,
 ) -> dict:
     """Measure one fresh engine instance for one feature combination."""
     if engine_cls is None:
@@ -306,7 +334,10 @@ def measure_configuration(
     config = config_factory(**flags, **config_kwargs)
     engine = engine_cls(model, config)
     clock = clock or time.perf_counter
-    return _measure_engine(engine, combo, clock, prompt_ids, output_len)
+    return _measure_engine(
+        engine, combo, clock, prompt_ids, output_len,
+        device=device, sync=sync,
+    )
 
 
 def run_stage_time(
@@ -320,6 +351,8 @@ def run_stage_time(
     config_kwargs=None,
     clock=None,
     measure_fn=None,
+    device=None,
+    sync=None,
 ) -> dict:
     """Run all cumulative combinations and return repeated stage-time rows."""
     if type(output_len) is not int or output_len < 1:
@@ -338,6 +371,7 @@ def run_stage_time(
                     model, flags, prompt_ids, output_len, combo=combo,
                     engine_cls=engine_cls, config_factory=config_factory,
                     config_kwargs=config_kwargs, clock=clock,
+                    device=device, sync=sync,
                 )
             else:
                 sample = measure_fn(
@@ -405,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
                     "block_size": args.block_size,
                     "num_blocks": args.num_blocks,
                 },
+                device=args.device,
             )
             table["meta"]["threads"] = thread_metadata(args.threads)
     except (OSError, TypeError, ValueError, RuntimeError, KeyError) as exc:

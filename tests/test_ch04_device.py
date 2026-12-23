@@ -268,7 +268,9 @@ def _install_timing_fakes(monkeypatch, events):
     """torch.cuda.synchronize와 시계를 가짜로 바꾼다. cuda 장치 생성은 cpu로 우회한다."""
     import mie.generate as gen
 
-    monkeypatch.setattr(torch.cuda, "synchronize", lambda: events.append("sync"))
+    monkeypatch.setattr(
+        torch.cuda, "synchronize", lambda *args, **kwargs: events.append("sync")
+    )
     counter = itertools.count()
     monkeypatch.setattr(gen.time, "perf_counter_ns",
                         lambda: (events.append("clock"), next(counter))[1])

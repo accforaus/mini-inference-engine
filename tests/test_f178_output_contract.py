@@ -84,6 +84,9 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
         "ch03-gemv-resident-cpu",
         "ch03-gemv-llc-cpu",
         "ch03-gemm-peak-cpu",
+        "ch03-gemm-m-sweep-resident-cpu",
+        "ch03-gemm-m-sweep-llc-cpu",
+        "ch03-gemv-rotate-cpu",
         "ch03-warmup-effect-cpu",
         "ch05-tpot-vs-batch-smollm2-135m-cpu",
         "ch05-throughput-vs-batch-smollm2-135m-cpu",
@@ -125,6 +128,9 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
         "ch03-ridge-point-cpu",
         "ch03-gemv-intensity-model",
         "ch07-plan-vs-actual-qwen3-8b-gpu",
+        "ch07-alloc-rounding-qwen3-8b-model",
+        "ch07-kv-delta-qwen3-8b-gpu",
+        "ch07-plan-quant-qwen3-8b-24gib-model",
         "ch08-static-waste-model",
         "ch09-waste-contig-vs-paged-model",
         "ch10-hit-rate-model",
@@ -137,6 +143,8 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
     non_timing_ids = {
         "ch03-llc-size-cpu",
         "ch07-rss-breakdown-smollm2-135m-cpu",
+        "ch07-peak-qwen3-8b-gpu",
+        "ch07-rss-split-smollm2-135m-cpu",
     }
     for record_id in sorted(non_timing_ids):
         assert "--trials" not in shlex.split(records[record_id]["command"]), record_id
@@ -148,6 +156,9 @@ CH03_TABLE_RECORD_IDS = [
     "ch03-gemv-resident-cpu",
     "ch03-gemv-llc-cpu",
     "ch03-gemm-peak-cpu",
+    "ch03-gemm-m-sweep-resident-cpu",
+    "ch03-gemm-m-sweep-llc-cpu",
+    "ch03-gemv-rotate-cpu",
     "ch03-warmup-effect-cpu",
 ]
 
@@ -170,6 +181,8 @@ def test_f178_ch03_tables_keep_meta_in_sidecar(monkeypatch, tmp_path, record_id)
     monkeypatch.setattr(cli, "bandwidth_table", fake_table)
     monkeypatch.setattr(cli, "warmup_table", fake_table)
     monkeypatch.setattr(cli, "gemm_sweep_table", fake_table)
+    monkeypatch.setattr(cli, "gemm_m_sweep_table", fake_table)
+    monkeypatch.setattr(cli, "gemv_compare_table", fake_table)
     monkeypatch.setattr(
         sysinfo, "read_llc", lambda root: ({"size_bytes": 1024}, None),
     )
@@ -194,9 +207,9 @@ def test_f178_ch03_ridge_point_stdout_contract(capsys):
     from mie import cli
 
     record = _records()["ch03-ridge-point-cpu"]
-    argv = shlex.split(record["command"])
+    command = record["command"].replace("<traffic GB/s>", "50")
+    argv = shlex.split(command)
     argv[argv.index("--peak-gflops") + 1] = "100"
-    argv[argv.index("--bandwidth-gbps") + 1] = "50"
     assert argv[0] == "mie"
 
     assert cli.main(argv[1:]) == 0
@@ -204,21 +217,25 @@ def test_f178_ch03_ridge_point_stdout_contract(capsys):
     assert json.loads(lines[-1]) == {"value": 2.0, "unit": "FLOP/byte"}
 
 
-def test_f178_ch03_llc_size_record_emits_one_value(monkeypatch, capsys):
+def test_f178_ch03_llc_size_record_emits_one_value(monkeypatch, capsys, tmp_path):
     from bench import sysinfo
     from mie import cli
 
     record = _records()["ch03-llc-size-cpu"]
-    monkeypatch.setattr(
-        sysinfo, "read_llc", lambda root: ({"size_bytes": 123456}, None),
-    )
+    entries = [{
+        "level": 3, "type": "Unified", "id": 0, "size": 123456,
+        "shared_cpu_list": "0-7",
+    }]
+    monkeypatch.setattr(sysinfo, "read_llcs", lambda root: (entries, None))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     argv = shlex.split(record["command"])
     assert argv[0] == "mie"
 
     assert cli.main(argv[1:]) == 0
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert len(lines) == 1
-    assert json.loads(lines[-1]) == {"value": 123456}
+    out_name = argv[argv.index("--table-out") + 1]
+    doc = json.loads((tmp_path / out_name).read_text(encoding="utf-8"))
+    assert [c["name"] for c in doc["columns"]] == record["columns"]
+    assert doc["rows"] == [[3, "Unified", 0, 123456, "0-7"]]
 
 
 def test_f178_env_redacts_actual_cpu_model(monkeypatch, capsys):

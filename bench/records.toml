@@ -138,17 +138,18 @@ note = "시험 기반 진입점. H_kv=H일 때 MHA 경로와의 최대 오차를
 [[record]]
 id = "ch03-llc-size-cpu"
 kind = "measured"
-command = "mie llc-size"
+command = "mie llc-size --table-out llc_size.json"
 unit = "B"
-columns = []
-note = "sysfs에서 읽은 캐시 계층 크기를 마지막 stdout 줄의 JSON value로 낸다. 스레드 고정과 메타 기록을 제공하지 않는 환경 정보 명령이다."
+columns = ["level", "type", "id", "size", "shared_cpu_list"]
+note = "sysfs에서 읽은 서로 다른 마지막 단계 캐시(LLC) 인스턴스를 모두 표로 낸다(level, type, id, size, shared_cpu_list). 스레드 고정은 하지 않지만 프로세스 affinity와 스레드 설정은 mie env에 기록한다."
 
 [[record]]
 id = "ch03-copy-bw-cpu"
 kind = "measured"
 command = "mie bench bandwidth --threads 4 --trials 5 --table-out copy_bw.json"
 unit = "GB/s"
-columns = ["bytes", "n", "median", "GB/s"]
+columns = ["bytes", "n", "median", "GB/s", "traffic GB/s"]
+note = "GB/s는 복사 크기만 센 값(nbytes/median)이다. traffic GB/s는 STREAM copy 기준으로 읽기+쓰기(2×nbytes)를 센 값이며 쓰기 할당은 세지 않는다."
 
 [[record]]
 id = "ch03-gemm-sweep-llc-cpu"
@@ -156,6 +157,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --sweep --size-mode llc --trials 5 --table-out gemm_sweep_llc.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
+note = "llc 모드 목표는 가중치 ≥ 2×LLC인 가장 작은 정사각 변이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다."
 
 [[record]]
 id = "ch03-gemv-resident-cpu"
@@ -171,7 +173,31 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --m 1 --size-mode llc --trials 5 --table-out gemv_llc.json"
 unit = "GB/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "H1: 가중치가 LLC보다 큰 M=1 GEMV의 실효 대역폭. size-mode llc는 가장 큰 변 한 개를 측정한다."
+note = "H1: LLC에 들어가지 않는 M=1 GEMV의 실효 대역폭. size-mode llc는 가장 큰 변 한 개를 측정한다. 목표는 가중치 ≥ 2×LLC이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. LLC에 들어가지 않는 GEMV의 근거는 ch03-gemm-m-sweep-llc-cpu의 M=1 행을 쓴다."
+
+[[record]]
+id = "ch03-gemm-m-sweep-resident-cpu"
+kind = "measured"
+command = "mie bench gemm --threads 4 --m-sweep --size-mode resident --trials 5 --table-out gemm_m_sweep_resident.json"
+unit = "GFLOP/s"
+columns = ["M", "연산 강도(모델)", "GFLOP/s", "GB/s", "workset/llc", "weight/llc"]
+note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). resident는 가중치 K·N·4바이트가 LLC 하나보다 작은 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 허용 CPU가 닿는 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다."
+
+[[record]]
+id = "ch03-gemm-m-sweep-llc-cpu"
+kind = "measured"
+command = "mie bench gemm --threads 4 --m-sweep --size-mode llc --trials 5 --table-out gemm_m_sweep_llc.json"
+unit = "GFLOP/s"
+columns = ["M", "연산 강도(모델)", "GFLOP/s", "GB/s", "workset/llc", "weight/llc"]
+note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). llc는 가중치 K·N·4바이트가 허용 CPU가 닿는 LLC 크기 합계의 2배 이상인 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다."
+
+[[record]]
+id = "ch03-gemv-rotate-cpu"
+kind = "measured"
+command = "mie bench gemm --threads 4 --gemv-compare --trials 5 --table-out gemv_compare.json"
+unit = "GB/s"
+columns = ["case", "M", "K", "N", "median_ns", "GFLOP/s", "GB/s", "workset/llc", "sets", "buffers/llc"]
+note = "같은 모양(M=1, K=N)의 resident(버퍼 세트 1개)와 rotate(세트 버퍼 합계 ≥ 허용 CPU가 닿는 LLC 크기 합계의 2배, 세트 크기는 (M·K+K·N+M·N)·b) GEMV 대조에 호출만 하고 계산이 거의 없는 call-only(M=K=N=1) 행을 더한다. rotate는 세트가 여러 개면 측정 전에 모든 세트를 한 번 돈다(워밍업을 max(warmup, 세트 수)로 올린다). sets는 세트 수, buffers/llc는 모든 세트 버퍼 합계를 LLC 하나의 크기로 나눈 값이며 workset/llc의 분모도 LLC 하나다. 표 meta에 llc_total_bytes와 llc_count, 실제 워밍업 횟수(warmup_calls)를 남긴다."
 
 [[record]]
 id = "ch03-gemm-peak-cpu"
@@ -179,7 +205,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --size-mode llc --trials 5 --table-out gemm_peak.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아(llc 모드 작업 집합 ≥ 2×LLC인 가장 큰 정사각 변, 변 상한 4096)을 골랐다. 값은 GFLOP/s 열이다."
+note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아 llc 모드 작업 집합의 목표를 ≥ 2×LLC인 가장 큰 정사각 변으로 잡았지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. 값은 GFLOP/s 열이다."
 
 [[record]]
 id = "ch03-warmup-effect-cpu"
@@ -192,10 +218,10 @@ note = "설계서 표 밖 보조 레코드."
 [[record]]
 id = "ch03-ridge-point-cpu"
 kind = "computed"
-command = "mie bench roofline --threads 4 --peak-gflops <GFLOP/s> --bandwidth-gbps <GB/s>"
+command = "mie bench roofline --threads 4 --peak-gflops <GFLOP/s> --bandwidth-gbps <traffic GB/s>"
 unit = "FLOP/byte"
 columns = []
-note = "스칼라. inputs(ch03-gemm-peak-cpu, ch03-copy-bw-cpu)의 값(GB/s 단위 그대로)을 <GFLOP/s>, <GB/s> 자리에 넣어 수집 때 돌린다. 공식은 ridge_point(π, β) = π/β."
+note = "스칼라. inputs(ch03-gemm-peak-cpu의 GFLOP/s, ch03-copy-bw-cpu의 traffic GB/s 열) 값을 <GFLOP/s>, <traffic GB/s> 자리에 넣어 수집 때 돌린다. 대역폭 기준은 STREAM copy(읽기+쓰기, 2×nbytes)다. 공식은 ridge_point(π, β) = π/β."
 
 [[record]]
 id = "ch03-gemv-intensity-model"
@@ -398,15 +424,15 @@ note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다."
 [[record]]
 id = "ch06-sdpa-backend-time-gpu"
 kind = "measured"
-command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --trials 20 --table-out sdpa_attention.json"
+command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 4096,8192,12288,16384 --heads 4 --dim 64 --trials 20 --table-out sdpa_attention.json"
 unit = "ms"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
-note = "실측(GPU). time_ms는 backend별 30회 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다."
+note = "실측(GPU). time_ms는 backend·길이별로 SDPA_REPEAT=30회 반복의 중앙값을 내는 명령을 --trials 20으로 20회 실행한 칸별 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다."
 
 [[record]]
 id = "ch06-sdpa-backend-mem-gpu"
 kind = "measured"
-command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 256,512,1024,2048 --trials 20 --table-out sdpa_attention.json"
+command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 4096,8192,12288,16384 --heads 4 --dim 64 --trials 20 --table-out sdpa_attention.json"
 unit = "B"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
 note = "실측(GPU). peak_memory_bytes 열을 쓴다. 같은 명령의 time_ms 열의 단위는 ms다."
@@ -418,6 +444,14 @@ command = "mie cost attn-io --seq 256 --dim 4 --sram 16 --table-out hbm_traffic.
 unit = "access"
 columns = ["impl", "seq", "dim", "sram", "hbm_accesses"]
 note = "계산. FlashAttention Theorem 2 모델. --seq는 측정할 시퀀스 길이로 바꾼다."
+
+[[record]]
+id = "ch06-hbm-traffic-model-large-sram"
+kind = "computed"
+command = "mie cost attn-io --seq 256 --dim 4 --sram 64 --table-out hbm_traffic_large_sram.json"
+unit = "access"
+columns = ["impl", "seq", "dim", "sram", "hbm_accesses"]
+note = "계산. d² < M 조건과 d ≤ M ≤ Nd 조건을 지키는 large-sram 예."
 
 # --- ch07 (GPU 메모리 모델) ---
 
@@ -454,12 +488,55 @@ columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_byte
 note = "실측(GPU). 같은 단계별 memory_allocated·memory_reserved. diff는 allocated-plan이다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
 
 [[record]]
+id = "ch07-alloc-rounding-qwen3-8b-model"
+kind = "computed"
+command = "python bench/run_ch07_computed.py alloc-rounding --inputs ch07-alloc-breakdown-qwen3-8b-gpu.json --input-id ch07-alloc-breakdown-qwen3-8b-gpu --plan-input ch07-plan-qwen3-8b-24gib-model.json --plan-input-id ch07-plan-qwen3-8b-24gib-model --config tests/fixtures/configs/qwen3-8b/config.json --dtype bf16 --table-out alloc_rounding.json"
+unit = "B"
+columns = ["item", "requested_bytes", "rounded_bytes", "delta_bytes"]
+note = "계산. 입력 레코드 JSON의 적재 직후 allocated와 config 가중치 차이를 텐서별 512 B 올림과 2 MiB 단위로 올림된 여유로 나눈다. 2 MiB 단위로 올림된 여유는 model.embed_tokens.weight와 lm_head.weight에서 각각 요청 1,244,659,712 B, 여유 1,048,576 B이며 합계 2,097,152 B다. 모델이 따로 등록한 버퍼는 없다. 설치본 torch/include/c10/core/AllocatorConfig.h:15-24(512 B 최소 블록, 2 MiB 작은 블록·큰 블록 반올림)를 근거로 한다. 설치본에 CUDACachingAllocator.cpp는 없다. 측정값에 맞추려고 값을 넣지 않고 설명되지 않는 나머지는 한 행으로 남긴다."
+inputs = "ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model"
+
+[[record]]
+id = "ch07-kv-delta-qwen3-8b-gpu"
+kind = "computed"
+command = "python bench/run_ch07_computed.py kv-delta --inputs ch07-alloc-breakdown-qwen3-8b-gpu.json --input-id ch07-alloc-breakdown-qwen3-8b-gpu --config tests/fixtures/configs/qwen3-8b/config.json --seq 1024 --dtype bf16 --table-out kv_delta.json"
+unit = "B"
+columns = ["delta_allocated_bytes", "kv_reserved_bytes", "input_ids_bytes", "residual_bytes"]
+note = "계산. 입력 레코드 JSON의 prefill과 적재 직후 allocated 차이에서 seq+1칸 예약 KV와 int64 입력 ID 바이트를 뺀다. 레코드 command의 model·device·dtype·seq와 계산 명령의 config·seq·dtype을 대조하고 GPU를 다시 실행하지 않는다."
+inputs = "ch07-alloc-breakdown-qwen3-8b-gpu"
+
+[[record]]
 id = "ch07-plan-vs-actual-qwen3-8b-gpu"
 kind = "computed"
-command = "python bench/run_ch07_memory.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --json --main diff_bytes"
+command = "python bench/run_ch07_computed.py plan-vs-actual --inputs ch07-alloc-breakdown-qwen3-8b-gpu.json --input-id ch07-alloc-breakdown-qwen3-8b-gpu --plan-input ch07-plan-qwen3-8b-24gib-model.json --plan-input-id ch07-plan-qwen3-8b-24gib-model --config tests/fixtures/configs/qwen3-8b/config.json --seq 1024 --dtype bf16 --json --main diff_bytes"
 unit = "B"
 columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
-note = "측정 파생(GPU). inputs = ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model. 단계별 계획값과 실제 할당량의 차이를 JSON 한 줄로 낸다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
+note = "측정 파생(GPU). inputs = ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model. 입력 레코드 JSON과 config로 단계별 계획값을 계산하고 GPU를 다시 실행하지 않는다. 두 레코드 command의 model·dtype과 계산 명령의 config·seq·dtype을 대조한다. loaded 행 diff_bytes는 allocated-plan이다. 계획값의 활성값(2*batch*seq*intermediate*dtype 바이트)과 런타임 오버헤드 512 MiB는 가정값이다."
+inputs = "ch07-alloc-breakdown-qwen3-8b-gpu, ch07-plan-qwen3-8b-24gib-model"
+
+[[record]]
+id = "ch07-plan-quant-qwen3-8b-24gib-model"
+kind = "computed"
+command = "python bench/run_ch07_computed.py quant-plan --config tests/fixtures/configs/qwen3-8b/config.json --budget 24GiB --util 0.9 --dtype bf16 --weight-ratio 0.5 --kv-ratio 0.5 --table-out plan_quant.json"
+unit = "token"
+columns = ["plan", "weights_bytes", "kv_bytes_per_token", "max_tokens"]
+note = "계산. config만 사용하여 같은 24 GiB 예산에서 기준·가중치만·KV만·둘 다의 계획을 비교한다. 네 계획 모두에 활성값 가정식 2*batch*seq*intermediate*dtype 바이트를 같은 값으로 적용하며 seq는 max_position_embeddings=40960을 사용한다. 런타임 오버헤드도 네 계획 모두 512 MiB(536,870,912 B)로 같다. 가중치와 KV 비율은 각각 0.5이며 스케일과 영점 같은 메타데이터는 빼고 계산한다. 여유 메모리는 0으로 자르기 전 C를 사용한 뒤 가중치 축소를 더한다. weights_bytes와 kv_bytes_per_token은 B, max_tokens는 token 단위다."
+
+[[record]]
+id = "ch07-peak-qwen3-8b-gpu"
+kind = "measured"
+command = "python bench/run_ch07_peak.py --threads 4 --model Qwen/Qwen3-8B --device cuda --dtype bf16 --seq 1024 --table-out peak.json"
+unit = "B"
+columns = ["stage", "prev_allocated_bytes", "max_allocated_bytes", "max_reserved_bytes", "requested_bytes"]
+note = "실측(GPU). prefill과 decode 직전에 torch.cuda.reset_peak_memory_stats()를 각각 호출하고 직전 allocated를 저장한다. PyTorch 버전·할당기 backend·설정과 requested_bytes 정의를 meta에 남긴다. 별도 임시 probe의 torch.cuda.memory._record_memory_history와 snapshot에서 prefill 증가 676,880,384 B의 최대 시점 활성 할당을 재구성했다. hidden의 초기 임베딩·이전 35개 블록 출력 36×8,388,608 B, fp32 softmax 2×134,217,728 B, 마스킹된 scores 67,108,864 B, k_rep·v_rep 2×8,388,608 B 등이 확인됐고 전체 활성 할당 합이 같은 값이다. 만든 코드 줄은 mie/model/transformer.py:46·185와 mie/model/attention.py:21·106·107·108이며 logits 311,164,928 B는 최대 시점 이후에 할당됐다. 이 probe는 측정 레코드 command가 아니라 임시 조사이며 측정 command에는 할당 기록을 켜지 않는다. 실제 peak meta의 tensor_attribution은 확정하지 못함으로 남긴다. GPU 2번만 사용하고 실행 전 0 MiB와 디스크 200GB 이상을 확인한다."
+
+[[record]]
+id = "ch07-rss-split-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch07_rss_split.py --threads 4 --model HuggingFaceTB/SmolLM2-135M --device cpu --seq 1024 --table-out rss_split.json"
+unit = "B"
+columns = ["stage", "rss_bytes", "rss_anon_bytes", "rss_file_bytes", "rss_shmem_bytes"]
+note = "실측(CPU). /proc/self/status의 VmRSS·RssAnon·RssFile·RssShmem kB 값을 1024배로 변환한다. smaps_rollup이 있으면 Rss와 Anonymous를 교차 검사하고 차이를 metadata에 남기며, 없으면 status 값을 사용한다. statm만으로 나눈 값이라고 주장하지 않는다."
 
 # --- ch10 prefix 적중·chunked prefill ---
 
@@ -788,7 +865,7 @@ note = "설명용 fork 시나리오. 기본 블록 표와 참조 횟수를 표 J
 [[record]]
 id = "ch08-throughput-static-vs-cont-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode throughput --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --trials 5 --table-out ch08_throughput.json"
+command = "python bench/run_ch08_serving.py --mode throughput --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --trials 5 --warmup 1 --table-out ch08_throughput.json"
 unit = "req/s"
 columns = ["scheduler", "time_s", "throughput_req_s", "utilization"]
 note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 처리량과 장비 사용률을 낸다."
@@ -796,7 +873,7 @@ note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 처리량과 
 [[record]]
 id = "ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode latency --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --trials 5 --table-out ch08_latency.json"
+command = "python bench/run_ch08_serving.py --mode latency --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --trials 5 --warmup 1 --table-out ch08_latency.json"
 unit = "s"
 columns = ["scheduler", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s"]
 note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 지연 분위수."
@@ -804,7 +881,7 @@ note = "실측(CPU). 같은 트레이스에서 두 스케줄러의 지연 분위
 [[record]]
 id = "ch08-variance-sweep-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode variance-sweep --model smollm2-135m --seed 0 --rate 2 --n 24 --max-batch 8 --threads 4 --dtype fp32 --trials 5 --table-out ch08_variance.json"
+command = "python bench/run_ch08_serving.py --mode variance-sweep --model smollm2-135m --seed 0 --rate 2 --n 24 --max-batch 8 --threads 4 --dtype fp32 --trials 5 --warmup 1 --table-out ch08_variance.json"
 unit = "req/s"
 columns = ["len_dist", "scheduler", "throughput_req_s", "p95_e2e_s"]
 note = "실측(CPU). 출력 길이 분포(fixed, narrow, lognormal, wide)를 바꿔 가며 두 스케줄러를 비교한다."
@@ -812,7 +889,7 @@ note = "실측(CPU). 출력 길이 분포(fixed, narrow, lognormal, wide)를 바
 [[record]]
 id = "ch08-serving-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch08_serving.py --mode compare --model qwen3-8b --trace bench/traces/ch08.jsonl --max-batch 4 --threads 4 --dtype bf16 --device cuda --table-out ch08_gpu.json"
+command = "python bench/run_ch08_serving.py --mode compare --model qwen3-8b --trace bench/traces/ch08.jsonl --max-batch 4 --threads 4 --dtype bf16 --device cuda --warmup 1 --trials 5 --table-out ch08_gpu.json"
 unit = "req/s"
 columns = ["scheduler", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization"]
 note = "실측(GPU). 같은 트레이스 재생을 GPU에서 두 스케줄러로 비교한다."
@@ -832,6 +909,54 @@ command = "python -m sim.batching --example --table-out ch08_sim_example.json"
 unit = "s"
 columns = ["scheduler", "requests", "makespan", "p50_e2e", "p95_e2e"]
 note = "계산. 시뮬레이터 기본 예시 부하(단계 비용은 가정값)에서 두 스케줄러를 비교한다."
+
+[[record]]
+id = "ch08-trace-summary-cpu"
+kind = "computed"
+command = "mie trace summarize --trace bench/traces/ch08.jsonl --table-out ch08_trace_summary.json"
+unit = "token"
+columns = ["request_count", "last_arrival", "mean_arrival_interval", "mean_output_len", "median_output_len", "p95_output_len", "max_output_len", "longest_request_id", "longest_request_arrival", "longest_request_arrival_ordinal"]
+note = "계산. 커밋된 트레이스의 실제 도착 간격과 출력 길이 표본을 요약한다. 가장 긴 요청의 arrived 순번은 1부터 센다."
+
+[[record]]
+id = "ch08-little-law-check-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch08_serving.py --mode little-law --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --warmup 1 --trials 5 --table-out ch08_little_law.json"
+unit = "req/s"
+columns = ["scheduler", "observation_start_s", "observation_end_s", "completed_requests", "throughput_req_s", "mean_e2e_s", "time_average_concurrency", "lambda_w", "law_residual", "law_holds", "trailing_request_ids", "note"]
+note = "실측(CPU). 도착·완료 사건을 관측 구간에서 적분해 시간 평균 동시 요청 수를 구한다. 잘린 관측과 끝 잔여 요청은 각 행의 note에 기록한다."
+
+[[record]]
+id = "ch08-queue-breakdown-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch08_serving.py --mode queue-breakdown --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --warmup 1 --trials 5 --table-out ch08_queue_breakdown.json"
+unit = "s"
+columns = ["scheduler", "wait_n", "wait_p50_s", "wait_p95_s", "wait_max_s", "first_execution_n", "first_execution_p50_s", "first_execution_p95_s", "first_execution_max_s", "tpot_n", "tpot_p50_s", "tpot_p95_s", "tpot_max_s"]
+note = "실측(CPU). 대기=start-arrival, 첫 실행=first_token-start, TPOT=(finish-first_token)/(tokens-1)로 분리한다. 한 토큰 요청은 TPOT에서 제외하고 기존 최소 표본 규칙을 따른다."
+
+[[record]]
+id = "ch08-variance-fixed-mean-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch08_serving.py --mode fixed-mean-variance --model smollm2-135m --seed 0 --seeds 0,1 --rate 2 --n 32 --mean-output-len 32 --max-batch 8 --threads 4 --dtype fp32 --warmup 1 --trials 5 --table-out ch08_variance_fixed_mean.json"
+unit = "req/s"
+columns = ["seed", "len_dist", "scheduler", "sample_mean_output_len", "population_variance_output_len", "throughput_req_s", "p95_e2e_s"]
+note = "실측(CPU). 원래 분포에서 뽑은 길이를 목표 평균에 맞춰 늘리거나 줄이고, 정수로 만든 뒤 합을 맞춘다. 분포의 모양과 분산이 원래와 달라지며, 표의 분산은 실제로 쓴 길이의 모집단 분산(n으로 나눔)이다."
+
+[[record]]
+id = "ch08-variance-fixed-mean-burst-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch08_serving.py --mode fixed-mean-variance --model smollm2-135m --seed 0 --seeds 0,1 --rate 2 --n 32 --arrival burst --mean-output-len 32 --max-batch 8 --threads 4 --dtype fp32 --warmup 1 --trials 5 --table-out ch08_variance_fixed_mean_burst.json"
+unit = "req/s"
+columns = ["seed", "len_dist", "scheduler", "sample_mean_output_len", "population_variance_output_len", "throughput_req_s", "p95_e2e_s"]
+note = "실측(CPU). 원래 분포에서 뽑은 길이를 목표 평균에 맞춰 늘리거나 줄이고, 정수로 만든 뒤 합을 맞춘다. 분포의 모양과 분산이 원래와 달라지며, 표의 분산은 실제로 쓴 길이의 모집단 분산(n으로 나눔)이다. 모든 요청이 0초에 함께 도착하는 burst 조건이다. 모든 요청이 0초에 도착해 입장할 때 자리가 비지 않는 조건이며, 실행 내내 8자리가 차 있다는 뜻은 아니다."
+
+[[record]]
+id = "ch08-fixed-mean-steps-model"
+kind = "computed"
+command = "python bench/run_ch08_serving.py --mode fixed-mean-steps-model --seed 0 --seeds 0-199 --rate 2 --n 32 --mean-output-len 32 --max-batch 8 --arrival burst --threads 4 --table-out ch08_fixed_mean_steps_model.json"
+unit = "step"
+columns = ["len_dist", "seeds", "variance_mean", "static_steps_median", "continuous_steps_median", "ratio_median", "ratio_p5", "ratio_p95", "static_slot_use_mean", "continuous_slot_use_mean"]
+note = "한 단계 비용은 배치 크기와 관계없이 1로 둔다. prefill은 단계로 세지 않고 출력 길이만 비용에 반영하며 두 스케줄러에 동일하게 적용한다. 계산 레코드로 요청 32개, 최대 배치 8, 평균 출력 32, 네 분포, 시드 0~199의 200개 조건에서 정적과 연속 배칭의 실행 단계 수를 센다. 모든 요청이 0초에 도착해 입장할 때 자리가 비지 않는 조건이며, 실행 내내 8자리가 차 있다는 뜻은 아니다. 자리 사용률은 최대 배치 수와 makespan(마지막 요청 완료까지의 실행 단계)의 곱을 분모로 한다. ratio_p5와 ratio_p95는 nearest-rank 방식으로, 오름차순 표본의 순위 ceil(p*N/100)에서 index는 순위-1인 값을 쓴다."
 
 # --- ch12 inference engine integration ---
 
@@ -958,7 +1083,7 @@ kind = "measured"
 command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --trials 5 --table-out ch12_vs_vllm.json"
 unit = "req/s"
 columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
-note = "실측(GPU). 같은 model·trace로 mie HTTP와 고정 vLLM 이미지를 차례로 실행하고 같은 completions-stream 클라이언트로 비교한다. 이미지 tag·digest·vLLM 버전과 GPU 종류·드라이버를 meta에 기록한다."
+note = "실측(GPU). 같은 model·trace로 mie HTTP와 고정 vLLM 이미지를 차례로 실행하고 같은 completions-stream 클라이언트로 비교한다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크(글자가 없어도 finish_reason만 있어도 포함)의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. usage 전용 청크·끝 표식·스트림이 닫힌 시각은 끝 시각으로 쓰지 않는다. 끝 시각은 청크 도착 시각이며 토큰 생성 시각이 아니고, 중간에 빈 글자 토큰이 있고 서버가 청크를 보내지 않는 경우는 이 정의로 볼 수 없다. 이미지 tag·digest·vLLM 버전과 GPU 종류·드라이버를 meta에 기록한다."
 
 [[command]]
 id = "ch12-vs-sglang-qwen3-8b-gpu"
@@ -986,4 +1111,4 @@ kind = "measured"
 command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
 unit = "req/s"
 columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
-note = "실측(GPU). 기존 vLLM 비교와 같은 trace·completions-stream 클라이언트·열을 사용한다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 ch12_vs_sglang.json.meta.json에 기록한다."
+note = "실측(GPU). 기존 vLLM 비교와 같은 trace·completions-stream 클라이언트·열을 사용한다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크(글자가 없어도 finish_reason만 있어도 포함)의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. usage 전용 청크·끝 표식·스트림이 닫힌 시각은 끝 시각으로 쓰지 않는다. 끝 시각은 청크 도착 시각이며 토큰 생성 시각이 아니고, 중간에 빈 글자 토큰이 있고 서버가 청크를 보내지 않는 경우는 이 정의로 볼 수 없다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 ch12_vs_sglang.json.meta.json에 기록한다."

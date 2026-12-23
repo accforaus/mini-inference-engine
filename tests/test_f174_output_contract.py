@@ -71,20 +71,50 @@ def test_f174_q1_ch08_table_keeps_meta_in_sidecar(monkeypatch, tmp_path):
     _assert_table_and_sidecar(tmp_path, "ch08.json", "threads")
 
 
-def test_f174_q2_ch07_json_main_is_numeric(monkeypatch, capsys):
-    import bench.run_ch07_memory as runner
+def test_f174_q2_ch07_json_main_is_numeric(monkeypatch, tmp_path, capsys):
+    from bench import run_ch07_computed as runner
 
-    assert "--main diff_bytes" in _records()["ch07-plan-vs-actual-qwen3-8b-gpu"]["command"]
-    monkeypatch.setattr(
-        runner, "memory_table",
-        lambda *args, **kwargs: {
-            "columns": [{"name": "stage"}, {"name": "diff_bytes"}],
-            "rows": [["loaded", 123]], "meta": {},
+    record = _records()["ch07-plan-vs-actual-qwen3-8b-gpu"]
+    argv = shlex.split(record["command"])
+    assert argv[:2] == ["python", "bench/run_ch07_computed.py"]
+    assert "--main diff_bytes" in record["command"]
+    memory_columns = ["stage", "rss_bytes", "allocated_bytes", "reserved_bytes", "plan_bytes", "diff_bytes"]
+    plan_columns = [
+        "budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache",
+        "max_tokens", "requests_128", "requests_512", "requests_1024", "requests_2048",
+    ]
+    inputs = {
+        "ch07-alloc-breakdown-qwen3-8b-gpu.json": {
+            "columns": [{"name": name} for name in memory_columns],
+            "rows": [
+                ["loaded", 690692096, 16383586304, 16536043520, 16918341632, -534755328],
+                ["prefill", 1193406464, 16534736896, 17811111936, 17119668224, -584931328],
+                ["decode", 1244934144, 16534737408, 17811111936, 17119864832, -585127424],
+            ],
         },
-    )
-    assert runner.main(["--model", "unused", "--json", "--main", "diff_bytes"]) == 0
+        "ch07-plan-qwen3-8b-24gib-model.json": {
+            "columns": [{"name": name} for name in plan_columns],
+            "rows": [[
+                25769803776, 23192823398, 16381470720, 2013265920, 536870912,
+                4261183488, 28898, 225, 56, 28, 14,
+            ]],
+        },
+    }
+    source_records = _records()
+    for name, table in inputs.items():
+        record_id = name[:-5]
+        record = {
+            "id": record_id,
+            "status": "ok",
+            "lab": {"commit": "a" * 40},
+            "command": source_records[record_id]["command"],
+            "table": table,
+        }
+        (tmp_path / name).write_text(json.dumps({"records": [record]}), encoding="utf-8")
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    assert runner.main(argv[2:]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert output["value"] == 123
+    assert output["value"] == -534755328
 
 
 def test_f174_q2_ch11_record_command_emits_speedup_value(monkeypatch, capsys):

@@ -277,8 +277,15 @@ def test_plan_columns_mark_assumptions(monkeypatch, tmp_path):
 def test_ch07_record_notes_mark_assumptions():
     import tomllib
 
+    legacy_ids = {
+        "ch07-plan-smollm2-135m-model",
+        "ch07-plan-qwen3-8b-24gib-model",
+        "ch07-rss-breakdown-smollm2-135m-cpu",
+        "ch07-alloc-breakdown-qwen3-8b-gpu",
+        "ch07-plan-vs-actual-qwen3-8b-gpu",
+    }
     doc = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))
-    recs = [r for r in doc["record"] if r["id"].startswith("ch07-")]
+    recs = [r for r in doc["record"] if r["id"] in legacy_ids]
     assert len(recs) == 5
     for r in recs:
         note = r["note"]

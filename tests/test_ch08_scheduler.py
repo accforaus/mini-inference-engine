@@ -239,6 +239,21 @@ def test_sim_static_and_continuous_makespan():
     assert co[0]["finish"] == 1.0 and co[1]["finish"] == 4.0 and co[2]["finish"] == 3.0
 
 
+def test_sim_continuous_drains_waiting_requests_at_max_batch_one():
+    reqs = [
+        {"id": 0, "arrival": 0.0, "output_len": 2},
+        {"id": 1, "arrival": 0.0, "output_len": 1},
+    ]
+    cont = simulate_continuous(reqs, max_batch=1, step_cost=1.0)
+    assert cont == {
+        "makespan": 3.0,
+        "requests": [
+            {"id": 0, "arrival": 0.0, "start": 0.0, "finish": 2.0},
+            {"id": 1, "arrival": 0.0, "start": 2.0, "finish": 3.0},
+        ],
+    }
+
+
 def test_sim_static_admits_only_arrived_requests_and_matches_replay_times():
     # 도착 0 요청 뒤 도착 10 요청: 실제 StaticScheduler는 먼저 요청을 뒤 요청 없이 바로 넣는다.
     rows = [

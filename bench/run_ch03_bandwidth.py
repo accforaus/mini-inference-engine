@@ -11,6 +11,7 @@ __all__ = ["copy_callable", "bandwidth_table", "warmup_table"]
 COPY_BYTES_DEFAULT = 64 * 1024 * 1024   # 기본 복사 크기
 COPY_BYTES_QUICK = 4 * 1024 * 1024      # --quick일 때 복사 크기
 WARMUP_BYTES = 1 * 1024 * 1024          # mie bench warmup의 워킹 덩어리 크기
+TRAFFIC_FACTOR = 2                      # STREAM copy: 원본 읽기 + 대상 쓰기(쓰기 할당은 세지 않음)
 
 
 def copy_callable(nbytes: int):
@@ -30,9 +31,11 @@ def copy_callable(nbytes: int):
 
 def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30,
                     threads: int = DEFAULT_THREADS) -> dict:
-    """복사 대역폭 표. 열은 bytes, n, median(ms), GB/s다.
+    """복사 대역폭 표. 열은 bytes, n, median(ms), GB/s, traffic GB/s다.
 
-    GB/s = nbytes / median(ns): 바이트/ns가 GB/s와 같다(1e9 단위가 서로 약분된다).
+    GB/s = nbytes / median(ns): 복사한 크기만 센다(읽기 1배).
+    traffic GB/s = TRAFFIC_FACTOR * nbytes / median(ns): STREAM copy 기준으로
+    원본 읽기와 대상 쓰기를 모두 센다(쓰기 할당은 세지 않는다).
     """
     with pinned_threads(threads):
         stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
@@ -42,8 +45,15 @@ def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30,
         {"name": "n", "unit": "개"},
         {"name": "median", "unit": "ms"},
         {"name": "GB/s", "unit": "GB/s"},
+        {"name": "traffic GB/s", "unit": "GB/s"},
     ]
-    rows = [[nbytes, stats.n, stats.median * 1e-6, round(nbytes / stats.median, 3)]]
+    rows = [[
+        nbytes,
+        stats.n,
+        stats.median * 1e-6,
+        round(nbytes / stats.median, 3),
+        round(TRAFFIC_FACTOR * nbytes / stats.median, 3),
+    ]]
     return {"columns": columns, "rows": rows, "meta": meta}
 
 

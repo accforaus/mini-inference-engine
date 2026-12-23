@@ -12,6 +12,9 @@ ROTATE_FACTOR = 2        # rotate 모드: 버퍼 합계 >= ROTATE_FACTOR × LLC
 ELEM_BYTES = 4           # 스윕은 fp32다(numpy에 bf16이 없다)
 QUICK_MAX_SIDE = 512     # --quick일 때 스윕 변의 상한
 MAX_SIDE = 4096          # 기본 스윕 변의 상한
+M_SWEEP_MS = (1, 2, 4, 8, 16, 32)   # M 스윕 행. M=1(GEMV)을 포함한다
+M_SWEEP_QUICK_MS = (1, 2)           # --quick일 때 M 스윕 행
+GEMV_CASES = ("resident", "rotate", "call-only")
 
 
 def _check_int(name: str, value: object, minimum: int) -> int:
@@ -40,18 +43,38 @@ def gemm_shape_for_llc(llc_bytes: int, *, factor: int, elem_bytes: int) -> tuple
     return k, k
 
 
-def rotate_sets_for_llc(llc_bytes: int, *, factor: int, elem_bytes: int, side: int) -> int:
-    """rotate 모드에서 버퍼 합계가 factor*llc_bytes 이상이 되는 최소 세트 수를 돌려준다.
+def rotate_sets_for_shape(llc_bytes: int, *, factor: int, elem_bytes: int,
+                          m: int, k: int, n: int) -> int:
+    """모양 (M, K, N)의 세트로 버퍼 합계가 factor*llc_bytes 이상이 되는 최소 세트 수.
 
-    세트 하나는 side*side 정사각 버퍼 A·B·C 셋이다. 모든 세트를 돌면서 같은 모양의
-    GEMM을 수행하면, 한 세트는 캐시에 머물러도 합계는 LLC를 넘어 주 메모리 트래픽이 난다.
+    세트 하나는 A(M·K), B(K·N), C(M·N) 버퍼이므로 (M·K + K·N + M·N)·b 바이트다.
     """
     _check_int("llc_bytes", llc_bytes, 1)
     _check_int("factor", factor, 1)
     _check_int("elem_bytes", elem_bytes, 1)
-    _check_int("side", side, 1)
-    set_bytes = 3 * side * side * elem_bytes
+    _check_int("m", m, 1)
+    _check_int("k", k, 1)
+    _check_int("n", n, 1)
+    set_bytes = (m * k + k * n + m * n) * elem_bytes
     return -(-(factor * llc_bytes) // set_bytes)
+
+
+def rotate_sets_for_llc(llc_bytes: int, *, factor: int, elem_bytes: int, side: int) -> int:
+    """정사각 GEMM(M = K = N = side)의 rotate 세트 수. 결과는 기존과 같다."""
+    _check_int("side", side, 1)
+    return rotate_sets_for_shape(
+        llc_bytes, factor=factor, elem_bytes=elem_bytes, m=side, k=side, n=side
+    )
+
+
+def _warmup_for_sets(warmup: int, n_sets: int) -> int:
+    """세트가 여러 개인 rotate면 측정 전에 모든 세트를 한 번 돌도록 워밍업을 올린다.
+
+    세트가 하나면 주어진 warmup을 그대로 쓴다.
+    """
+    if n_sets > 1:
+        return max(warmup, n_sets)
+    return warmup
 
 
 def gemm_callable(m: int, k: int, n: int, *, n_sets: int = 1):
@@ -127,6 +150,7 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
         {"name": "workset/llc", "unit": "비"},
     ]
     rows = []
+    warmup_calls = {}
     with pinned_threads(threads):
         for side in sides:
             row_m = side if m is None else m
@@ -135,8 +159,11 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                                     elem_bytes=ELEM_BYTES, side=side)
                 if mode == "rotate" else 1
             )
+            row_warmup = _warmup_for_sets(warmup, n_sets)
+            warmup_calls[str(side)] = row_warmup
             stats = harness.measure(
-                gemm_callable(row_m, side, side, n_sets=n_sets), warmup=warmup, repeat=repeat
+                gemm_callable(row_m, side, side, n_sets=n_sets),
+                warmup=row_warmup, repeat=repeat,
             )
             workset = (row_m * side + side * side + row_m * side) * ELEM_BYTES
             rows.append([
@@ -146,4 +173,151 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                 round(workset / llc_bytes, 3),
             ])
         meta = thread_metadata(threads)
+        meta["warmup_calls"] = warmup_calls
+    return {"columns": columns, "rows": rows, "meta": meta}
+
+
+def m_sweep_shape(llc_bytes: int, *, mode: str,
+                  elem_bytes: int = ELEM_BYTES) -> tuple[int, int]:
+    """M 스윕에서 고정할 (K, N).
+
+    resident: 가중치(K*N*elem_bytes)가 LLC보다 작은 가장 큰 정사각 변을 쓴다.
+    llc:      가중치가 2×LLC 이상인 가장 작은 정사각 변(gemm_shape_for_llc)을 쓴다.
+    """
+    _check_int("llc_bytes", llc_bytes, 1)
+    _check_int("elem_bytes", elem_bytes, 1)
+    if mode == "resident":
+        side = sweep_sides(llc_bytes, mode="resident", elem_bytes=elem_bytes)[-1]
+        return side, side
+    if mode == "llc":
+        return gemm_shape_for_llc(llc_bytes, factor=ROTATE_FACTOR, elem_bytes=elem_bytes)
+    raise ValueError(f"M 스윕 size-mode는 resident·llc 중 하나여야 한다: {mode!r}")
+
+
+def gemm_m_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
+                       warmup: int = 3, repeat: int = 30,
+                       llc_total_bytes: int | None = None,
+                       llc_count: int = 1,
+                       threads: int = DEFAULT_THREADS) -> dict:
+    """K·N을 고정하고 M만 바꾸는 GEMM 스윕 표.
+
+    열은 M, 연산 강도(모델), GFLOP/s, GB/s, workset/llc, weight/llc다.
+    resident는 가중치가 LLC 하나보다 작은 조건, llc는 가중치가 허용 CPU가 닿는
+    LLC 크기 합계(llc_total_bytes)의 2배 이상인 조건이다.
+    workset/llc와 weight/llc의 분모는 LLC 하나(llc_bytes)다.
+    연산 강도(모델) = 2·M·K·N / workset, workset = (M·K + K·N + M·N)·b.
+    """
+    _check_int("llc_bytes", llc_bytes, 1)
+    total_llc = llc_bytes if llc_total_bytes is None else llc_total_bytes
+    _check_int("llc_total_bytes", total_llc, 1)
+    _check_int("llc_count", llc_count, 1)
+    shape_llc = llc_bytes if mode == "resident" else total_llc
+    k, n = m_sweep_shape(shape_llc, mode=mode, elem_bytes=ELEM_BYTES)
+    ms = M_SWEEP_QUICK_MS if quick else M_SWEEP_MS
+    weight = k * n * ELEM_BYTES
+    columns = [
+        {"name": "M", "unit": "개"},
+        {"name": "연산 강도(모델)", "unit": "FLOP/byte"},
+        {"name": "GFLOP/s", "unit": "GFLOP/s"},
+        {"name": "GB/s", "unit": "GB/s"},
+        {"name": "workset/llc", "unit": "비"},
+        {"name": "weight/llc", "unit": "비"},
+    ]
+    rows = []
+    with pinned_threads(threads):
+        for m in ms:
+            stats = harness.measure(
+                gemm_callable(m, k, n), warmup=warmup, repeat=repeat
+            )
+            flops = 2 * m * k * n
+            workset = (m * k + k * n + m * n) * ELEM_BYTES
+            rows.append([
+                m,
+                round(flops / workset, 3),
+                round(flops / stats.median, 3),
+                round(workset / stats.median, 3),
+                round(workset / llc_bytes, 3),
+                round(weight / llc_bytes, 3),
+            ])
+        meta = thread_metadata(threads)
+        meta.update({
+            "llc_bytes": llc_bytes,
+            "llc_total_bytes": total_llc,
+            "llc_count": llc_count,
+            "note": "workset/llc와 weight/llc의 분모는 LLC 하나의 크기다(LLC 합계 아님).",
+        })
+    return {"columns": columns, "rows": rows, "meta": meta}
+
+
+def gemv_compare_table(llc_bytes: int, *, warmup: int = 3, repeat: int = 30,
+                       llc_total_bytes: int | None = None,
+                       llc_count: int = 1,
+                       threads: int = DEFAULT_THREADS) -> dict:
+    """같은 모양의 resident·rotate GEMV 대조 표와 호출 부담 행.
+
+    resident는 버퍼 세트 1개, rotate는 세트 버퍼 합계가 ROTATE_FACTOR×
+    llc_total_bytes 이상인 세트 수다. 세트 크기는 실제 GEMV 모양
+    (M·K + K·N + M·N)·b로 센다.
+    모양(M=1, K=N)은 resident 조건(버퍼 합계 < LLC 하나)에서 고정해 두 조건이 같다.
+    workset/llc와 buffers/llc의 분모는 LLC 하나(llc_bytes)다.
+    call-only 행은 M=K=N=1로 호출만 하고 계산이 거의 없는 입력의 시간이다.
+    """
+    _check_int("llc_bytes", llc_bytes, 1)
+    total_llc = llc_bytes if llc_total_bytes is None else llc_total_bytes
+    _check_int("llc_total_bytes", total_llc, 1)
+    _check_int("llc_count", llc_count, 1)
+    side = sweep_sides(llc_bytes, mode="resident", elem_bytes=ELEM_BYTES)[-1]
+    rotate_sets = rotate_sets_for_shape(
+        total_llc, factor=ROTATE_FACTOR, elem_bytes=ELEM_BYTES,
+        m=1, k=side, n=side,
+    )
+    cases = (
+        ("resident", 1, side, side, 1),
+        ("rotate", 1, side, side, rotate_sets),
+        ("call-only", 1, 1, 1, 1),
+    )
+    columns = [
+        {"name": "case", "unit": "문자열"},
+        {"name": "M", "unit": "개"},
+        {"name": "K", "unit": "개"},
+        {"name": "N", "unit": "개"},
+        {"name": "median_ns", "unit": "ns"},
+        {"name": "GFLOP/s", "unit": "GFLOP/s"},
+        {"name": "GB/s", "unit": "GB/s"},
+        {"name": "workset/llc", "unit": "비"},
+        {"name": "sets", "unit": "개"},
+        {"name": "buffers/llc", "unit": "비"},
+    ]
+    rows = []
+    warmup_calls = {}
+    with pinned_threads(threads):
+        for case, m, k, n, n_sets in cases:
+            case_warmup = _warmup_for_sets(warmup, n_sets)
+            warmup_calls[case] = case_warmup
+            stats = harness.measure(
+                gemm_callable(m, k, n, n_sets=n_sets),
+                warmup=case_warmup, repeat=repeat,
+            )
+            flops = 2 * m * k * n
+            workset = (m * k + k * n + m * n) * ELEM_BYTES
+            rows.append([
+                case,
+                m,
+                k,
+                n,
+                stats.median,
+                round(flops / stats.median, 3),
+                round(workset / stats.median, 3),
+                round(workset / llc_bytes, 3),
+                n_sets,
+                round(n_sets * workset / llc_bytes, 3),
+            ])
+        meta = thread_metadata(threads)
+        meta.update({
+            "llc_bytes": llc_bytes,
+            "llc_total_bytes": total_llc,
+            "llc_count": llc_count,
+            "warmup_calls": warmup_calls,
+            "note": "workset/llc와 buffers/llc의 분모는 LLC 하나의 크기다(LLC 합계 아님).",
+        })
     return {"columns": columns, "rows": rows, "meta": meta}

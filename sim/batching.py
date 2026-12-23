@@ -13,6 +13,7 @@ from sim.prng import Mulberry32
 
 __all__ = [
     "generate_workload",
+    "generate_fixed_mean_workload",
     "simulate_static",
     "simulate_continuous",
     "summarize_latency",
@@ -67,6 +68,56 @@ def generate_workload(seed: int, rate: float, length_dist: str, *, n: int = 64,
             "output_len": output_len,
             "prompt_ids": prompt_ids,
         })
+    return rows
+
+
+def _integerize_fixed_mean(values: list[float], target_total: int) -> list[int]:
+    result = [max(1, math.floor(value)) for value in values]
+    difference = target_total - sum(result)
+    order = sorted(
+        range(len(values)),
+        key=lambda index: (values[index] - math.floor(values[index]), values[index]),
+        reverse=True,
+    )
+    while difference > 0:
+        for index in order:
+            if difference == 0:
+                break
+            result[index] += 1
+            difference -= 1
+    while difference < 0:
+        candidates = [index for index in order if result[index] > 1]
+        if not candidates:
+            raise ValueError("고정 평균을 양의 정수 길이로 표현할 수 없다")
+        for index in candidates:
+            if difference == 0:
+                break
+            result[index] -= 1
+            difference += 1
+    return result
+
+
+def generate_fixed_mean_workload(
+    seed: int, rate: float, length_dist: str, *, n: int = 64,
+    prompt_len: int = 8, mean_output_len: int = 32,
+) -> list[dict]:
+    """원래 길이를 목표 평균에 맞춰 스케일하고 정수화한 뒤 합을 맞춰 평균을 고정한다.
+
+    스케일·정수화·합 보정으로 분포의 모양과 분산이 원래와 달라진다.
+    """
+    if type(mean_output_len) is not int or mean_output_len < 1:
+        raise ValueError(f"mean_output_len은 1 이상의 정수여야 하다: {mean_output_len!r}")
+    rows = generate_workload(seed, rate, length_dist, n=n, prompt_len=prompt_len)
+    if length_dist == "fixed":
+        lengths = [mean_output_len] * n
+    else:
+        raw_lengths = [row["output_len"] for row in rows]
+        scale = mean_output_len / statistics.fmean(raw_lengths)
+        lengths = _integerize_fixed_mean(
+            [length * scale for length in raw_lengths], n * mean_output_len,
+        )
+    for row, output_len in zip(rows, lengths):
+        row["output_len"] = output_len
     return rows
 
 
@@ -127,7 +178,7 @@ def simulate_continuous(reqs: list[dict], *, max_batch: int, step_cost: float = 
     active: list[dict] = []
     results: dict[int, dict] = {}
     t = float(ordered[0]["arrival"])
-    while idx < len(ordered) or active:
+    while idx < len(ordered) or waiting or active:
         while idx < len(ordered) and float(ordered[idx]["arrival"]) <= t + 1e-12:
             waiting.append(ordered[idx])
             idx += 1

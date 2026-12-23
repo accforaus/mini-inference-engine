@@ -182,8 +182,8 @@ def _request_completion(url: str, req: dict, model: str, arrival: float) -> dict
         url.rstrip("/") + "/v1/completions", data=body,
         headers={"Content-Type": "application/json"},
     )
-    first_token = None
-    token_times = []
+    first_text = None
+    last_choice = None
     usage = None
     with urllib.request.urlopen(request, timeout=180) as response:
         for raw_line in response:
@@ -201,22 +201,23 @@ def _request_completion(url: str, req: dict, model: str, arrival: float) -> dict
             choices = payload.get("choices") or []
             if not choices:
                 continue
+            now = time.monotonic()
+            last_choice = now
             choice = choices[0]
             text = choice.get("text") or ""
-            finish_reason = choice.get("finish_reason")
-            if first_token is None and (text or finish_reason is None):
-                first_token = time.monotonic()
-            if finish_reason is None or text:
-                token_times.append(time.monotonic())
+            if text and first_text is None:
+                first_text = now
     ended = time.monotonic()
-    tokens = int(usage.get("completion_tokens", len(token_times))) if usage else len(token_times)
-    if tokens < 1 or first_token is None:
+    if usage is None or usage.get("completion_tokens") is None:
+        raise ValueError("completion 스트림에 usage.completion_tokens가 없다")
+    tokens = int(usage["completion_tokens"])
+    if tokens < 1 or first_text is None:
         raise ValueError("completion 스트림에 생성 토큰이 없다")
-    ttft = max(0.0, first_token - arrival)
-    if len(token_times) > 1:
-        tpot = max(0.0, (token_times[-1] - token_times[0]) / (len(token_times) - 1))
+    ttft = max(0.0, first_text - arrival)
+    if tokens > 1 and last_choice != first_text:
+        tpot = max(0.0, (last_choice - first_text) / (tokens - 1))
     else:
-        tpot = 0.0
+        tpot = None
     return {
         "ok": True, "ttft_s": ttft, "tpot_s": tpot,
         "e2e_s": max(0.0, ended - arrival), "tokens": tokens,

@@ -110,7 +110,7 @@ def weight_tensor_shapes(cfg: ModelConfig) -> dict[str, tuple[int, ...]]:
             shapes[prefix + "self_attn.q_proj.bias"] = (n_heads * d,)
             shapes[prefix + "self_attn.k_proj.bias"] = (n_kv * d,)
             shapes[prefix + "self_attn.v_proj.bias"] = (n_kv * d,)
-            shapes[prefix + "self_attn.o_proj.bias"] = (n_heads * d,)
+            shapes[prefix + "self_attn.o_proj.bias"] = (h,)
         if cfg.qk_norm:
             shapes[prefix + "self_attn.q_norm.weight"] = (d,)
             shapes[prefix + "self_attn.k_norm.weight"] = (d,)

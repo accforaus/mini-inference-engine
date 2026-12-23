@@ -3,6 +3,7 @@
 import argparse
 import json
 import statistics
+import sys
 import time
 import tracemalloc
 
@@ -39,6 +40,23 @@ def _check_block(block: int) -> int:
     return block
 
 
+def _check_heads_dim(heads: int, dim: int) -> None:
+    if type(heads) is not int or heads < 1:
+        raise ValueError(f"heads는 1 이상의 정수여야 한다: {heads!r}")
+    if type(dim) is not int or dim < 1:
+        raise ValueError(f"dim는 1 이상의 정수여야 한다: {dim!r}")
+
+
+def _positive_int_arg(value: str) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"1 이상의 정수여야 한다: {value!r}") from error
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"1 이상의 정수여야 한다: {value!r}")
+    return parsed
+
+
 def _inputs(seq: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(SEED + seq)
     q = rng.standard_normal((1, seq, DIM))
@@ -57,24 +75,34 @@ def _callable(seq: int, impl: str, block: int):
 
 
 def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
-    """한 호출의 tracemalloc peak과 perf_counter_ns 경과 시간을 돌려준다."""
-    _check_seq(seq)
-    _check_block(block)
-    fn = _callable(seq, impl, block)
-    fn()  # 측정에 첫 호출 오버헤드를 섞지 않는다.
-    tracemalloc.start()
+    """추적을 끈 시간과 별도 traced memory 패스의 결과를 돌려준다."""
+    was_tracing = tracemalloc.is_tracing()
     try:
+        if was_tracing:
+            tracemalloc.stop()
+        _check_seq(seq)
+        _check_block(block)
+        fn = _callable(seq, impl, block)
+        fn()  # 측정에 첫 호출 오버헤드를 섞지 않는다.
         start = time.perf_counter_ns()
-        result = fn()
+        fn()
         stop = time.perf_counter_ns()
-        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.start()
+        try:
+            result = fn()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        # NumPy의 일부 할당은 tracemalloc이 보지 못할 수 있다. 결과
+        # 배열 자체의 nbytes는 반드시 할당된 양이므로 해당 값을 하한으로 둔다.
+        peak = max(int(peak), int(getattr(result, "nbytes", 0)))
+        elapsed_ns = max(stop - start, 1)
+        return {"peak_memory_bytes": peak, "time_ms": elapsed_ns * 1e-6}
     finally:
-        tracemalloc.stop()
-    # NumPy의 일부 할당은 tracemalloc이 보지 못할 수 있다. 결과
-    # 배열 자체의 nbytes는 반드시 할당된 양이므로 해당 값을 하한으로 둔다.
-    peak = max(int(peak), int(getattr(result, "nbytes", 0)))
-    elapsed_ns = max(stop - start, 1)
-    return {"peak_memory_bytes": peak, "time_ms": elapsed_ns * 1e-6}
+        if was_tracing:
+            tracemalloc.start()
+        elif tracemalloc.is_tracing():
+            tracemalloc.stop()
 
 
 def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK,
@@ -110,6 +138,8 @@ def measure_sdpa(
     seq: int,
     backend: str,
     *,
+    heads: int = 1,
+    dim: int = SDPA_DIM,
     warmup: int = SDPA_WARMUP,
     repeat: int = SDPA_REPEAT,
 ) -> dict:
@@ -119,6 +149,7 @@ def measure_sdpa(
     flash가 사용할 수 없는 GPU에서는 math로 떨어지지 않고 오류로 끝낸다.
     """
     _check_seq(seq)
+    _check_heads_dim(heads, dim)
     if backend not in SDPA_BACKENDS:
         raise ValueError(f"backend는 flash 또는 math여야 한다: {backend!r}")
     if type(warmup) is not int or warmup < 0:
@@ -137,9 +168,9 @@ def measure_sdpa(
         "math": SDPBackend.MATH,
     }[backend]
     torch.manual_seed(SEED + seq)
-    q = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
-    k = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
-    v = torch.randn((1, 1, seq, SDPA_DIM), device="cuda", dtype=torch.float16)
+    q = torch.randn((1, heads, seq, dim), device="cuda", dtype=torch.float16)
+    k = torch.randn((1, heads, seq, dim), device="cuda", dtype=torch.float16)
+    v = torch.randn((1, heads, seq, dim), device="cuda", dtype=torch.float16)
 
     def call():
         return F.scaled_dot_product_attention(q, k, v)
@@ -165,7 +196,8 @@ def measure_sdpa(
     }
 
 
-def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT,
+def sdpa_memory_table(seqs, backends, *, heads: int = 1, dim: int = SDPA_DIM,
+                      warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT,
                       threads: int = DEFAULT_THREADS) -> dict:
     """seq와 SDPA 백엔드 조합마다 시간·최대 할당량 행을 만든다."""
     seqs = list(seqs)
@@ -174,6 +206,7 @@ def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int 
         raise ValueError("seq와 backend 목록은 비어 있으면 안 된다")
     for seq in seqs:
         _check_seq(seq)
+    _check_heads_dim(heads, dim)
     for backend in backends:
         if backend not in SDPA_BACKENDS:
             raise ValueError(f"backend는 flash 또는 math여야 한다: {backend!r}")
@@ -187,7 +220,9 @@ def sdpa_memory_table(seqs, backends, *, warmup: int = SDPA_WARMUP, repeat: int 
     with pinned_threads(threads):
         for seq in seqs:
             for backend in backends:
-                measured = measure_sdpa(seq, backend, warmup=warmup, repeat=repeat)
+                measured = measure_sdpa(
+                    seq, backend, heads=heads, dim=dim, warmup=warmup, repeat=repeat
+                )
                 rows.append([seq, backend, measured["peak_memory_bytes"], measured["time_ms"]])
         meta = thread_metadata(threads)
     return {"columns": columns, "rows": rows, "meta": meta}
@@ -201,7 +236,10 @@ def _parse_list(text: str, name: str) -> list[str]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="ch06 어텐션 메모리·시간 측정")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(
+        description="ch06 어텐션 메모리·시간 측정", allow_abbrev=False
+    )
     parser.add_argument("--seq", required=True, help="쉼표로 끊은 시퀀스 길이")
     parser.add_argument("--impl", default="naive,tiled", help="CPU 측정: naive,tiled 중 하나 이상")
     parser.add_argument("--block", type=int, default=DEFAULT_BLOCK)
@@ -210,12 +248,16 @@ def main(argv=None) -> int:
         "--sdpa-backend", default=None,
         help="CUDA SDPA 백엔드 목록(flash,math). --device cuda에서 필요하다",
     )
+    parser.add_argument("--heads", type=_positive_int_arg, default=1,
+                        help="CUDA SDPA 헤드 수(기본값: 1)")
+    parser.add_argument("--dim", type=_positive_int_arg, default=SDPA_DIM,
+                        help="CUDA SDPA 헤드 차원(기본값: 64)")
     parser.add_argument("--table-out", default=None)
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--json", action="store_true")
     trials.add_argument(parser)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     if args.trials != 1:
         return trials.run_command(main, argv, args, parser)
     try:
@@ -224,10 +266,18 @@ def main(argv=None) -> int:
             if args.sdpa_backend is None:
                 raise ValueError("--device cuda에는 --sdpa-backend flash,math가 필요하다")
             backends = _parse_list(args.sdpa_backend, "--sdpa-backend")
-            table = sdpa_memory_table(seqs, backends, threads=args.threads)
+            table = sdpa_memory_table(
+                seqs, backends, heads=args.heads, dim=args.dim, threads=args.threads
+            )
         else:
             if args.sdpa_backend is not None:
                 raise ValueError("--sdpa-backend는 --device cuda에서만 쓴다")
+            if any(
+                arg == option or arg.startswith(option + "=")
+                for arg in raw_argv
+                for option in ("--heads", "--dim")
+            ):
+                raise ValueError("--heads와 --dim은 --device cuda에서만 쓴다")
             impls = _parse_list(args.impl, "--impl")
             table = attention_memory_table(seqs, impls, block=args.block, threads=args.threads)
     except (TypeError, ValueError, RuntimeError) as error:
