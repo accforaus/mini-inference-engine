@@ -7,7 +7,6 @@ ns를 유지하고 표에는 TTFT·TPOT·ITL·E2E를 ms, 처리량을 tokens/s�
 
 import argparse
 import json
-import statistics
 import time
 
 import torch
@@ -80,15 +79,29 @@ def prompt_ids_for_length(tokenizer, prompt_len: int) -> list[int]:
 
 
 def summarize_phase_samples(samples: list[dict]) -> dict:
-    """반복별 지표의 중앙값과 측정 반복 수 ``n``을 만든다."""
+    """E2E가 중앙값인 반복 한 개의 지표 전체와 측정 반복 수 ``n``을 만든다.
+
+    짝수 회면 가운데 두 값 중 E2E가 작은 반복을 고르고, 같은 E2E가 여러 개면
+    가장 앞의 반복을 고른다. 칸마다 따로 중앙값을 내지 않아 부분의 합과 비율이
+    선택된 반복 안에서 유지된다.
+    """
     if not samples:
         raise ValueError("phase 샘플이 비어 있다")
     missing = [key for key in METRIC_KEYS if any(key not in sample for sample in samples)]
     if missing:
         raise ValueError(f"phase 샘플에 지표가 없다: {missing}")
+    ordered = sorted(
+        range(len(samples)),
+        key=lambda index: (samples[index]["e2e_ms"], index),
+    )
+    selected_e2e = samples[ordered[(len(samples) - 1) // 2]]["e2e_ms"]
+    selected_index = next(
+        index for index in ordered if samples[index]["e2e_ms"] == selected_e2e
+    )
+    selected = samples[selected_index]
     return {
         "n": len(samples),
-        **{key: statistics.median(sample[key] for sample in samples) for key in METRIC_KEYS}
+        **{key: selected[key] for key in METRIC_KEYS}
     }
 
 

@@ -14,6 +14,8 @@ import sys
 
 import torch
 
+from bench import trials
+from bench.threads import pinned_threads
 from mie.eval import greedy_agree, kv_logits_maxabs, perplexity
 from mie.generate import CPU_THREADS, generate
 from mie.prompts import FIXED_PROMPT
@@ -201,7 +203,10 @@ def main(argv=None) -> int:
     parser.add_argument("--repeat", type=int, default=30)
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     parser.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄을 낸다")
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     args.parser = parser
     if args.group_size < 1:
         parser.error(f"--group-size는 1 이상이어야 한다: {args.group_size}")
@@ -216,14 +221,14 @@ def main(argv=None) -> int:
     if args.json and args.mode in ("ppl", "decode-step"):
         parser.error("--json은 스칼라 모드(greedy-agree, logits-maxabs-kv)에만 쓴다")
 
-    torch.set_num_threads(CPU_THREADS)
-    if args.mode == "ppl":
-        return _mode_ppl(args, weights)
-    if args.mode == "greedy-agree":
-        return _mode_greedy_agree(args, weights)
-    if args.mode == "decode-step":
-        return _mode_decode_step(args, weights)
-    return _mode_logits_maxabs_kv(args, weights)
+    with pinned_threads(CPU_THREADS):
+        if args.mode == "ppl":
+            return _mode_ppl(args, weights)
+        if args.mode == "greedy-agree":
+            return _mode_greedy_agree(args, weights)
+        if args.mode == "decode-step":
+            return _mode_decode_step(args, weights)
+        return _mode_logits_maxabs_kv(args, weights)
 
 
 if __name__ == "__main__":

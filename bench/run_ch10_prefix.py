@@ -22,6 +22,7 @@ import json
 import sys
 from pathlib import Path
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,7 +143,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
 
     if args.mode == "hit-rate-model":
         _emit(_hit_rate_model(), args.table_out)

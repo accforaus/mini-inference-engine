@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from bench import loadgen
+from bench import loadgen, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count
 from mie.report import write_table
 
@@ -78,12 +78,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--table-out", default=None, help="table name under EVIDENCE_TABLE_DIR")
     parser.add_argument("--model", default="smollm2-135m")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS)
+    trials.add_argument(parser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     try:
         _header, requests = loadgen.load_trace(args.trace)
     except loadgen.LoadgenError as exc:

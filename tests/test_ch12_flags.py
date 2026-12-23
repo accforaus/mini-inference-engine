@@ -225,6 +225,50 @@ def test_http_cli_passes_engine_flags(monkeypatch):
     assert config.token_budget == 3
 
 
+def test_http_cli_closes_server_when_serving_shutdown_times_out(monkeypatch):
+    from mie import cli
+    from mie.engine import api
+
+    events = []
+
+    class FakeEngine:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class FakeServing:
+        def __init__(self, engine, metrics_enabled=False):
+            pass
+
+        def shutdown(self):
+            events.append("serving.shutdown")
+            raise TimeoutError("timeout")
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 12345)
+
+        def serve_forever(self):
+            events.append("serve_forever")
+
+        def shutdown(self):
+            events.append("httpd.shutdown")
+
+        def server_close(self):
+            events.append("httpd.server_close")
+
+    monkeypatch.setattr(api, "GenerationEngine", FakeEngine)
+    monkeypatch.setattr(api, "ServingEngine", FakeServing)
+    monkeypatch.setattr(api, "make_server", lambda serving, host, port: FakeServer())
+    monkeypatch.setattr(cli, "pinned_threads", lambda threads: nullcontext())
+    monkeypatch.setattr(cli, "thread_metadata", lambda threads: {})
+
+    with pytest.raises(TimeoutError, match="timeout"):
+        cli.main(["serve", "--http", "--port", "12345"])
+
+    assert events == [
+        "serve_forever", "httpd.shutdown", "serving.shutdown", "httpd.server_close",
+    ]
+
+
 def test_http_cli_passes_gpu_dtype_and_device_as_a_pair(monkeypatch):
     from mie import cli
 

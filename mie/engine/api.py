@@ -54,6 +54,8 @@ class ServingEngine:
         self.registry = registry if registry is not None else M.Registry()
         self._queue: queue.Queue = queue.Queue()
         self._shutdown = threading.Event()
+        self._submit_lock = threading.Lock()
+        self._jobs = set()
 
         self.started = M.Counter(M.REQUESTS_STARTED_TOTAL, M.STARTED_HELP)
         self.completed = M.Counter(M.REQUESTS_COMPLETED_TOTAL, M.COMPLETED_HELP)
@@ -75,21 +77,53 @@ class ServingEngine:
 
         on_token을 주면 생성기마다 다른 콜백 시그니처를 유지하면서 토큰 id를 순서대로 받는다.
         """
-        if self._shutdown.is_set():
-            raise RuntimeError("엔진이 내보내진 상태다")
-        job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns(), on_token)
-        self.started.inc()
-        self._queue.put(job)
-        self.queue_gauge.set(self._queue.qsize())
+        with self._submit_lock:
+            if self._shutdown.is_set():
+                raise RuntimeError("엔진이 내보내진 상태다")
+            job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns(), on_token)
+            self._jobs.add(job)
+            self.started.inc()
+            self._queue.put(job)
+            self.queue_gauge.set(self._queue.qsize())
         job.done.wait()
         if job.error is not None:
             raise job.error
         return job.result
 
-    def shutdown(self):
-        self._shutdown.set()
-        self._queue.put(None)  # 작업자를 끝내는_sentinel
-        self._worker.join(timeout=10)
+    def shutdown(self, timeout: float = 60.0):
+        with self._submit_lock:
+            if not self._shutdown.is_set():
+                self._shutdown.set()
+                self._queue.put(None)  # 작업자를 끝내는 sentinel
+        self._worker.join(timeout)
+        if self._worker.is_alive():
+            with self._submit_lock:
+                for job in list(self._jobs):
+                    self._cancel_locked(job)
+            raise TimeoutError("엔진 종료 상한 안에 작업자가 끝나지 않았습니다")
+
+    def _cancel_locked(self, job):
+        if not job.done.is_set():
+            job.error = RuntimeError("엔진 종료로 요청이 취소됐다")
+            job.done.set()
+        self._jobs.discard(job)
+
+    def _cancel(self, job):
+        with self._submit_lock:
+            self._cancel_locked(job)
+
+    def _drain_queue_locked(self):
+        while True:
+            try:
+                pending = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            if pending is not None:
+                self._cancel_locked(pending)
+
+    def _drain_queue(self):
+        with self._submit_lock:
+            self._drain_queue_locked()
 
     # -- 작업자: FIFO로 한 건씩 생성 ------------------------------------------
 
@@ -97,9 +131,20 @@ class ServingEngine:
         while True:
             job = self._queue.get()
             if job is None:
+                self._drain_queue()
                 self.queue_gauge.set(self._queue.qsize())
                 return
-            self.queue_gauge.set(self._queue.qsize())
+            with self._submit_lock:
+                if job.done.is_set():
+                    self._drain_queue_locked()
+                    self.queue_gauge.set(self._queue.qsize())
+                    return
+                if self._shutdown.is_set():
+                    self._cancel_locked(job)
+                    self._drain_queue_locked()
+                    self.queue_gauge.set(self._queue.qsize())
+                    return
+                self.queue_gauge.set(self._queue.qsize())
             first = None
 
             def on_first_token():
@@ -124,15 +169,27 @@ class ServingEngine:
                     first = end_ns
                 ttft_s = M.ttft_seconds(job.arrival_ns, first)
                 e2e_s = (end_ns - job.arrival_ns) / 1e9
-                self.kv_gauge.set(kv_usage)
-                if self.metrics_enabled:
-                    self.ttft.observe(ttft_s)
-                    self.completed.inc()
-                job.result = {"text": text, "ttft_s": ttft_s, "e2e_s": e2e_s}
+                with self._submit_lock:
+                    if job.done.is_set():
+                        continue
+                    self.kv_gauge.set(kv_usage)
+                    if self.metrics_enabled:
+                        self.ttft.observe(ttft_s)
+                        self.completed.inc()
+                    job.result = {"text": text, "ttft_s": ttft_s, "e2e_s": e2e_s}
+                    job.done.set()
+                    self._jobs.discard(job)
             except Exception as exc:  # noqa: BLE001 - 요청 단위 오류는 결과로 돌려준다
-                job.error = exc
+                with self._submit_lock:
+                    if not job.done.is_set():
+                        job.error = exc
+                        job.done.set()
+                        self._jobs.discard(job)
             finally:
-                job.done.set()
+                with self._submit_lock:
+                    if not job.done.is_set():
+                        job.done.set()
+                        self._jobs.discard(job)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -361,6 +418,8 @@ class _Handler(BaseHTTPRequestHandler):
 def make_server(serving, host: str, port: int = 0) -> ThreadingHTTPServer:
     """serving을 HTTP로 노출한다. port=0이면 남는 포트를 쓴다(server_address로 확인)."""
     httpd = ThreadingHTTPServer((host, port), _Handler)
+    httpd.daemon_threads = False
+    httpd.block_on_close = True
     httpd.serving = serving
     return httpd
 

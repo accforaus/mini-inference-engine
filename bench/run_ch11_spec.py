@@ -19,6 +19,8 @@ import json
 import sys
 import time
 
+from bench import trials
+
 COLUMNS = ["gamma", "temperature", "acceptance", "tokens_per_verify",
            "tokens_per_s", "speedup"]
 
@@ -111,7 +113,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="계산 모드: --alpha·--gamma로 검증당 기대 토큰 수를 낸다")
     parser.add_argument("--alpha", type=float, default=None, help="--expected에서 쓰는 측정 수용률")
     parser.add_argument("--gamma", type=int, default=None, help="--expected에서 쓰는 추측 길이")
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
 
     if args.main is not None:
         if not args.json:

@@ -97,21 +97,27 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
         raise ValueError("기준 판의 total은 양수여야 한다")
 
     output_rows = []
+    included_stages = {}
+    fraction_sums = {}
     for index, row in enumerate(rows):
         if row["total"] <= 0.0:
             raise ValueError(f"{row['combo']}의 total은 양수여야 한다")
         fractions = []
         speedups = []
+        included = []
         if index > 0:
             for name in TARGET_STAGES:
                 if not _improved(samples[baseline["combo"]], samples[row["combo"]], name):
                     continue
+                included.append(name)
                 before = baseline[name]
                 after = row[name]
                 if after <= 0.0:
                     raise ValueError(f"개선된 {name} 단계 시간이 양수가 아니다")
                 fractions.append(before / baseline["total"])
                 speedups.append(before / after)
+        included_stages[row["combo"]] = included
+        fraction_sums[row["combo"]] = math.fsum(fractions)
         output_rows.append([
             row["combo"],
             amdahl_speedup(fractions, speedups),
@@ -126,6 +132,8 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
     }
     meta["inputs"] = input_id or meta.get("inputs") or INPUT_ID
     meta["batch_size"] = 1
+    meta["included_stages"] = included_stages
+    meta["fraction_sum"] = fraction_sums
     return {
         "columns": [
             {"name": "combo"},
@@ -169,6 +177,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with pinned_threads(args.threads):
             document = json.loads(input_path.read_text(encoding="utf-8"))
+            if not isinstance(document, dict):
+                raise TypeError("stage-time JSON은 객체여야 한다")
+            sidecar_path = Path(str(input_path) + ".meta.json")
+            if sidecar_path.is_file():
+                sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                if not isinstance(sidecar, dict):
+                    raise ValueError("stage-time meta sidecar는 객체여야 한다")
+                inline_meta = document.get("meta") or {}
+                if not isinstance(inline_meta, dict):
+                    raise TypeError("stage-time JSON meta는 객체여야 한다")
+                document = dict(document)
+                document["meta"] = {**inline_meta, **sidecar}
+            elif not isinstance(document.get("meta"), dict):
+                raise ValueError(f"stage-time meta sidecar를 찾을 수 없다: {sidecar_path}")
             input_id = args.input_id or (document.get("meta") or {}).get("inputs")
             table = build_amdahl_table(document, input_id=input_id)
             table["meta"]["threads"] = thread_metadata(args.threads)

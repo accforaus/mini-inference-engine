@@ -168,6 +168,11 @@ F170_IDS = [
     "ch12-vs-sglang-qwen3-8b-gpu",
 ]
 
+# F178 adds the H1 GEMV record without changing the historical memo fixture.
+F178_IDS = [
+    "ch03-gemv-llc-cpu",
+]
+
 
 def _load():
     with open(RECORDS_TOML, "rb") as f:
@@ -206,7 +211,7 @@ def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
     ids = [r["id"] for r in records]
-    expected = set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
+    expected = set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS) | set(F178_IDS)
     missing = sorted(expected - set(ids))
     extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
@@ -339,7 +344,7 @@ def test_kinds_match_memo():
     """레코드마다 kind가 메모의 kind와 같다. 메모가 kind를 안 주는 id는 대조에서 뺀다."""
     records = {r["id"]: r for r in _load()["record"]}
     kind, _columns, no_kind = _parse_memo_fixture()
-    covered = set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
+    covered = set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS) | set(F178_IDS)
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"

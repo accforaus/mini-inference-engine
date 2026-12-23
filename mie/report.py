@@ -12,7 +12,16 @@ write_table_with_meta_sidecar를 쓴다.
 
 import json
 import os
+import statistics
+from numbers import Real
 from pathlib import Path
+
+
+_STAGE_TIME_COLUMNS = ["combo", "prefill", "decode", "sched", "other", "total"]
+_PHASE_COLUMNS = [
+    "prompt_len", "batch", "n", "ttft_ms", "tpot_ms", "itl_ms", "e2e_ms",
+    "tokens_per_second",
+]
 
 
 def table_path(name: str) -> Path:
@@ -39,6 +48,179 @@ def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | N
         meta_path = table_path(name + ".meta.json")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False) + "\n", encoding="utf-8")
     return path
+
+
+def _median_whole_row_index(values: list, *, name: str) -> int:
+    """Return the lower-middle value's trial, breaking ties by trial order."""
+    numeric = [
+        isinstance(value, Real) and not isinstance(value, bool)
+        for value in values
+    ]
+    if not all(numeric):
+        raise ValueError(f"{name} 칸은 모든 trial에서 숫자여야 한다")
+    ordered_trials = sorted(
+        range(len(values)),
+        key=lambda trial_index: (float(values[trial_index]), trial_index),
+    )
+    selected_value = float(values[ordered_trials[(len(values) - 1) // 2]])
+    return next(
+        trial_index for trial_index in ordered_trials
+        if float(values[trial_index]) == selected_value
+    )
+
+
+def median_trial_tables(tables: list[dict]) -> dict:
+    """Repeat measurements into one table, retaining per-cell trial statistics.
+
+    Numeric cells without null use the median of their values across trials. If
+    any trial is null, the output cell is null and its sidecar stats retain the
+    total/null counts and valid values. Other cells must be identical because
+    they identify a row rather than measure a quantity. The exact stage-time and
+    ch05 phase column axes are different: when every numeric cell is non-null,
+    each row selects the whole trial row whose ``total`` or ``e2e_ms`` is the
+    median (the lower middle value for even counts), preserving their part-sum
+    or ratio relationships. If any numeric cell has null, including the selection
+    key, the row uses cell-wise output instead. Hybrid rows are not produced.
+    ``trials.selected`` lists only actual whole-row selections; fallback rows are
+    omitted, so it does not represent every row. Ties use the earliest trial. The
+    sidecar metadata contains the trial count, selected trial numbers, and the
+    range of every numeric cell, as well as the range across all numeric cells.
+    Per-combo
+    ``measurements`` are concatenated in trial order. In that case ``repeats``
+    is the total raw sample count per combo, while ``trials.n`` counts the outer
+    trials.
+    """
+    if not tables:
+        raise ValueError("trial 표가 비어 있다")
+    columns = tables[0]["columns"]
+    names = [column["name"] for column in columns]
+    for table in tables[1:]:
+        if [column["name"] for column in table["columns"]] != names:
+            raise ValueError("trial마다 표 열이 다르다")
+        if len(table["rows"]) != len(tables[0]["rows"]):
+            raise ValueError("trial마다 행 수가 다르다")
+
+    stage_time = names == _STAGE_TIME_COLUMNS
+    phase = names == _PHASE_COLUMNS
+    selection_key = "total" if stage_time else "e2e_ms" if phase else None
+    selection_index = names.index(selection_key) if selection_key is not None else None
+    selected_trials = []
+    rows = []
+    cell_stats = []
+    all_numeric = []
+    for row_index, first_row in enumerate(tables[0]["rows"]):
+        selected_row = None
+        selected_index = None
+        if selection_key is not None:
+            selection_values = [
+                table["rows"][row_index][selection_index] for table in tables
+            ]
+            if not any(value is None for value in selection_values):
+                selected_index = _median_whole_row_index(
+                    selection_values, name=selection_key,
+                )
+        output_row = []
+        nullable_columns = set()
+        for column_index, name in enumerate(names):
+            values = [table["rows"][row_index][column_index] for table in tables]
+            numeric = [
+                isinstance(value, Real) and not isinstance(value, bool)
+                for value in values
+            ]
+            n_null = sum(value is None for value in values)
+            if any(numeric) or all(value is None for value in values):
+                if not all(numeric):
+                    if any(
+                        value is not None
+                        for value, is_numeric in zip(values, numeric)
+                        if not is_numeric
+                    ):
+                        raise ValueError(f"trial {name!r} 칸의 타입이 섞여 있다")
+                    numbers = [
+                        float(value)
+                        for value, is_numeric in zip(values, numeric)
+                        if is_numeric
+                    ]
+                else:
+                    numbers = [float(value) for value in values]
+                if n_null:
+                    nullable_columns.add(column_index)
+                    output_row.append(None)
+                    stats = {
+                        "row": row_index,
+                        "column": name,
+                        "n": len(values),
+                        "n_null": n_null,
+                        "min": min(numbers) if numbers else None,
+                        "max": max(numbers) if numbers else None,
+                        "values": numbers,
+                    }
+                else:
+                    output_row.append(statistics.median(values))
+                    stats = {
+                        "row": row_index,
+                        "column": name,
+                        "n": len(numbers),
+                        "min": min(numbers),
+                        "max": max(numbers),
+                    }
+                cell_stats.append(stats)
+                all_numeric.extend(numbers)
+            else:
+                if any(value != values[0] for value in values[1:]):
+                    raise ValueError(f"trial {name!r} 칸의 Identifiers가 다르다")
+                output_row.append(values[0])
+        if selected_index is not None and not nullable_columns:
+            selected_row = list(tables[selected_index]["rows"][row_index])
+            if stage_time:
+                selected_trials.append({
+                    "row": row_index,
+                    "combo": first_row[0],
+                    "trial": selected_index + 1,
+                })
+            else:
+                selected_trials.append({
+                    "row": row_index,
+                    "prompt_len": first_row[0],
+                    "batch": first_row[1],
+                    "trial": selected_index + 1,
+                })
+        rows.append(selected_row if selected_row is not None else output_row)
+
+    meta = dict(tables[0].get("meta") or {})
+    trial_metas = [table.get("meta") or {} for table in tables]
+    if any("measurements" in trial_meta for trial_meta in trial_metas):
+        if not all(
+            isinstance(trial_meta.get("measurements"), dict)
+            for trial_meta in trial_metas
+        ):
+            raise ValueError("trial마다 measurements는 combo map이어야 한다")
+        measurement_maps = [trial_meta["measurements"] for trial_meta in trial_metas]
+        combos = set(measurement_maps[0])
+        if any(set(measurement_map) != combos for measurement_map in measurement_maps[1:]):
+            raise ValueError("trial마다 measurements의 combo가 다르다")
+        combined_measurements = {}
+        for measurement_map in measurement_maps:
+            for combo, samples in measurement_map.items():
+                if not isinstance(samples, (list, tuple)):
+                    raise ValueError(f"{combo}의 측정 표본은 목록이어야 한다")
+                combined_measurements.setdefault(combo, []).extend(samples)
+        meta["measurements"] = combined_measurements
+        if combined_measurements and "repeats" in meta:
+            counts = {len(samples) for samples in combined_measurements.values()}
+            if len(counts) != 1:
+                raise ValueError("결합 후 combo별 원 측정 표본 수가 다르다")
+            meta["repeats"] = counts.pop()
+    trial_meta = {
+        "n": len(tables),
+        "min": min(all_numeric) if all_numeric else None,
+        "max": max(all_numeric) if all_numeric else None,
+        "cells": cell_stats,
+    }
+    if selection_key is not None:
+        trial_meta["selected"] = selected_trials
+    meta["trials"] = trial_meta
+    return {"columns": columns, "rows": rows, "meta": meta}
 
 
 def write_table_with_meta_sidecar(

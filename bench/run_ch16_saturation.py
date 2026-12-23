@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from bench import loadgen
+from bench import loadgen, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count
 from mie import stats
 from mie.engine.api import GenerationEngine, ServingEngine, make_server
@@ -126,8 +126,11 @@ def _run_sweep(trace_path, rates, *, engine_factory, threads):
             "thread_env": meta["thread_env"],
         })
         httpd.shutdown()
-        httpd.server_close()
-        serving.shutdown()
+        thread.join()
+        try:
+            serving.shutdown()
+        finally:
+            httpd.server_close()
     return rows
 
 
@@ -163,7 +166,7 @@ def main(trace, rates_text, table_out=None, threads=DEFAULT_THREADS):
     return 0
 
 
-if __name__ == "__main__":
+def _cli(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description="ch16 도착률 스윕(도착률별 포화 신호 표)")
@@ -174,5 +177,12 @@ if __name__ == "__main__":
                         help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
-    args = parser.parse_args()
-    sys.exit(main(args.trace, args.rates, table_out=args.table_out, threads=args.threads))
+    trials.add_argument(parser)
+    args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(_cli, argv, args, parser)
+    return main(args.trace, args.rates, table_out=args.table_out, threads=args.threads)
+
+
+if __name__ == "__main__":
+    sys.exit(_cli())

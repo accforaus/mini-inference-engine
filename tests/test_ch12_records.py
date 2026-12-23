@@ -55,21 +55,21 @@ ABLATION_COLUMNS = [
 EXPECTED_COMMANDS = {
     "ch12-ablation-smollm2-135m-chat-cpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl "
-        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 "
         "--table-out ch12_ablation_chat.json",
     "ch12-ablation-smollm2-135m-sharedprefix-cpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl "
-        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 "
         "--table-out ch12_ablation_sharedprefix.json",
     "ch12-ablation-smollm2-135m-longdoc-cpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl "
-        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 "
+        "--steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 "
         "--table-out ch12_ablation_longdoc.json",
     "ch12-flags-equivalence-smollm2-135m-cpu":
         "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 "
         "--table-out ch12_flags_equivalence.json",
     "ch12-stage-time-smollm2-135m-cpu":
-        "python bench/run_ch12_stage_time.py --threads 4 "
+        "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
         "--table-out ch12_stage_time.json",
     # The derived record reads the measured stage-time JSON and writes a table and sidecar.
     "ch12-amdahl-smollm2-135m-cpu":
@@ -81,19 +81,19 @@ EXPECTED_GPU_COMMANDS = {
     "ch12-ablation-qwen3-8b-chat-gpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl "
         "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
-        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_chat_gpu.json",
+        "--device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json",
     "ch12-ablation-qwen3-8b-sharedprefix-gpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl "
         "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
-        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_sharedprefix_gpu.json",
+        "--device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json",
     "ch12-ablation-qwen3-8b-longdoc-gpu":
         "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl "
         "--steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B "
-        "--device cuda --dtype bf16 --threads 4 --table-out ch12_ablation_longdoc_gpu.json",
+        "--device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json",
     "ch12-vs-vllm-qwen3-8b-gpu":
         "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B "
         "--trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 "
-        "--table-out ch12_vs_vllm.json",
+        "--trials 5 --table-out ch12_vs_vllm.json",
     "ch12-vs-sglang-qwen3-8b-gpu":
         "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B "
         "--trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 "

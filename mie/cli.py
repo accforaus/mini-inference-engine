@@ -8,7 +8,7 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from bench import sysinfo
+from bench import sysinfo, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from bench.run_ch03_bandwidth import (
     COPY_BYTES_DEFAULT,
@@ -98,7 +98,18 @@ def _parse_scalings(text: str) -> list[str]:
 
 
 def _cmd_env(args: argparse.Namespace) -> int:
-    print(json.dumps(sysinfo.collect(), ensure_ascii=False, indent=2))
+    document = sysinfo.collect()
+    if document["cpu"]["model"] is not None:
+        document["cpu"]["model"] = "x86_64 server CPU"
+    print(json.dumps(document, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_llc_size(args: argparse.Namespace) -> int:
+    llc, reason = sysinfo.read_llc(Path("/sys"))
+    if llc is None:
+        args.parser.error(f"LLC를 읽지 못했다: {reason}")
+    print(json.dumps({"value": llc["size_bytes"]}))
     return 0
 
 
@@ -422,7 +433,12 @@ def _cmd_bench_bandwidth(args: argparse.Namespace) -> int:
     if nbytes < 1:
         args.parser.error(f"size는 1 바이트 이상이어야 한다(받은 것: {nbytes})")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
-    table = bandwidth_table(nbytes, warmup=args.warmup, repeat=repeat, threads=args.threads)
+    table = trials.run_trials(
+        args.parser, args.trials,
+        lambda: bandwidth_table(
+            nbytes, warmup=args.warmup, repeat=repeat, threads=args.threads,
+        ),
+    )
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -438,9 +454,12 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     if not args.sweep:
         # 스윕이 아니면 그 모드의 가장 큰 변 한 개만 돌린다.
         sides = [sweep_sides(llc["size_bytes"], mode=args.size_mode)[-1]]
-    table = gemm_sweep_table(
-        llc["size_bytes"], mode=args.size_mode, quick=args.quick,
-        warmup=args.warmup, repeat=repeat, sides=sides, m=args.m, threads=args.threads,
+    table = trials.run_trials(
+        args.parser, args.trials,
+        lambda: gemm_sweep_table(
+            llc["size_bytes"], mode=args.size_mode, quick=args.quick,
+            warmup=args.warmup, repeat=repeat, sides=sides, m=args.m, threads=args.threads,
+        ),
     )
     _emit_table(args.parser, table, args.table_out)
     return 0
@@ -450,9 +469,12 @@ def _cmd_bench_structured(args: argparse.Namespace) -> int:
     """mie bench structured: 제약 유무별 TPOT 표(ch14-tpot-overhead-… 레코드)."""
     from bench.run_ch14_structured import tpot_table
 
-    table = tpot_table(
-        trace_path=args.trace, limit=args.limit,
-        max_new_tokens=args.max_new_tokens, regex=args.regex, threads=args.threads,
+    table = trials.run_trials(
+        args.parser, args.trials,
+        lambda: tpot_table(
+            trace_path=args.trace, limit=args.limit,
+            max_new_tokens=args.max_new_tokens, regex=args.regex, threads=args.threads,
+        ),
     )
     _emit_table(args.parser, table, args.table_out)
     return 0
@@ -468,7 +490,10 @@ def _cmd_bench_ablation(args: argparse.Namespace) -> int:
 def _cmd_bench_warmup(args: argparse.Namespace) -> int:
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
-    table = warmup_table(warmup=0, repeat=repeat, threads=args.threads)
+    table = trials.run_trials(
+        args.parser, args.trials,
+        lambda: warmup_table(warmup=0, repeat=repeat, threads=args.threads),
+    )
     _emit_table(args.parser, table, args.table_out)
     return 0
 
@@ -509,16 +534,19 @@ def _cmd_bench_phases(args: argparse.Namespace) -> int:
     try:
         prompt_lens = parse_positive_int_list(args.prompt_lens, option="--prompt-lens")
         batches = parse_positive_int_list(args.batch, option="--batch")
-        table = run_phases(
-            args.model,
-            prompt_lens=prompt_lens,
-            batches=batches,
-            max_new_tokens=args.max_new_tokens,
-            repeat=args.repeat,
-            warmup=args.warmup,
-            dtype=args.dtype,
-            device=args.device,
-            threads=args.threads,
+        table = trials.run_trials(
+            args.parser, args.trials,
+            lambda: run_phases(
+                args.model,
+                prompt_lens=prompt_lens,
+                batches=batches,
+                max_new_tokens=args.max_new_tokens,
+                repeat=args.repeat,
+                warmup=args.warmup,
+                dtype=args.dtype,
+                device=args.device,
+                threads=args.threads,
+            ),
         )
     except (OSError, ValueError, KeyError) as exc:
         args.parser.error(str(exc))
@@ -1602,6 +1630,12 @@ def _parse_byte_size(value: str) -> int:
     return int(amount)
 
 
+_CH09_FIXED_CLOCK_COLUMNS = frozenset({
+    "iterations", "max_concurrency", "preemptions", "reserved", "internal",
+    "external", "paged_internal",
+})
+
+
 def _cmd_serve_ch09(args: argparse.Namespace) -> int:
     with pinned_threads(args.threads):
         return _cmd_serve_ch09_impl(args)
@@ -1633,6 +1667,8 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
             args.parser.error("--step-latency는 --table-out과 함께 써야 한다")
         if args.warmup < 0 or args.repeat < 1:
             args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 한다")
+        if args.step_cost_ns is not None:
+            args.parser.error("--step-cost-ns는 --step-latency와 함께 쓸 수 없다")
     elif len(block_sizes) != 1:
         args.parser.error("여러 --block-size는 --step-latency와 함께만 쓸 수 있다")
     if args.table_out is not None:
@@ -1665,6 +1701,8 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
     except Exception as error:
         args.parser.error(f"모델을 읽을 수 없다: {error}")
     meta = thread_metadata(args.threads)
+    if args.step_cost_ns is not None:
+        meta["step_cost_ns"] = args.step_cost_ns
     per_token = kv_bytes_per_token(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
@@ -1721,15 +1759,47 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
         }
         _emit_table(args.parser, table, args.table_out)
         return 0
-    scheduler = ContinuousScheduler(
-        max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
-        block_size=block_sizes[0], kv=args.kv,
-    )
-    try:
-        result = replay_offline(
-            model, requests, scheduler, kv=args.kv,
+    def fresh_requests():
+        return [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in document["requests"]
+        ]
+
+    def fresh_scheduler():
+        return ContinuousScheduler(
+            max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
+            block_size=block_sizes[0], kv=args.kv,
+        )
+
+    def run_summary_replay(request_objects, scheduler, step_cost_ns=None):
+        return replay_offline(
+            model, request_objects, scheduler, step_cost_ns=step_cost_ns, kv=args.kv,
             block_size=block_sizes[0], kv_budget=budget,
         )
+
+    try:
+        if args.step_cost_ns is None:
+            result = run_summary_replay(requests, fresh_scheduler())
+        else:
+            # The fixed clock determines only schedule shape.  Repeat the
+            # replay with fresh mutable state so real latencies never inherit
+            # the virtual clock or the fixed replay's request/scheduler state.
+            fixed_result = run_summary_replay(
+                fresh_requests(), fresh_scheduler(), args.step_cost_ns,
+            )
+            real_result = run_summary_replay(fresh_requests(), fresh_scheduler())
+            summary = dict(real_result["summary"])
+            for key in _CH09_FIXED_CLOCK_COLUMNS:
+                summary[key] = fixed_result["summary"][key]
+            result = dict(real_result)
+            result["summary"] = summary
+            meta["clock_by_column"] = {
+                key: "fixed" if key in _CH09_FIXED_CLOCK_COLUMNS else "real"
+                for key in summary
+            }
     except (TypeError, ValueError, RuntimeError) as error:
         args.parser.error(str(error))
 
@@ -2155,6 +2225,15 @@ def _cmd_serve_ch08_impl(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.offline == args.http:
         args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
+    if args.step_cost_ns is not None:
+        if not args.offline or args.scheduler is not None or args.max_batch is not None:
+            args.parser.error("--step-cost-ns는 ch09 offline 요약 replay에서만 쓸 수 있다")
+        if args.step_latency:
+            args.parser.error("--step-cost-ns는 --step-latency와 함께 쓸 수 없다")
+        if args.kv_budget is None and args.block_size is None:
+            args.parser.error("--step-cost-ns는 ch09 KV 예산 또는 블록 크기와 함께 써야 한다")
+        if args.step_cost_ns <= 0:
+            args.parser.error("--step-cost-ns는 1 이상이어야 한다")
     if args.offline:
         # HTTP는 플래그를 명시하지 않은 기본 ch16 경로를 유지하고, offline만 기존 paged 기본값을 복원한다.
         if args.kv is None:
@@ -2316,7 +2395,10 @@ def _cmd_bench_attn_memory(args: argparse.Namespace) -> int:
             raise ValueError(f"--impl은 naive,tiled 목록이어야 한다: {args.impl!r}")
         if args.block < 1:
             raise ValueError(f"--block은 1 이상이어야 한다: {args.block}")
-        table = attention_memory_table(seqs, impls, block=args.block, threads=args.threads)
+        table = trials.run_trials(
+            args.parser, args.trials,
+            lambda: attention_memory_table(seqs, impls, block=args.block, threads=args.threads),
+        )
     except (TypeError, ValueError) as error:
         args.parser.error(str(error))
     _emit_table(args.parser, table, args.table_out)
@@ -2345,6 +2427,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("env", help="실험 환경 정보를 JSON으로 출력한다", allow_abbrev=False)
     p.set_defaults(func=_cmd_env, parser=p)
+
+    p = sub.add_parser("llc-size", help="LLC 바이트 수를 JSON value로 출력한다", allow_abbrev=False)
+    p.set_defaults(func=_cmd_llc_size, parser=p)
 
     p = sub.add_parser("kv-bytes", help="KV 캐시 바이트 수를 정수로 출력한다", allow_abbrev=False)
     p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)을 읽어 쓴다")
@@ -2377,6 +2462,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_bandwidth, parser=p)
 
     p = bench_sub.add_parser("gemm", help="GEMM 성능을 측정한다", allow_abbrev=False)
@@ -2393,6 +2479,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_gemm, parser=p)
 
     p = bench_sub.add_parser("warmup", help="반복별 지연으로 워밍업 효과를 본다", allow_abbrev=False)
@@ -2401,6 +2488,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_warmup, parser=p)
 
     p = bench_sub.add_parser("roofline", help="Roofline 모델: 능선점(π/β)과 M=1 연산 강도", allow_abbrev=False)
@@ -2428,6 +2516,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_phases, parser=p)
 
     p = sub.add_parser("cost", help="모델 단계 비용을 계산한다", allow_abbrev=False)
@@ -2468,6 +2557,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_structured, parser=p)
 
     p = bench_sub.add_parser("ablation", help="ch12 누적·제거 기여도 실험을 돌린다", allow_abbrev=False)
@@ -2488,6 +2578,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--num-blocks", type=int, default=None)
     p.add_argument("--table-out", default=None,
                    help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_ablation, parser=p)
 
     p = sub.add_parser("tokenize", help="텍스트의 토큰 수와 id 목록을 출력한다", allow_abbrev=False)
@@ -2671,6 +2762,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="paged 블록의 토큰 수. ch09의 --step-latency에서는 반복할 수 있다")
     p.add_argument("--kv-budget", default=None,
                    help="ch09 KV 예산(예: 1B, 1KiB, 256MiB)")
+    p.add_argument("--step-cost-ns", type=int, default=None,
+                   help="ch09 요약 replay의 고정 가상 step 비용(ns). 실제 지연 측정에는 쓰지 않는다")
     p.add_argument("--step-latency", action="store_true",
                    help="ch09 블록 크기별 생성 위치의 실측 단계 지연 표")
     p.add_argument("--warmup", type=int, default=0,
@@ -2685,6 +2778,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="장치. offline 기본 cpu, HTTP는 --dtype와 함께 지정")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_serve, parser=p)
 
     p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
@@ -2721,6 +2815,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_attn_memory, parser=p)
 
     p = cost_sub.add_parser("attn-io", help="ch06 HBM 접근량 모델을 계산한다", allow_abbrev=False)
@@ -2819,8 +2914,10 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
             pass
         finally:
             httpd.shutdown()
-            httpd.server_close()
-            serving.shutdown()
+            try:
+                serving.shutdown()
+            finally:
+                httpd.server_close()
         meta = thread_metadata(args.threads)
     print(json.dumps({"meta": meta}, ensure_ascii=False))
     return 0
@@ -2861,7 +2958,8 @@ def _validate_ch15_args(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    original_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(original_argv)
     if args.command in ("eval", "generate"):
         _validate_ch15_args(args)
     if args.command == "generate":
@@ -2902,6 +3000,8 @@ def main(argv: list[str] | None = None) -> int:
             compile_fsm(args.regex)
         except FSMError as e:
             args.parser.error(f"--regex를 FSM으로 만들 수 없다: {e}")
+    if args.command == "serve" and args.trials != 1:
+        return trials.run_command(main, original_argv, args, args.parser)
     return args.func(args)
 
 

@@ -1,0 +1,276 @@
+"""F178 command repetition and output contract tests (GPU-free)."""
+
+import json
+import shlex
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _records():
+    with (ROOT / "bench" / "records.toml").open("rb") as stream:
+        return {row["id"]: row for row in tomllib.load(stream)["record"]}
+
+
+def test_f178_trials_use_cell_medians_and_sidecar_stats(monkeypatch, tmp_path):
+    from mie import cli
+
+    tables = iter([
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 10]], "meta": {"threads": 4}},
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 20]], "meta": {"threads": 4}},
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 30]], "meta": {"threads": 4}},
+    ])
+    monkeypatch.setattr(cli, "bandwidth_table", lambda *args, **kwargs: next(tables))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert cli.main([
+        "bench", "bandwidth", "--size", "1", "--repeat", "10",
+        "--trials", "3", "--table-out", "trials.json",
+    ]) == 0
+
+    document = json.loads((tmp_path / "trials.json").read_text(encoding="utf-8"))
+    assert set(document) == {"columns", "rows"}
+    assert document["rows"] == [["x", 20]]
+    meta = json.loads((tmp_path / "trials.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["threads"] == 4
+    assert meta["trials"]["n"] == 3
+    assert meta["trials"]["min"] == 10
+    assert meta["trials"]["max"] == 30
+
+
+def test_f178_gemm_trials_use_medians_and_sidecar(monkeypatch, tmp_path):
+    from bench import sysinfo
+    from mie import cli
+
+    tables = iter([
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 10]], "meta": {"threads": 4}},
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 20]], "meta": {"threads": 4}},
+        {"columns": [{"name": "label"}, {"name": "value"}],
+         "rows": [["x", 30]], "meta": {"threads": 4}},
+    ])
+    monkeypatch.setattr(sysinfo, "read_llc", lambda root: ({"size_bytes": 1024}, None))
+    monkeypatch.setattr(cli, "gemm_sweep_table", lambda *args, **kwargs: next(tables))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert cli.main([
+        "bench", "gemm", "--sweep", "--trials", "3", "--table-out", "gemm.json",
+    ]) == 0
+
+    document = json.loads((tmp_path / "gemm.json").read_text(encoding="utf-8"))
+    assert document["rows"] == [["x", 20]]
+    meta = json.loads((tmp_path / "gemm.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["trials"]["n"] == 3
+    assert meta["trials"]["min"] == 10
+    assert meta["trials"]["max"] == 30
+
+
+def test_f178_trial_record_commands_cover_measured_targets_only():
+    with (ROOT / "bench" / "records.toml").open("rb") as stream:
+        records = {row["id"]: row for row in tomllib.load(stream)["record"]}
+
+    trial_ids = {
+        "ch03-copy-bw-cpu",
+        "ch03-gemm-sweep-llc-cpu",
+        "ch03-gemv-resident-cpu",
+        "ch03-gemv-llc-cpu",
+        "ch03-gemm-peak-cpu",
+        "ch03-warmup-effect-cpu",
+        "ch05-tpot-vs-batch-smollm2-135m-cpu",
+        "ch05-throughput-vs-batch-smollm2-135m-cpu",
+        "ch06-peak-mem-naive-cpu",
+        "ch06-peak-mem-tiled-cpu",
+        "ch06-time-naive-vs-tiled-cpu",
+        "ch06-sdpa-backend-time-gpu",
+        "ch06-sdpa-backend-mem-gpu",
+        "ch08-throughput-static-vs-cont-smollm2-135m-cpu",
+        "ch08-latency-pctl-static-vs-cont-smollm2-135m-cpu",
+        "ch08-variance-sweep-smollm2-135m-cpu",
+        "ch09-step-latency-vs-blocksize-smollm2-135m-cpu",
+        "ch09-serving-paged-qwen3-8b-gpu",
+        "ch09-max-concurrency-smollm2-135m-cpu",
+        "ch09-waste-vs-blocksize-cpu",
+        "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu",
+        "ch11-speedup-smollm2-360m-135m-cpu",
+        "ch11-speedup-vs-batch-qwen3-8b-gpu",
+        "ch12-ablation-smollm2-135m-chat-cpu",
+        "ch12-ablation-smollm2-135m-sharedprefix-cpu",
+        "ch12-ablation-smollm2-135m-longdoc-cpu",
+        "ch12-stage-time-smollm2-135m-cpu",
+        "ch12-ablation-qwen3-8b-chat-gpu",
+        "ch12-ablation-qwen3-8b-sharedprefix-gpu",
+        "ch12-ablation-qwen3-8b-longdoc-gpu",
+        "ch12-vs-vllm-qwen3-8b-gpu",
+        "ch13-decode-step-smollm2-135m-cpu",
+        "ch14-index-build-time-smollm2-135m-cpu",
+        "ch14-tpot-overhead-smollm2-135m-cpu",
+        "ch16-metrics-overhead-smollm2-135m-cpu",
+        "ch16-saturation-sweep-smollm2-135m-cpu",
+    }
+    for record_id in sorted(trial_ids):
+        argv = shlex.split(records[record_id]["command"])
+        assert "--trials" in argv, record_id
+        assert int(argv[argv.index("--trials") + 1]) >= 5, record_id
+
+    computed_ids = {
+        "ch03-ridge-point-cpu",
+        "ch03-gemv-intensity-model",
+        "ch07-plan-vs-actual-qwen3-8b-gpu",
+        "ch08-static-waste-model",
+        "ch09-waste-contig-vs-paged-model",
+        "ch10-hit-rate-model",
+        "ch11-expected-tokens-model",
+        "ch12-amdahl-smollm2-135m-cpu",
+    }
+    for record_id in sorted(computed_ids):
+        assert "--trials" not in shlex.split(records[record_id]["command"]), record_id
+
+    non_timing_ids = {
+        "ch03-llc-size-cpu",
+        "ch07-rss-breakdown-smollm2-135m-cpu",
+    }
+    for record_id in sorted(non_timing_ids):
+        assert "--trials" not in shlex.split(records[record_id]["command"]), record_id
+
+
+CH03_TABLE_RECORD_IDS = [
+    "ch03-copy-bw-cpu",
+    "ch03-gemm-sweep-llc-cpu",
+    "ch03-gemv-resident-cpu",
+    "ch03-gemv-llc-cpu",
+    "ch03-gemm-peak-cpu",
+    "ch03-warmup-effect-cpu",
+]
+
+
+@pytest.mark.parametrize("record_id", CH03_TABLE_RECORD_IDS)
+def test_f178_ch03_tables_keep_meta_in_sidecar(monkeypatch, tmp_path, record_id):
+    from bench import sysinfo
+    from mie import cli
+
+    record = _records()[record_id]
+    columns = record["columns"]
+
+    def fake_table(*args, **kwargs):
+        return {
+            "columns": [{"name": name} for name in columns],
+            "rows": [[10 for _ in columns]],
+            "meta": {"threads": 4},
+        }
+
+    monkeypatch.setattr(cli, "bandwidth_table", fake_table)
+    monkeypatch.setattr(cli, "warmup_table", fake_table)
+    monkeypatch.setattr(cli, "gemm_sweep_table", fake_table)
+    monkeypatch.setattr(
+        sysinfo, "read_llc", lambda root: ({"size_bytes": 1024}, None),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    argv = shlex.split(record["command"])
+    assert argv[0] == "mie"
+    assert cli.main(argv[1:]) == 0
+
+    output_name = argv[argv.index("--table-out") + 1]
+    document = json.loads((tmp_path / output_name).read_text(encoding="utf-8"))
+    assert set(document) == {"columns", "rows"}
+    assert [column["name"] for column in document["columns"]] == columns
+    sidecar = tmp_path / (output_name + ".meta.json")
+    assert sidecar.is_file()
+    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert meta["threads"] == 4
+    assert meta["trials"]["n"] == 5
+
+
+def test_f178_ch03_ridge_point_stdout_contract(capsys):
+    from mie import cli
+
+    record = _records()["ch03-ridge-point-cpu"]
+    argv = shlex.split(record["command"])
+    argv[argv.index("--peak-gflops") + 1] = "100"
+    argv[argv.index("--bandwidth-gbps") + 1] = "50"
+    assert argv[0] == "mie"
+
+    assert cli.main(argv[1:]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert json.loads(lines[-1]) == {"value": 2.0, "unit": "FLOP/byte"}
+
+
+def test_f178_ch03_llc_size_record_emits_one_value(monkeypatch, capsys):
+    from bench import sysinfo
+    from mie import cli
+
+    record = _records()["ch03-llc-size-cpu"]
+    monkeypatch.setattr(
+        sysinfo, "read_llc", lambda root: ({"size_bytes": 123456}, None),
+    )
+    argv = shlex.split(record["command"])
+    assert argv[0] == "mie"
+
+    assert cli.main(argv[1:]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert json.loads(lines[-1]) == {"value": 123456}
+
+
+def test_f178_env_redacts_actual_cpu_model(monkeypatch, capsys):
+    from bench import sysinfo
+    from mie import cli
+
+    actual_model = "Example CPU @ 3.0GHz"
+    monkeypatch.setattr(
+        sysinfo, "collect", lambda: {"cpu": {"model": actual_model}},
+    )
+
+    assert cli.main(["env"]) == 0
+    captured = capsys.readouterr()
+    assert actual_model not in captured.out
+    assert json.loads(captured.out)["cpu"]["model"] == "x86_64 server CPU"
+
+
+def test_f178_ch11_gpu_record_emits_speedup_value(monkeypatch, capsys):
+    import bench.run_ch11_spec as runner
+    import mie.kv.contiguous as contiguous
+    import mie.spec.spec_engine as spec_engine
+
+    class Tokenizer:
+        eos_id = 0
+
+        def encode(self, text):
+            return [1]
+
+    tokenizer = Tokenizer()
+    model = SimpleNamespace(cfg=SimpleNamespace(vocab_size=1))
+    monkeypatch.setattr(
+        runner, "_load_pair",
+        lambda *args: (model, model.cfg, tokenizer, model, tokenizer),
+    )
+    monkeypatch.setattr(
+        runner, "_baseline_run", lambda *args, **kwargs: (8, 1_000_000_000),
+    )
+    monkeypatch.setattr(
+        spec_engine, "spec_generate",
+        lambda *args, **kwargs: SimpleNamespace(
+            tokens_per_s=16.0, acceptance=0.5, tokens_per_verify=4,
+        ),
+    )
+    monkeypatch.setattr(contiguous, "ContiguousKVCache", lambda *args, **kwargs: object())
+
+    record = _records()["ch11-speedup-vs-batch-qwen3-8b-gpu"]
+    argv = shlex.split(record["command"])
+    assert argv[:2] == ["python", "bench/run_ch11_spec.py"]
+    assert argv[argv.index("--main") + 1] == "speedup"
+    argv[argv.index("--device") + 1] = "cpu"
+    argv[argv.index("--trials") + 1] = "1"
+
+    assert runner.main(argv[2:]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert json.loads(lines[-1]) == {"value": 2.0}

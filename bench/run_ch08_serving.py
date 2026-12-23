@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from sim.batching import (
     LENGTH_DISTS,
@@ -35,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     p.add_argument("--table-out", default=None,
                    help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    trials.add_argument(p)
     return p
 
 
@@ -200,6 +202,8 @@ def _serving_table(args):
 def main(argv=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     if args.rate <= 0:
         print(f"오류: --rate는 양수여야 하다(받은 것: {args.rate})", file=sys.stderr)
         return 2

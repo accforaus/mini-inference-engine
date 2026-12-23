@@ -21,6 +21,7 @@ from numbers import Real
 import sys
 import time
 
+from bench import trials
 from bench.run_ch12_ablation import cumulative_configs
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.prompts import FIXED_PROMPT
@@ -371,7 +372,10 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     for option, value in (
         ("--max-new-tokens", args.output_len),
         ("--repeats", args.repeats),

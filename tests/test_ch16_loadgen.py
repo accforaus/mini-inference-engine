@@ -421,3 +421,45 @@ class TestSaturationSweep:
         assert rows[0]["threads"] == 2
         assert rows[0]["thread_env"]["OMP_NUM_THREADS"] == "2"
         assert set(rows[0]["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
+
+    def test_run_sweep_closes_server_when_serving_shutdown_times_out(self, tmp_path, monkeypatch):
+        import bench.run_ch16_saturation as saturation
+        from types import SimpleNamespace
+
+        trace = _write_trace(tmp_path / "t.jsonl", 1, rate=2.0)
+        events = []
+
+        class FakeServing:
+            def __init__(self, engine, metrics_enabled=True):
+                self.kv_gauge = SimpleNamespace(value=0.0)
+                self.queue_gauge = SimpleNamespace(value=0)
+                self.preemptions = SimpleNamespace(value=0)
+                self.ttft = SimpleNamespace(
+                    bounds=[], total=0, bucket_counts=lambda: [],
+                )
+
+            def shutdown(self):
+                events.append("serving.shutdown")
+                raise TimeoutError("timeout")
+
+        class FakeServer:
+            server_address = ("127.0.0.1", 12345)
+
+            def serve_forever(self):
+                pass
+
+            def shutdown(self):
+                events.append("httpd.shutdown")
+
+            def server_close(self):
+                events.append("httpd.server_close")
+
+        monkeypatch.setattr(saturation, "ServingEngine", FakeServing)
+        monkeypatch.setattr(saturation, "make_server", lambda serving, host, port: FakeServer())
+        monkeypatch.setattr(loadgen, "replay", lambda requests, url: ([], 0.01))
+
+        with pytest.raises(TimeoutError, match="timeout"):
+            run_sweep(trace, [2.0], engine_factory=lambda: object())
+
+        assert events.index("httpd.shutdown") < events.index("serving.shutdown")
+        assert events.index("serving.shutdown") < events.index("httpd.server_close")

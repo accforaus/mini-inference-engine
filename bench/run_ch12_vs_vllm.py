@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie import report
 
@@ -66,6 +67,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-num-batched-tokens", type=int, default=256)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--dry-run", action="store_true", help="validate and print commands without a GPU")
+    trials.add_argument(parser)
     return parser
 
 
@@ -462,6 +464,8 @@ def _free_port() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     try:
         version, repository_tag, digest, revision, mie, vllm = _validate_args(args, parser)
         if args.dry_run:

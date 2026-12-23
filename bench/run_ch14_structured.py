@@ -19,6 +19,7 @@ from pathlib import Path
 
 import torch
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.constrained_decoding import (
     apply_mask,
@@ -278,7 +279,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="--index-build --json과 함께 첫 행의 이 열 값을 value로 출력한다")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     if args.main is not None and (not args.index_build or not args.json):
         parser.error("--main은 --index-build --json과 함께만 쓸 수 있다")
 

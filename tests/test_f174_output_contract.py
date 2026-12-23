@@ -189,7 +189,7 @@ def test_f174_q5_overhead_record_has_no_url_placeholder():
     command = _records()["ch16-metrics-overhead-smollm2-135m-cpu"]["command"]
     assert command == (
         "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl "
-        "--table-out ch16_overhead.json"
+        "--trials 5 --table-out ch16_overhead.json"
     )
     assert "<url>" not in command
     assert "thread_env" not in _records()["ch16-metrics-overhead-smollm2-135m-cpu"]["columns"]

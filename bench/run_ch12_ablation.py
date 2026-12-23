@@ -18,7 +18,9 @@ from numbers import Real
 import sys
 import time
 from pathlib import Path
+from statistics import median
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 
 
@@ -93,6 +95,61 @@ def removal_pairs(steps=STEP_NAMES):
         (steps[index], configs[index], configs[index - 1])
         for index in range(len(configs) - 1, 0, -1)
     ]
+
+
+def _median_measurements(samples) -> dict:
+    """Median each raw metric before deriving any contribution column."""
+    if not samples:
+        raise ValueError("원 지표 표본이 비어 있다")
+    return {
+        metric: median([sample[metric] for sample in samples])
+        for metric in METRICS
+    }
+
+
+def _trial_statistics(tables) -> dict:
+    """Record trial ranges without taking a second median of derived cells."""
+    names = [column["name"] for column in tables[0]["columns"]]
+    cells = []
+    all_numeric = []
+    for row_index, _first_row in enumerate(tables[0]["rows"]):
+        for column_index, name in enumerate(names):
+            values = [
+                table["rows"][row_index][column_index] for table in tables
+            ]
+            numeric = [
+                isinstance(value, Real) and not isinstance(value, bool)
+                for value in values
+            ]
+            if not any(numeric):
+                continue
+            if not all(numeric):
+                raise ValueError(f"trial {name!r} 칸의 타입이 섞여 있다")
+            numbers = [float(value) for value in values]
+            cells.append({
+                "row": row_index,
+                "column": name,
+                "n": len(numbers),
+                "min": min(numbers),
+                "max": max(numbers),
+            })
+            all_numeric.extend(numbers)
+    return {
+        "n": len(tables),
+        "min": min(all_numeric) if all_numeric else None,
+        "max": max(all_numeric) if all_numeric else None,
+        "cells": cells,
+    }
+
+
+def _removal_measurements(cumulative, removal_cache, steps):
+    """Assemble before/after maps from separately measured removal configurations."""
+    before = {steps[0]: cumulative[steps[0]]}
+    after = {steps[0]: cumulative[steps[0]]}
+    for step, before_config, after_config in removal_pairs(steps):
+        before[step] = removal_cache[before_config[2]]
+        after[step] = removal_cache[after_config[2]]
+    return before, after
 
 
 def _value(measurement, metric: str):
@@ -371,41 +428,61 @@ def run_ablation(
     block_size: int = 16,
     num_blocks: int | None = None,
     device: str = "cpu",
+    trials: int = 1,
 ) -> dict:
-    """Run both experiment directions and return the record table."""
+    """Run both experiment directions and return the record table.
+
+    Each configuration is sampled ``trials`` times.  Raw metrics are medianed
+    first, and only then are cumulative and removal contributions calculated.
+    """
+    if isinstance(trials, bool) or not isinstance(trials, int) or trials < 1:
+        raise ValueError(f"trials는 1 이상의 정수여야 한다(받은 것: {trials!r})")
     steps = _validate_steps(steps)
     rows = _trace_rows(trace, limit)
     if num_blocks is None:
         num_blocks = _required_num_blocks(rows, block_size)
     configs = cumulative_configs(steps)
-    cumulative = {}
+    cumulative_samples = {}
     for step, flags, _combo in configs:
-        cumulative[step] = measure_configuration(
-            model, cfg, rows, flags, max_batch=max_batch,
-            token_budget=token_budget, block_size=block_size,
-            num_blocks=num_blocks, device=device,
-        )
-
-    # Re-measure the reverse sequence separately.  The cache is local to this
-    # direction, so a removal pair never silently reuses a cumulative timing.
-    removal_cache = {}
-
-    def measure_removal(config):
-        _step, flags, combo = config
-        if combo not in removal_cache:
-            removal_cache[combo] = measure_configuration(
+        cumulative_samples[step] = [
+            measure_configuration(
                 model, cfg, rows, flags, max_batch=max_batch,
                 token_budget=token_budget, block_size=block_size,
                 num_blocks=num_blocks, device=device,
             )
-        return removal_cache[combo]
+            for _ in range(trials)
+        ]
 
-    before = {steps[0]: cumulative[steps[0]]}
-    after = {steps[0]: cumulative[steps[0]]}
-    for step, before_config, after_config in removal_pairs(steps):
-        before[step] = measure_removal(before_config)
-        after[step] = measure_removal(after_config)
+    # Re-measure the reverse sequence separately.  The cache is local to this
+    # direction, so a removal pair never silently reuses a cumulative timing.
+    removal_samples = {}
 
+    def measure_removal(config):
+        _step, flags, combo = config
+        if combo not in removal_samples:
+            removal_samples[combo] = [
+                measure_configuration(
+                    model, cfg, rows, flags, max_batch=max_batch,
+                    token_budget=token_budget, block_size=block_size,
+                    num_blocks=num_blocks, device=device,
+                )
+                for _ in range(trials)
+            ]
+        return removal_samples[combo]
+
+    for _step, before_config, after_config in removal_pairs(steps):
+        measure_removal(before_config)
+        measure_removal(after_config)
+
+    cumulative = {
+        step: _median_measurements(samples)
+        for step, samples in cumulative_samples.items()
+    }
+    removal_cache = {
+        combo: _median_measurements(samples)
+        for combo, samples in removal_samples.items()
+    }
+    before, after = _removal_measurements(cumulative, removal_cache, steps)
     table = build_ablation_table(cumulative, before, after, steps)
     table["meta"] = {
         "steps": list(steps),
@@ -415,6 +492,24 @@ def run_ablation(
         "block_size": block_size,
         "max_batch": max_batch,
     }
+    if trials > 1:
+        trial_tables = []
+        for trial_index in range(trials):
+            cumulative_trial = {
+                step: samples[trial_index]
+                for step, samples in cumulative_samples.items()
+            }
+            removal_trial = {
+                combo: samples[trial_index]
+                for combo, samples in removal_samples.items()
+            }
+            before_trial, after_trial = _removal_measurements(
+                cumulative_trial, removal_trial, steps,
+            )
+            trial_tables.append(build_ablation_table(
+                cumulative_trial, before_trial, after_trial, steps,
+            ))
+        table["meta"]["trials"] = _trial_statistics(trial_tables)
     return table
 
 
@@ -455,6 +550,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--block-size", type=int, default=16)
     parser.add_argument("--num-blocks", type=int, default=None)
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
+    trials.add_argument(parser)
     return parser
 
 
@@ -475,6 +571,8 @@ def run_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error(f"--limit는 1 이상이어야 하다: {args.limit}")
     if args.num_blocks is not None and args.num_blocks < 1:
         parser.error(f"--num-blocks는 1 이상이어야 하다: {args.num_blocks}")
+    if args.trials < 1:
+        parser.error(f"--trials는 1 이상이어야 한다(받은 것: {args.trials})")
     trace_path = Path(args.trace)
     if not trace_path.is_file():
         parser.error(f"--trace 파일을 찾을 수 없다: {trace_path}")
@@ -499,7 +597,7 @@ def run_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 model, cfg, trace, steps,
                 limit=args.limit, max_batch=args.max_batch,
                 token_budget=args.token_budget, block_size=args.block_size,
-                num_blocks=args.num_blocks, device=args.device,
+                num_blocks=args.num_blocks, device=args.device, trials=args.trials,
             )
             if args.device == "cuda":
                 table["meta"]["gpu"] = _gpu_metadata()

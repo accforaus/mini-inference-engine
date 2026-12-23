@@ -8,6 +8,7 @@ import tracemalloc
 
 import numpy as np
 
+from bench import trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.ref.numpy_attention import attention, attention_tiled
 
@@ -213,7 +214,10 @@ def main(argv=None) -> int:
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     parser.add_argument("--json", action="store_true")
+    trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.trials != 1:
+        return trials.run_command(main, argv, args, parser)
     try:
         seqs = [int(value) for value in _parse_list(args.seq, "--seq")]
         if args.device == "cuda":
