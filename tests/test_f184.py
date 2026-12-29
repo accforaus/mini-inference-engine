@@ -632,3 +632,127 @@ def test_cli_quick_m_sweep_and_gemv_compare_columns(monkeypatch, tmp_path):
     meta = json.loads((tmp_path / "g.json.meta.json").read_text(encoding="utf-8"))
     assert meta["llc_total_bytes"] == 4 * 1024 * 1024
     assert meta["llc_count"] == 1
+
+
+def test_m_sweep_applies_time_warmup_to_every_row(monkeypatch):
+    from bench import run_ch03_gemm as module
+    from mie.stats import summarize
+
+    calls = []
+    stats = summarize([1000] * 10)
+
+    def fake_measure(fn, **kwargs):
+        calls.append(kwargs)
+        callback = kwargs.get("on_warmup_complete")
+        if callback is not None:
+            callback(kwargs["warmup"] + len(calls))
+        return stats
+
+    monkeypatch.setattr(module, "gemm_callable", lambda *args, **kwargs: lambda: None)
+    monkeypatch.setattr(module.harness, "measure", fake_measure)
+    monkeypatch.setattr(module, "pinned_threads", lambda threads: contextlib.nullcontext())
+    monkeypatch.setattr(module, "thread_metadata", lambda threads: {"threads": threads})
+
+    table = module.gemm_m_sweep_table(
+        8 * 1024 * 1024, mode="resident", warmup=2, repeat=10,
+        min_warmup_s=0.2, threads=1,
+    )
+    assert len(calls) == len(table["rows"])
+    assert all(call["warmup"] == 2 for call in calls)
+    assert all(call["min_warmup_s"] == 0.2 for call in calls)
+    assert list(table["meta"]["warmup_calls"].values()) == list(
+        range(3, 3 + len(table["rows"]))
+    )
+    assert table["meta"]["min_warmup_s"] == 0.2
+
+
+def test_gemv_rotate_time_warmup_keeps_set_coverage(monkeypatch):
+    from bench import run_ch03_gemm as module
+
+    now = [0]
+    calls = []
+
+    def fake_callable(m, k, n, *, n_sets=1):
+        log = []
+        calls.append({"shape": (m, k, n), "n_sets": n_sets, "log": log})
+        state = [0]
+
+        def run():
+            log.append(state[0] % n_sets)
+            state[0] += 1
+            now[0] += 40_000_000
+
+        return run
+
+    monkeypatch.setattr(module, "gemm_callable", fake_callable)
+    monkeypatch.setattr(module.harness.time, "perf_counter_ns", lambda: now[0])
+    monkeypatch.setattr(module, "pinned_threads", lambda threads: contextlib.nullcontext())
+    monkeypatch.setattr(module, "thread_metadata", lambda threads: {"threads": threads})
+
+    table = module.gemv_compare_table(
+        8 * 1024 * 1024, llc_total_bytes=1024 * 1024,
+        warmup=1, repeat=10, min_warmup_s=0.1, threads=1,
+    )
+    rows = {row[0]: row for row in table["rows"]}
+    names = [column["name"] for column in table["columns"]]
+    rotate_sets = rows["rotate"][names.index("sets")]
+    assert rotate_sets == 2
+    rotate_log = calls[1]["log"]
+    assert rotate_log[:rotate_sets] == [0, 1]
+    assert len(rotate_log) == 3 + 10
+    last_seen = {}
+    for position, set_index in enumerate(rotate_log):
+        if position >= 3:
+            assert position - last_seen[set_index] == rotate_sets
+        last_seen[set_index] = position
+    assert table["meta"]["warmup_calls"] == {
+        "resident": 3, "rotate": 3, "call-only": 3,
+    }
+    assert table["meta"]["min_warmup_s"] == 0.1
+
+
+def test_warmup_time_table_fixed_rows_sleep_and_repeat(monkeypatch):
+    from bench import run_ch03_gemm as module
+    from mie.stats import summarize
+
+    events = []
+
+    def fake_callable(m, k, n, *, n_sets=1):
+        events.append(("create", m, k, n))
+        return lambda: None
+
+    def fake_sleep(seconds):
+        events.append(("sleep", seconds))
+
+    def fake_measure(fn, **kwargs):
+        events.append(("measure", kwargs))
+        callback = kwargs.get("on_warmup_complete")
+        if callback is not None:
+            callback(kwargs["warmup"] + 1)
+        return summarize([1000] * kwargs["repeat"])
+
+    monkeypatch.setattr(module, "gemm_callable", fake_callable)
+    monkeypatch.setattr(module, "m_sweep_shape", lambda *args, **kwargs: (8, 8))
+    monkeypatch.setattr(module.harness, "measure", fake_measure)
+    monkeypatch.setattr("time.sleep", fake_sleep)
+    monkeypatch.setattr(module, "pinned_threads", lambda threads: contextlib.nullcontext())
+    monkeypatch.setattr(module, "thread_metadata", lambda threads: {"threads": threads})
+
+    table = module.warmup_time_table(8 * 1024 * 1024, repeat=30, threads=1)
+    assert [column["name"] for column in table["columns"]] == [
+        "warmup_s", "warmup_calls", "median_us", "GFLOP/s",
+    ]
+    assert [row[0] for row in table["rows"]] == [0, 0.01, 0.03, 0.1, 0.3, 1, 2]
+    assert [row[1] for row in table["rows"]] == [0, 1, 1, 1, 1, 1, 1]
+    assert all(row[2] == 1.0 for row in table["rows"])
+    assert all(row[3] == 0.128 for row in table["rows"])
+    assert [event[0] for event in events] == ["create", "sleep", "measure"] * 7
+    assert [event[1] for event in events if event[0] == "sleep"] == [1.0] * 7
+    measure_events = [event[1] for event in events if event[0] == "measure"]
+    assert all(kwargs["repeat"] == 30 for kwargs in measure_events)
+    assert [kwargs.get("min_warmup_s", 0.0) for kwargs in measure_events] == [
+        0, 0.01, 0.03, 0.1, 0.3, 1, 2,
+    ]
+    assert table["meta"]["llc_bytes"] == 8 * 1024 * 1024
+    assert table["meta"]["K"] == 8 and table["meta"]["N"] == 8
+    assert table["meta"]["row_sleep_s"] == 1.0

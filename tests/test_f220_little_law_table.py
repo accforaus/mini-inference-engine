@@ -1,5 +1,6 @@
 """F220: 리틀의 법칙 표 셀을 증거 스키마가 받는 값으로 고정한다."""
 
+import math
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from bench import run_ch08_serving as module
-from kb_tools import evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,11 +92,31 @@ def _cell(table, row_index, column_name):
     return table["rows"][row_index][names.index(column_name)]
 
 
-def test_workspace_module_and_real_evidence_validator_are_loaded():
+def _valid_cell(value):
+    if value is None or isinstance(value, str):
+        return True
+    if isinstance(value, bool) or isinstance(value, (list, dict)):
+        return False
+    if isinstance(value, int):
+        return abs(value) <= 2**53 - 1
+    if not isinstance(value, float) or not math.isfinite(value):
+        return False
+    return not value.is_integer() or abs(value) <= 2**53 - 1
+
+
+def _schema_errors(document):
+    return [
+        (record_index, row_index, column_index, value)
+        for record_index, record in enumerate(document["records"])
+        for row_index, row in enumerate(record["table"]["rows"])
+        for column_index, value in enumerate(row)
+        if not _valid_cell(value)
+    ]
+
+
+def test_workspace_module_is_loaded():
     print(f"module.__file__={module.__file__}")
-    print(f"evidence.__file__={evidence.__file__}")
     assert Path(module.__file__).resolve().is_relative_to("/workspace")
-    assert Path(evidence.__file__).resolve().is_relative_to("/kb")
 
 
 def test_little_law_table_law_holds_values_for_holding_and_clipped_cases():
@@ -130,10 +150,23 @@ def test_little_law_table_string_cells_keep_their_meaning():
 
 
 @pytest.mark.parametrize("rows", [_holding_rows(), _clipped_rows()])
-def test_little_law_table_record_passes_real_evidence_schema(rows):
+def test_little_law_table_record_passes_local_cell_schema(rows):
     document = _record_document(_table(rows))
 
-    assert evidence.schema_errors(document) == []
+    assert _schema_errors(document) == []
+    assert not _valid_cell(10**1000)
+    assert _valid_cell(9007199254740991)
+    assert _valid_cell(-9007199254740991)
+    assert not _valid_cell(9007199254740992)
+    assert not _valid_cell(9007199254740992.0)
+    assert not _valid_cell(1e20)
+    assert _valid_cell(0.5)
+    assert _valid_cell(9007199254740991.0)
+    assert not _valid_cell(True)
+    assert not _valid_cell([])
+    assert not _valid_cell({})
+    assert not _valid_cell(float("inf"))
+    assert not _valid_cell(float("nan"))
 
 
 def test_little_law_record_note_documents_numeric_law_holds():

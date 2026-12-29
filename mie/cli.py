@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 import statistics
 import sys
@@ -21,6 +22,7 @@ from bench.run_ch03_gemm import (
     gemm_sweep_table,
     gemv_compare_table,
     sweep_sides,
+    warmup_time_table,
 )
 from mie import report
 from mie.config import ModelConfig
@@ -460,15 +462,32 @@ def _repeat_or_error(parser: argparse.ArgumentParser, repeat: int, quick: bool) 
     return repeat
 
 
+def _min_warmup_seconds(parser: argparse.ArgumentParser, value: float, quick: bool) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        parser.error(f"--min-warmup-seconds는 유한한 음이 아닌 숫자여야 한다(받은 것: {value!r})")
+    if not math.isfinite(value) or value < 0:
+        parser.error(f"--min-warmup-seconds는 유한한 음이 아닌 숫자여야 한다(받은 것: {value!r})")
+    return 0.05 if quick else value
+
+
+def _run_ch03_trials(parser, trial_count: int, measure):
+    """공통 trial 집계가 워밍업 meta도 병합한다."""
+    return trials.run_trials(parser, trial_count, measure)
+
+
 def _cmd_bench_bandwidth(args: argparse.Namespace) -> int:
     nbytes = COPY_BYTES_QUICK if args.quick else args.size
     if nbytes < 1:
         args.parser.error(f"size는 1 바이트 이상이어야 한다(받은 것: {nbytes})")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
-    table = trials.run_trials(
+    min_warmup_s = _min_warmup_seconds(args.parser, args.min_warmup_seconds, args.quick)
+    table = _run_ch03_trials(
         args.parser, args.trials,
         lambda: bandwidth_table(
             nbytes, warmup=args.warmup, repeat=repeat, threads=args.threads,
+            min_warmup_s=min_warmup_s,
         ),
     )
     _emit_table(args.parser, table, args.table_out)
@@ -484,6 +503,7 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     if llc is None:
         args.parser.error(f"LLC를 읽지 못했다: {reason}")
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
+    min_warmup_s = _min_warmup_seconds(args.parser, args.min_warmup_seconds, args.quick)
     if args.m is not None and args.m < 1:
         args.parser.error(f"--m은 1 이상이어야 하다(받은 것: {args.m})")
     if args.m_sweep or args.gemv_compare:
@@ -498,24 +518,24 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     if args.m_sweep:
         if args.size_mode not in ("resident", "llc"):
             args.parser.error("--m-sweep의 --size-mode는 resident 또는 llc여야 한다")
-        table = trials.run_trials(
+        table = _run_ch03_trials(
             args.parser, args.trials,
             lambda: gemm_m_sweep_table(
                 llc["size_bytes"], mode=args.size_mode, quick=args.quick,
                 warmup=args.warmup, repeat=repeat,
                 llc_total_bytes=llc_total_bytes, llc_count=llc_count,
-                threads=args.threads,
+                threads=args.threads, min_warmup_s=min_warmup_s,
             ),
         )
         _emit_table(args.parser, table, args.table_out)
         return 0
     if args.gemv_compare:
-        table = trials.run_trials(
+        table = _run_ch03_trials(
             args.parser, args.trials,
             lambda: gemv_compare_table(
                 llc["size_bytes"], warmup=args.warmup, repeat=repeat,
                 llc_total_bytes=llc_total_bytes, llc_count=llc_count,
-                threads=args.threads,
+                threads=args.threads, min_warmup_s=min_warmup_s,
             ),
         )
         _emit_table(args.parser, table, args.table_out)
@@ -524,11 +544,12 @@ def _cmd_bench_gemm(args: argparse.Namespace) -> int:
     if not args.sweep:
         # 스윕이 아니면 그 모드의 가장 큰 변 한 개만 돌린다.
         sides = [sweep_sides(llc["size_bytes"], mode=args.size_mode)[-1]]
-    table = trials.run_trials(
+    table = _run_ch03_trials(
         args.parser, args.trials,
         lambda: gemm_sweep_table(
             llc["size_bytes"], mode=args.size_mode, quick=args.quick,
             warmup=args.warmup, repeat=repeat, sides=sides, m=args.m, threads=args.threads,
+            min_warmup_s=min_warmup_s,
         ),
     )
     _emit_table(args.parser, table, args.table_out)
@@ -558,6 +579,18 @@ def _cmd_bench_ablation(args: argparse.Namespace) -> int:
 
 
 def _cmd_bench_warmup(args: argparse.Namespace) -> int:
+    if args.by_time:
+        llc, reason = sysinfo.read_llc(Path("/sys"))
+        if llc is None:
+            args.parser.error(f"LLC를 읽지 못했다: {reason}")
+        table = trials.run_trials(
+            args.parser, args.trials,
+            lambda: warmup_time_table(
+                llc["size_bytes"], repeat=30, threads=args.threads,
+            ),
+        )
+        _emit_table(args.parser, table, args.table_out)
+        return 0
     repeat = _repeat_or_error(args.parser, args.repeat, args.quick)
     # 워밍업 효과를 보려고 워밍업 호출은 표본에 섞지 않는다(warmup=0).
     table = trials.run_trials(
@@ -2510,9 +2543,13 @@ def _cmd_bench_attn_memory(args: argparse.Namespace) -> int:
             raise ValueError(f"--impl은 naive,tiled 목록이어야 한다: {args.impl!r}")
         if args.block < 1:
             raise ValueError(f"--block은 1 이상이어야 한다: {args.block}")
+        min_warmup_s = _min_warmup_seconds(args.parser, args.min_warmup_seconds, False)
         table = trials.run_trials(
             args.parser, args.trials,
-            lambda: attention_memory_table(seqs, impls, block=args.block, threads=args.threads),
+            lambda: attention_memory_table(
+                seqs, impls, block=args.block, threads=args.threads,
+                min_warmup_s=min_warmup_s,
+            ),
         )
     except (TypeError, ValueError) as error:
         args.parser.error(str(error))
@@ -2575,6 +2612,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--size", type=int, default=COPY_BYTES_DEFAULT, help="복사 크기(바이트)")
     p.add_argument("--warmup", type=int, default=3, help="측정 전에 버리는 호출 수")
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
+    p.add_argument("--min-warmup-seconds", type=float, default=1.0,
+                   help="행마다 최소 워밍업 시간(초, 기본값: 1.0; quick에서는 0.05)")
     p.add_argument("--quick", action="store_true", help="작은 크기와 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
@@ -2596,6 +2635,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="같은 모양의 resident·rotate GEMV 대조와 호출 부담(call-only) 행을 낸다")
     p.add_argument("--warmup", type=int, default=3, help="측정 전에 버리는 호출 수")
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수")
+    p.add_argument("--min-warmup-seconds", type=float, default=1.0,
+                   help="행마다 최소 워밍업 시간(초, 기본값: 1.0; quick에서는 0.05)")
     p.add_argument("--quick", action="store_true", help="작은 변과 적은 반복으로 돌린다(CI용)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
@@ -2606,6 +2647,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = bench_sub.add_parser("warmup", help="반복별 지연으로 워밍업 효과를 본다", allow_abbrev=False)
     p.add_argument("--repeat", type=int, default=30, help="측정 반복 수(행 수)")
     p.add_argument("--quick", action="store_true", help="반복을 줄인다(CI용)")
+    p.add_argument("--by-time", action="store_true",
+                   help="시간 조건별 워밍업을 각 행 30회 측정한다(quick·repeat 보정 적용 안 함)")
     p.add_argument("--table-out", help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
@@ -2941,6 +2984,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    p.add_argument("--min-warmup-seconds", type=float, default=1.0,
+                   help="조합마다 시간 측정 전에 적용할 최소 워밍업 시간(초, 기본값: 1.0)")
     trials.add_argument(p)
     p.set_defaults(func=_cmd_bench_attn_memory, parser=p)
 

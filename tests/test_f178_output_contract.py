@@ -88,6 +88,7 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
         "ch03-gemm-m-sweep-llc-cpu",
         "ch03-gemv-rotate-cpu",
         "ch03-warmup-effect-cpu",
+        "ch03-warmup-time-cpu",
         "ch05-tpot-vs-batch-smollm2-135m-cpu",
         "ch05-throughput-vs-batch-smollm2-135m-cpu",
         "ch06-peak-mem-naive-cpu",
@@ -160,6 +161,7 @@ CH03_TABLE_RECORD_IDS = [
     "ch03-gemm-m-sweep-llc-cpu",
     "ch03-gemv-rotate-cpu",
     "ch03-warmup-effect-cpu",
+    "ch03-warmup-time-cpu",
 ]
 
 
@@ -180,6 +182,7 @@ def test_f178_ch03_tables_keep_meta_in_sidecar(monkeypatch, tmp_path, record_id)
 
     monkeypatch.setattr(cli, "bandwidth_table", fake_table)
     monkeypatch.setattr(cli, "warmup_table", fake_table)
+    monkeypatch.setattr(cli, "warmup_time_table", fake_table, raising=False)
     monkeypatch.setattr(cli, "gemm_sweep_table", fake_table)
     monkeypatch.setattr(cli, "gemm_m_sweep_table", fake_table)
     monkeypatch.setattr(cli, "gemv_compare_table", fake_table)
@@ -200,6 +203,126 @@ def test_f178_ch03_tables_keep_meta_in_sidecar(monkeypatch, tmp_path, record_id)
     assert sidecar.is_file()
     meta = json.loads(sidecar.read_text(encoding="utf-8"))
     assert meta["threads"] == 4
+    assert meta["trials"]["n"] == 5
+
+
+def test_f222_ch03_trials_aggregate_warmup_meta(monkeypatch, tmp_path):
+    from bench import sysinfo
+    from mie import cli
+
+    counts = [
+        {"8": 3, "16": 5},
+        {"8": 9, "16": 7},
+        {"8": 5, "16": 11},
+        {"8": 7, "16": 13},
+        {"8": 11, "16": 15},
+    ]
+    tables = iter([
+        {
+            "columns": [{"name": "M"}, {"name": "GFLOP/s"}],
+            "rows": [[8, 10 + trial], [16, 20 + trial]],
+            "meta": {
+                "threads": 4,
+                "min_warmup_s": 0.2,
+                "warmup_calls": count,
+            },
+        }
+        for trial, count in enumerate(counts)
+    ])
+    monkeypatch.setattr(cli, "gemm_sweep_table", lambda *args, **kwargs: next(tables))
+    monkeypatch.setattr(sysinfo, "read_llc", lambda root: ({"size_bytes": 1024}, None))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert cli.main([
+        "bench", "gemm", "--sweep", "--trials", "5",
+        "--table-out", "gemm.json",
+    ]) == 0
+
+    document = json.loads((tmp_path / "gemm.json").read_text(encoding="utf-8"))
+    assert document["rows"] == [[8, 12], [16, 22]]
+    meta = json.loads((tmp_path / "gemm.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["warmup_calls"] == {"8": 7, "16": 11}
+    assert meta["min_warmup_s"] == 0.2
+    assert meta["threads"] == 4
+    assert meta["trials"]["n"] == 5
+
+
+def test_f222_bandwidth_trials_aggregate_scalar_warmup_meta(monkeypatch, tmp_path):
+    from mie import cli
+
+    counts = [3, 9, 5, 7, 11]
+    tables = iter([
+        {
+            "columns": [{"name": "bytes"}, {"name": "n"}, {"name": "median"}],
+            "rows": [[1, 10, 100 + 10 * trial]],
+            "meta": {"min_warmup_s": 0.1, "warmup_calls": count},
+        }
+        for trial, count in enumerate(counts)
+    ])
+    monkeypatch.setattr(cli, "bandwidth_table", lambda *args, **kwargs: next(tables))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert cli.main([
+        "bench", "bandwidth", "--size", "1", "--repeat", "10", "--trials", "5",
+        "--table-out", "bandwidth.json",
+    ]) == 0
+
+    document = json.loads((tmp_path / "bandwidth.json").read_text(encoding="utf-8"))
+    assert document["rows"] == [[1, 10, 120]]
+    meta = json.loads(
+        (tmp_path / "bandwidth.json.meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["warmup_calls"] == 7
+    assert meta["min_warmup_s"] == 0.1
+    assert meta["trials"]["n"] == 5
+
+
+def test_f222_by_time_trials_keep_row_identifiers_and_sidecar(monkeypatch, tmp_path):
+    from bench import sysinfo
+    from mie import cli
+
+    warmup_seconds = [0, 0.01, 0.03, 0.1, 0.3, 1, 2]
+    columns = [
+        {"name": "warmup_s"}, {"name": "warmup_calls"},
+        {"name": "median_us"}, {"name": "GFLOP/s"},
+    ]
+    tables = iter([
+        {
+            "columns": columns,
+            "rows": [
+                [
+                    warmup_s,
+                    0 if row_index == 0 else trial + row_index,
+                    100 + 10 * trial + row_index,
+                    1 + trial + row_index,
+                ]
+                for row_index, warmup_s in enumerate(warmup_seconds)
+            ],
+            "meta": {"K": 8, "N": 8, "row_sleep_s": 1.0},
+        }
+        for trial in range(5)
+    ])
+    monkeypatch.setattr(cli, "warmup_time_table", lambda *args, **kwargs: next(tables))
+    monkeypatch.setattr(sysinfo, "read_llc", lambda root: ({"size_bytes": 1024}, None))
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    assert cli.main([
+        "bench", "warmup", "--by-time", "--threads", "4", "--trials", "5",
+        "--table-out", "time.json",
+    ]) == 0
+
+    document = json.loads((tmp_path / "time.json").read_text(encoding="utf-8"))
+    assert [row[0] for row in document["rows"]] == warmup_seconds
+    assert [row[1] for row in document["rows"]] == [
+        0 if row_index == 0 else 2 + row_index
+        for row_index in range(len(warmup_seconds))
+    ]
+    assert [row[2] for row in document["rows"]] == [
+        120 + row_index for row_index in range(len(warmup_seconds))
+    ]
+    meta = json.loads((tmp_path / "time.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["K"] == 8 and meta["N"] == 8
+    assert meta["row_sleep_s"] == 1.0
     assert meta["trials"]["n"] == 5
 
 

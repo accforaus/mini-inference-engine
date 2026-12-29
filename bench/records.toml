@@ -149,7 +149,7 @@ kind = "measured"
 command = "mie bench bandwidth --threads 4 --trials 5 --table-out copy_bw.json"
 unit = "GB/s"
 columns = ["bytes", "n", "median", "GB/s", "traffic GB/s"]
-note = "GB/s는 복사 크기만 센 값(nbytes/median)이다. traffic GB/s는 STREAM copy 기준으로 읽기+쓰기(2×nbytes)를 센 값이며 쓰기 할당은 세지 않는다."
+note = "GB/s는 복사 크기만 센 값(nbytes/median)이다. traffic GB/s는 STREAM copy 기준으로 읽기+쓰기(2×nbytes)를 센 값이며 쓰기 할당은 세지 않는다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemm-sweep-llc-cpu"
@@ -157,7 +157,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --sweep --size-mode llc --trials 5 --table-out gemm_sweep_llc.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "llc 모드 목표는 가중치 ≥ 2×LLC인 가장 작은 정사각 변이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다."
+note = "llc 모드 목표는 가중치 ≥ 2×LLC인 가장 작은 정사각 변이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemv-resident-cpu"
@@ -165,7 +165,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --m 1 --size-mode resident --trials 5 --table-out gemv_resident.json"
 unit = "GB/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC보다 작은 변). 실효 대역폭은 GB/s 열 값이다."
+note = "대조 실험: M=1 GEMV, size-mode resident(A·B·C 버퍼 합계가 LLC보다 작은 변). 실효 대역폭은 GB/s 열 값이다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemv-llc-cpu"
@@ -173,7 +173,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --m 1 --size-mode llc --trials 5 --table-out gemv_llc.json"
 unit = "GB/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "H1: LLC에 들어가지 않는 M=1 GEMV의 실효 대역폭. size-mode llc는 가장 큰 변 한 개를 측정한다. 목표는 가중치 ≥ 2×LLC이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. LLC에 들어가지 않는 GEMV의 근거는 ch03-gemm-m-sweep-llc-cpu의 M=1 행을 쓴다."
+note = "H1: LLC에 들어가지 않는 M=1 GEMV의 실효 대역폭. size-mode llc는 가장 큰 변 한 개를 측정한다. 목표는 가중치 ≥ 2×LLC이지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. LLC에 들어가지 않는 GEMV의 근거는 ch03-gemm-m-sweep-llc-cpu의 M=1 행을 쓴다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemm-m-sweep-resident-cpu"
@@ -181,7 +181,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --m-sweep --size-mode resident --trials 5 --table-out gemm_m_sweep_resident.json"
 unit = "GFLOP/s"
 columns = ["M", "연산 강도(모델)", "GFLOP/s", "GB/s", "workset/llc", "weight/llc"]
-note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). resident는 가중치 K·N·4바이트가 LLC 하나보다 작은 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 허용 CPU가 닿는 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다."
+note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). resident는 가중치 K·N·4바이트가 LLC 하나보다 작은 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 허용 CPU가 닿는 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemm-m-sweep-llc-cpu"
@@ -189,7 +189,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --m-sweep --size-mode llc --trials 5 --table-out gemm_m_sweep_llc.json"
 unit = "GFLOP/s"
 columns = ["M", "연산 강도(모델)", "GFLOP/s", "GB/s", "workset/llc", "weight/llc"]
-note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). llc는 가중치 K·N·4바이트가 허용 CPU가 닿는 LLC 크기 합계의 2배 이상인 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다."
+note = "K·N을 고정하고 M만 바꾸는 GEMM 스윕(M=1 포함). llc는 가중치 K·N·4바이트가 허용 CPU가 닿는 LLC 크기 합계의 2배 이상인 조건이다. workset/llc와 weight/llc의 분모는 LLC 하나다. 표 meta에 LLC 크기 합계(llc_total_bytes)와 개수(llc_count)를 남긴다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemv-rotate-cpu"
@@ -197,7 +197,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --gemv-compare --trials 5 --table-out gemv_compare.json"
 unit = "GB/s"
 columns = ["case", "M", "K", "N", "median_ns", "GFLOP/s", "GB/s", "workset/llc", "sets", "buffers/llc"]
-note = "같은 모양(M=1, K=N)의 resident(버퍼 세트 1개)와 rotate(세트 버퍼 합계 ≥ 허용 CPU가 닿는 LLC 크기 합계의 2배, 세트 크기는 (M·K+K·N+M·N)·b) GEMV 대조에 호출만 하고 계산이 거의 없는 call-only(M=K=N=1) 행을 더한다. rotate는 세트가 여러 개면 측정 전에 모든 세트를 한 번 돈다(워밍업을 max(warmup, 세트 수)로 올린다). sets는 세트 수, buffers/llc는 모든 세트 버퍼 합계를 LLC 하나의 크기로 나눈 값이며 workset/llc의 분모도 LLC 하나다. 표 meta에 llc_total_bytes와 llc_count, 실제 워밍업 횟수(warmup_calls)를 남긴다."
+note = "같은 모양(M=1, K=N)의 resident(버퍼 세트 1개)와 rotate(세트 버퍼 합계 ≥ 허용 CPU가 닿는 LLC 크기 합계의 2배, 세트 크기는 (M·K+K·N+M·N)·b) GEMV 대조에 호출만 하고 계산이 거의 없는 call-only(M=K=N=1) 행을 더한다. rotate는 세트가 여러 개면 측정 전에 모든 세트를 한 번 돈다(required 워밍업을 max(warmup, 세트 수)로 올린다). 시간 조건은 required 호출 뒤에 추가하며 sets는 세트 수, buffers/llc는 모든 세트 버퍼 합계를 LLC 하나의 크기로 나눈 값이며 workset/llc의 분모도 LLC 하나다. 표 meta에 llc_total_bytes와 llc_count, 실제 워밍업 횟수(warmup_calls)를 남긴다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-gemm-peak-cpu"
@@ -205,7 +205,7 @@ kind = "measured"
 command = "mie bench gemm --threads 4 --size-mode llc --trials 5 --table-out gemm_peak.json"
 unit = "GFLOP/s"
 columns = ["M", "GFLOP/s", "GB/s", "workset/llc"]
-note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아 llc 모드 작업 집합의 목표를 ≥ 2×LLC인 가장 큰 정사각 변으로 잡았지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. 값은 GFLOP/s 열이다."
+note = "큰 정방 GEMM 처리량. 메모가 모양을 정하지 않아 llc 모드 작업 집합의 목표를 ≥ 2×LLC인 가장 큰 정사각 변으로 잡았지만 변 상한 4096 때문에 그보다 작을 수 있고, workset/llc의 분모는 LLC 하나다. 값은 GFLOP/s 열이다. 명령은 명시적인 시간 옵션을 쓰지 않으므로 행마다 최소 1초 워밍업을 적용하고, --quick에서는 0.05초를 적용한다. 표 meta의 min_warmup_s는 실효 값이다."
 
 [[record]]
 id = "ch03-warmup-effect-cpu"
@@ -214,6 +214,14 @@ command = "mie bench warmup --threads 4 --trials 5 --table-out warmup_effect.jso
 unit = "ns"
 columns = ["iteration", "ns"]
 note = "설계서 표 밖 보조 레코드."
+
+[[record]]
+id = "ch03-warmup-time-cpu"
+kind = "measured"
+command = "mie bench warmup --by-time --threads 4 --trials 5 --table-out warmup_time.json"
+unit = "us"
+columns = ["warmup_s", "warmup_calls", "median_us", "GFLOP/s"]
+note = "M 스윕 resident와 같은 K로 1×K×K GEMV를 0, 0.01, 0.03, 0.1, 0.3, 1, 2초 워밍업 조건에서 각각 30회 측정한 중앙값이다. 각 행 시작 전에 1초 쉰다. warmup_calls는 그 행의 실제 워밍업 호출 수다."
 
 [[record]]
 id = "ch03-ridge-point-cpu"
@@ -403,7 +411,7 @@ kind = "measured"
 command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl naive --trials 5 --table-out attn_memory_naive.json"
 unit = "B"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
-note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
+note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다. 시간 측정 전에 (seq, 구현) 조합마다 최소 1초 워밍업을 적용하고, meta에 min_warmup_s와 조합별 warmup_calls를 남긴다."
 
 [[record]]
 id = "ch06-peak-mem-tiled-cpu"
@@ -411,7 +419,7 @@ kind = "measured"
 command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl tiled --trials 5 --table-out attn_memory_tiled.json"
 unit = "B"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
-note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다."
+note = "실측. peak_memory_bytes 열을 쓴다. time_ms 열의 단위는 ms다. 시간 측정 전에 (seq, 구현) 조합마다 최소 1초 워밍업을 적용하고, meta에 min_warmup_s와 조합별 warmup_calls를 남긴다."
 
 [[record]]
 id = "ch06-time-naive-vs-tiled-cpu"
@@ -419,7 +427,7 @@ kind = "measured"
 command = "mie bench attn-memory --threads 4 --seq 256,512,1024,2048 --impl naive,tiled --trials 5 --table-out attn_memory.json"
 unit = "ms"
 columns = ["seq", "impl", "peak_memory_bytes", "time_ms"]
-note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다."
+note = "실측. time_ms 열을 쓴다. peak_memory_bytes 열의 단위는 B다. 시간 측정 전에 (seq, 구현) 조합마다 최소 1초 워밍업을 적용하고, meta에 min_warmup_s와 조합별 warmup_calls를 남긴다."
 
 [[record]]
 id = "ch06-sdpa-backend-time-gpu"
@@ -427,7 +435,7 @@ kind = "measured"
 command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 4096,8192,12288,16384 --heads 4 --dim 64 --trials 20 --table-out sdpa_attention.json"
 unit = "ms"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
-note = "실측(GPU). time_ms는 backend·길이별로 SDPA_REPEAT=30회 반복의 중앙값을 내는 명령을 --trials 20으로 20회 실행한 칸별 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다."
+note = "실측(GPU). time_ms는 backend·길이별로 SDPA_REPEAT=30회 반복의 중앙값을 내는 명령을 --trials 20으로 20회 실행한 칸별 중앙값이다. 같은 명령의 peak_memory_bytes 열은 메모리 레코드에 쓴다. 시간 측정 전에 (seq, 백엔드) 조합마다 최소 1초 워밍업을 적용하고, meta에 min_warmup_s와 조합별 warmup_calls를 남긴다."
 
 [[record]]
 id = "ch06-sdpa-backend-mem-gpu"
@@ -435,7 +443,7 @@ kind = "measured"
 command = "python bench/run_ch06_memory.py --threads 4 --device cuda --sdpa-backend flash,math --seq 4096,8192,12288,16384 --heads 4 --dim 64 --trials 20 --table-out sdpa_attention.json"
 unit = "B"
 columns = ["seq", "backend", "peak_memory_bytes", "time_ms"]
-note = "실측(GPU). peak_memory_bytes 열을 쓴다. 같은 명령의 time_ms 열의 단위는 ms다."
+note = "실측(GPU). peak_memory_bytes 열을 쓴다. 같은 명령의 time_ms 열의 단위는 ms다. 시간 측정 전에 (seq, 백엔드) 조합마다 최소 1초 워밍업을 적용하고, meta에 min_warmup_s와 조합별 warmup_calls를 남긴다."
 
 [[record]]
 id = "ch06-hbm-traffic-model"

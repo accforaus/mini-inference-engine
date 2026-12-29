@@ -185,6 +185,11 @@ F184_IDS = [
     "ch03-gemv-rotate-cpu",
 ]
 
+# F222 adds the time-based warmup record without changing the historical memo fixture.
+F222_IDS = [
+    "ch03-warmup-time-cpu",
+]
+
 # F187 adds computed ch07 records without changing the historical memo fixture.
 F187_IDS = [
     "ch07-alloc-rounding-qwen3-8b-model",
@@ -328,7 +333,7 @@ def test_ids_match_memo_exactly():
     ids = [r["id"] for r in records]
     expected = (set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
                 | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
-                | set(F187_IDS))
+                | set(F187_IDS) | set(F222_IDS))
     missing = sorted(expected - set(ids))
     extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
@@ -463,7 +468,7 @@ def test_kinds_match_memo():
     kind, _columns, no_kind = _parse_memo_fixture()
     covered = (set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
                | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
-               | set(F187_IDS))
+               | set(F187_IDS) | set(F222_IDS))
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"
@@ -847,3 +852,35 @@ def test_ch15_passkey_record_marks_yarn_overview_scale():
     note = records["ch15-passkey-smollm2-135m-cpu"]["note"]
     assert "yarn" in note
     assert "개관용 제곱근" in note
+
+
+def test_f222_warmup_time_record_contract():
+    record = {r["id"]: r for r in _load()["record"]}["ch03-warmup-time-cpu"]
+    assert record["kind"] == "measured"
+    assert record["command"] == (
+        "mie bench warmup --by-time --threads 4 --trials 5 --table-out warmup_time.json"
+    )
+    assert record["unit"] == "us"
+    assert record["columns"] == ["warmup_s", "warmup_calls", "median_us", "GFLOP/s"]
+    assert "30회" in record["note"]
+    assert "1초" in record["note"]
+
+
+def test_f222_ch03_records_note_effective_warmup():
+    records = {r["id"]: r for r in _load()["record"]}
+    record_ids = [
+        "ch03-copy-bw-cpu",
+        "ch03-gemm-sweep-llc-cpu",
+        "ch03-gemv-resident-cpu",
+        "ch03-gemv-llc-cpu",
+        "ch03-gemm-m-sweep-resident-cpu",
+        "ch03-gemm-m-sweep-llc-cpu",
+        "ch03-gemv-rotate-cpu",
+        "ch03-gemm-peak-cpu",
+    ]
+    for record_id in record_ids:
+        note = records[record_id]["note"]
+        assert "최소 1초" in note, record_id
+        assert "0.05" in note, record_id
+        assert "min_warmup_s" in note, record_id
+    assert "required" in records["ch03-gemv-rotate-cpu"]["note"]

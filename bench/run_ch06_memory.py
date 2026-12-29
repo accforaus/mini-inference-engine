@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import statistics
 import sys
 import time
@@ -9,7 +10,7 @@ import tracemalloc
 
 import numpy as np
 
-from bench import trials
+from bench import harness, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie.ref.numpy_attention import attention, attention_tiled
 
@@ -57,6 +58,20 @@ def _positive_int_arg(value: str) -> int:
     return parsed
 
 
+def _min_warmup_seconds_arg(value: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise argparse.ArgumentTypeError(
+            f"--min-warmup-seconds는 유한한 음이 아닌 숫자여야 한다(받은 것: {value!r})"
+        ) from error
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError(
+            f"--min-warmup-seconds는 유한한 음이 아닌 숫자여야 한다(받은 것: {value!r})"
+        )
+    return parsed
+
+
 def _inputs(seq: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(SEED + seq)
     q = rng.standard_normal((1, seq, DIM))
@@ -74,7 +89,9 @@ def _callable(seq: int, impl: str, block: int):
     raise ValueError(f"impl은 naive 또는 tiled여야 한다: {impl!r}")
 
 
-def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
+def measure_attention(
+    seq: int, impl: str, block: int = DEFAULT_BLOCK, *, min_warmup_s: float = 0.0
+) -> dict:
     """추적을 끈 시간과 별도 traced memory 패스의 결과를 돌려준다."""
     was_tracing = tracemalloc.is_tracing()
     try:
@@ -83,7 +100,9 @@ def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
         _check_seq(seq)
         _check_block(block)
         fn = _callable(seq, impl, block)
-        fn()  # 측정에 첫 호출 오버헤드를 섞지 않는다.
+        warmup_calls = harness.warmup_for_time(
+            fn, warmup=1, min_warmup_s=min_warmup_s
+        )
         start = time.perf_counter_ns()
         fn()
         stop = time.perf_counter_ns()
@@ -97,7 +116,11 @@ def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
         # 배열 자체의 nbytes는 반드시 할당된 양이므로 해당 값을 하한으로 둔다.
         peak = max(int(peak), int(getattr(result, "nbytes", 0)))
         elapsed_ns = max(stop - start, 1)
-        return {"peak_memory_bytes": peak, "time_ms": elapsed_ns * 1e-6}
+        return {
+            "peak_memory_bytes": peak,
+            "time_ms": elapsed_ns * 1e-6,
+            "warmup_calls": warmup_calls,
+        }
     finally:
         if was_tracing:
             tracemalloc.start()
@@ -106,7 +129,8 @@ def measure_attention(seq: int, impl: str, block: int = DEFAULT_BLOCK) -> dict:
 
 
 def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK,
-                           threads: int = DEFAULT_THREADS) -> dict:
+                           threads: int = DEFAULT_THREADS,
+                           min_warmup_s: float = 0.0) -> dict:
     """seq와 impl 조합마다 메모리·시간 행을 만든다."""
     seqs = list(seqs)
     impls = list(impls)
@@ -118,6 +142,7 @@ def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK,
         if impl not in IMPLS:
             raise ValueError(f"impl은 naive 또는 tiled여야 한다: {impl!r}")
     _check_block(block)
+    minimum_s = harness._normalize_min_warmup_s(min_warmup_s)
     columns = [
         {"name": "seq", "unit": "token"},
         {"name": "impl"},
@@ -125,12 +150,18 @@ def attention_memory_table(seqs, impls, *, block: int = DEFAULT_BLOCK,
         {"name": "time_ms", "unit": "ms"},
     ]
     rows = []
+    warmup_calls = {}
     with pinned_threads(threads):
         for seq in seqs:
             for impl in impls:
-                measured = measure_attention(seq, impl, block)
+                measured = measure_attention(
+                    seq, impl, block, min_warmup_s=minimum_s
+                )
+                warmup_calls[f"{seq}:{impl}"] = measured["warmup_calls"]
                 rows.append([seq, impl, measured["peak_memory_bytes"], measured["time_ms"]])
         meta = thread_metadata(threads)
+        meta["min_warmup_s"] = minimum_s
+        meta["warmup_calls"] = warmup_calls
     return {"columns": columns, "rows": rows, "meta": meta}
 
 
@@ -142,6 +173,7 @@ def measure_sdpa(
     dim: int = SDPA_DIM,
     warmup: int = SDPA_WARMUP,
     repeat: int = SDPA_REPEAT,
+    min_warmup_s: float = 0.0,
 ) -> dict:
     """CUDA SDPA 한 백엔드의 시간 중앙값과 측정 구간 최대 할당량을 잰다.
 
@@ -156,6 +188,7 @@ def measure_sdpa(
         raise ValueError(f"warmup은 0 이상의 정수여야 한다: {warmup!r}")
     if type(repeat) is not int or repeat < 1:
         raise ValueError(f"repeat은 1 이상의 정수여야 한다: {repeat!r}")
+    minimum_s = harness._normalize_min_warmup_s(min_warmup_s)
 
     import torch
     import torch.nn.functional as F
@@ -177,8 +210,9 @@ def measure_sdpa(
 
     samples = []
     with sdpa_kernel(backend_enum), torch.no_grad():
-        for _ in range(warmup):
-            call()
+        warmup_calls = harness.warmup_for_time(
+            call, warmup=warmup, min_warmup_s=minimum_s
+        )
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         for _ in range(repeat):
@@ -193,12 +227,14 @@ def measure_sdpa(
     return {
         "peak_memory_bytes": int(torch.cuda.max_memory_allocated()),
         "time_ms": statistics.median(samples),
+        "warmup_calls": warmup_calls,
     }
 
 
 def sdpa_memory_table(seqs, backends, *, heads: int = 1, dim: int = SDPA_DIM,
                       warmup: int = SDPA_WARMUP, repeat: int = SDPA_REPEAT,
-                      threads: int = DEFAULT_THREADS) -> dict:
+                      threads: int = DEFAULT_THREADS,
+                      min_warmup_s: float = 0.0) -> dict:
     """seq와 SDPA 백엔드 조합마다 시간·최대 할당량 행을 만든다."""
     seqs = list(seqs)
     backends = list(backends)
@@ -210,6 +246,7 @@ def sdpa_memory_table(seqs, backends, *, heads: int = 1, dim: int = SDPA_DIM,
     for backend in backends:
         if backend not in SDPA_BACKENDS:
             raise ValueError(f"backend는 flash 또는 math여야 한다: {backend!r}")
+    minimum_s = harness._normalize_min_warmup_s(min_warmup_s)
     columns = [
         {"name": "seq", "unit": "token"},
         {"name": "backend"},
@@ -217,14 +254,19 @@ def sdpa_memory_table(seqs, backends, *, heads: int = 1, dim: int = SDPA_DIM,
         {"name": "time_ms", "unit": "ms"},
     ]
     rows = []
+    warmup_calls = {}
     with pinned_threads(threads):
         for seq in seqs:
             for backend in backends:
                 measured = measure_sdpa(
-                    seq, backend, heads=heads, dim=dim, warmup=warmup, repeat=repeat
+                    seq, backend, heads=heads, dim=dim, warmup=warmup, repeat=repeat,
+                    min_warmup_s=minimum_s,
                 )
+                warmup_calls[f"{seq}:{backend}"] = measured["warmup_calls"]
                 rows.append([seq, backend, measured["peak_memory_bytes"], measured["time_ms"]])
         meta = thread_metadata(threads)
+        meta["min_warmup_s"] = minimum_s
+        meta["warmup_calls"] = warmup_calls
     return {"columns": columns, "rows": rows, "meta": meta}
 
 
@@ -255,6 +297,10 @@ def main(argv=None) -> int:
     parser.add_argument("--table-out", default=None)
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                         help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
+    parser.add_argument(
+        "--min-warmup-seconds", type=_min_warmup_seconds_arg, default=1.0,
+        help="조합마다 시간 측정 전에 적용할 최소 워밍업 시간(초, 기본값: 1.0)",
+    )
     parser.add_argument("--json", action="store_true")
     trials.add_argument(parser)
     args = parser.parse_args(raw_argv)
@@ -267,7 +313,8 @@ def main(argv=None) -> int:
                 raise ValueError("--device cuda에는 --sdpa-backend flash,math가 필요하다")
             backends = _parse_list(args.sdpa_backend, "--sdpa-backend")
             table = sdpa_memory_table(
-                seqs, backends, heads=args.heads, dim=args.dim, threads=args.threads
+                seqs, backends, heads=args.heads, dim=args.dim, threads=args.threads,
+                min_warmup_s=args.min_warmup_seconds,
             )
         else:
             if args.sdpa_backend is not None:
@@ -279,7 +326,10 @@ def main(argv=None) -> int:
             ):
                 raise ValueError("--heads와 --dim은 --device cuda에서만 쓴다")
             impls = _parse_list(args.impl, "--impl")
-            table = attention_memory_table(seqs, impls, block=args.block, threads=args.threads)
+            table = attention_memory_table(
+                seqs, impls, block=args.block, threads=args.threads,
+                min_warmup_s=args.min_warmup_seconds,
+            )
     except (TypeError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     if args.table_out:

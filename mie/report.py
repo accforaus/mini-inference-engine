@@ -69,6 +69,43 @@ def _median_whole_row_index(values: list, *, name: str) -> int:
     )
 
 
+def _median_meta_numbers(values: list, name: str):
+    if any(isinstance(value, bool) or not isinstance(value, Real) for value in values):
+        raise ValueError(f"trial마다 {name}은 숫자여야 한다")
+    return statistics.median(values)
+
+
+def _merge_warmup_meta(meta: dict, trial_metas: list[dict]) -> None:
+    if any("min_warmup_s" in trial_meta for trial_meta in trial_metas):
+        if not all("min_warmup_s" in trial_meta for trial_meta in trial_metas):
+            raise ValueError("trial마다 min_warmup_s meta가 다르다")
+        values = [trial_meta["min_warmup_s"] for trial_meta in trial_metas]
+        if any(isinstance(value, bool) or not isinstance(value, Real) for value in values):
+            raise ValueError("trial마다 min_warmup_s은 숫자여야 한다")
+        if any(value != values[0] for value in values[1:]):
+            raise ValueError("trial마다 min_warmup_s가 다르다")
+        meta["min_warmup_s"] = values[0]
+
+    if any("warmup_calls" in trial_meta for trial_meta in trial_metas):
+        if not all("warmup_calls" in trial_meta for trial_meta in trial_metas):
+            raise ValueError("trial마다 warmup_calls meta가 다르다")
+        values = [trial_meta["warmup_calls"] for trial_meta in trial_metas]
+        if all(isinstance(value, dict) for value in values):
+            combos = set(values[0])
+            if any(set(value) != combos for value in values[1:]):
+                raise ValueError("trial마다 warmup_calls 행이 다르다")
+            meta["warmup_calls"] = {
+                combo: _median_meta_numbers(
+                    [value[combo] for value in values], "warmup_calls"
+                )
+                for combo in values[0]
+            }
+        elif not any(isinstance(value, dict) for value in values):
+            meta["warmup_calls"] = _median_meta_numbers(values, "warmup_calls")
+        else:
+            raise ValueError("trial마다 warmup_calls 형태가 다르다")
+
+
 def median_trial_tables(tables: list[dict]) -> dict:
     """Repeat measurements into one table, retaining per-cell trial statistics.
 
@@ -189,6 +226,7 @@ def median_trial_tables(tables: list[dict]) -> dict:
 
     meta = dict(tables[0].get("meta") or {})
     trial_metas = [table.get("meta") or {} for table in tables]
+    _merge_warmup_meta(meta, trial_metas)
     if any("measurements" in trial_meta for trial_meta in trial_metas):
         if not all(
             isinstance(trial_meta.get("measurements"), dict)

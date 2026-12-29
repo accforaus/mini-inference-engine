@@ -4,6 +4,7 @@
 """
 
 import math
+import time
 
 from bench import harness
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_metadata
@@ -140,7 +141,8 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                      warmup: int = 3, repeat: int = 30,
                      sides: list[int] | None = None,
                      m: int | None = None,
-                     threads: int = DEFAULT_THREADS) -> dict:
+                     threads: int = DEFAULT_THREADS,
+                     min_warmup_s: float = 0.0) -> dict:
     """GEMM 스윕 표. 열은 M, GFLOP/s, GB/s, workset/llc다.
 
     m은 행 수 M이다. None이면 정사각(M = K = N = side), 1이면 GEMV다.
@@ -171,11 +173,11 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                 if mode == "rotate" else 1
             )
             row_warmup = _warmup_for_sets(warmup, n_sets)
-            warmup_calls[str(side)] = row_warmup
-            stats = harness.measure(
+            stats, actual_warmup = harness._measure_with_warmup_count(
                 gemm_callable(row_m, side, side, n_sets=n_sets),
-                warmup=row_warmup, repeat=repeat,
+                warmup=row_warmup, repeat=repeat, min_warmup_s=min_warmup_s,
             )
+            warmup_calls[str(side)] = actual_warmup
             workset = (row_m * side + side * side + row_m * side) * ELEM_BYTES
             rows.append([
                 row_m,
@@ -185,6 +187,7 @@ def gemm_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
             ])
         meta = thread_metadata(threads)
         meta["warmup_calls"] = warmup_calls
+        meta["min_warmup_s"] = float(min_warmup_s)
     return {"columns": columns, "rows": rows, "meta": meta}
 
 
@@ -209,7 +212,8 @@ def gemm_m_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
                        warmup: int = 3, repeat: int = 30,
                        llc_total_bytes: int | None = None,
                        llc_count: int = 1,
-                       threads: int = DEFAULT_THREADS) -> dict:
+                       threads: int = DEFAULT_THREADS,
+                       min_warmup_s: float = 0.0) -> dict:
     """K·N을 고정하고 M만 바꾸는 GEMM 스윕 표.
 
     열은 M, 연산 강도(모델), GFLOP/s, GB/s, workset/llc, weight/llc다.
@@ -235,11 +239,14 @@ def gemm_m_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
         {"name": "weight/llc", "unit": "비"},
     ]
     rows = []
+    warmup_calls = {}
     with pinned_threads(threads):
         for m in ms:
-            stats = harness.measure(
-                gemm_callable(m, k, n), warmup=warmup, repeat=repeat
+            stats, actual_warmup = harness._measure_with_warmup_count(
+                gemm_callable(m, k, n), warmup=warmup, repeat=repeat,
+                min_warmup_s=min_warmup_s,
             )
+            warmup_calls[str(m)] = actual_warmup
             flops = 2 * m * k * n
             workset = (m * k + k * n + m * n) * ELEM_BYTES
             rows.append([
@@ -255,6 +262,8 @@ def gemm_m_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
             "llc_bytes": llc_bytes,
             "llc_total_bytes": total_llc,
             "llc_count": llc_count,
+            "warmup_calls": warmup_calls,
+            "min_warmup_s": float(min_warmup_s),
             "note": "workset/llc와 weight/llc의 분모는 LLC 하나의 크기다(LLC 합계 아님).",
         })
     return {"columns": columns, "rows": rows, "meta": meta}
@@ -263,7 +272,8 @@ def gemm_m_sweep_table(llc_bytes: int, *, mode: str, quick: bool = False,
 def gemv_compare_table(llc_bytes: int, *, warmup: int = 3, repeat: int = 30,
                        llc_total_bytes: int | None = None,
                        llc_count: int = 1,
-                       threads: int = DEFAULT_THREADS) -> dict:
+                       threads: int = DEFAULT_THREADS,
+                       min_warmup_s: float = 0.0) -> dict:
     """같은 모양의 resident·rotate GEMV 대조 표와 호출 부담 행.
 
     resident는 버퍼 세트 1개, rotate는 세트 버퍼 합계가 ROTATE_FACTOR×
@@ -304,11 +314,11 @@ def gemv_compare_table(llc_bytes: int, *, warmup: int = 3, repeat: int = 30,
     with pinned_threads(threads):
         for case, m, k, n, n_sets in cases:
             case_warmup = _warmup_for_sets(warmup, n_sets)
-            warmup_calls[case] = case_warmup
-            stats = harness.measure(
+            stats, actual_warmup = harness._measure_with_warmup_count(
                 gemm_callable(m, k, n, n_sets=n_sets),
-                warmup=case_warmup, repeat=repeat,
+                warmup=case_warmup, repeat=repeat, min_warmup_s=min_warmup_s,
             )
+            warmup_calls[case] = actual_warmup
             flops = 2 * m * k * n
             workset = (m * k + k * n + m * n) * ELEM_BYTES
             rows.append([
@@ -329,6 +339,42 @@ def gemv_compare_table(llc_bytes: int, *, warmup: int = 3, repeat: int = 30,
             "llc_total_bytes": total_llc,
             "llc_count": llc_count,
             "warmup_calls": warmup_calls,
+            "min_warmup_s": float(min_warmup_s),
             "note": "workset/llc와 buffers/llc의 분모는 LLC 하나의 크기다(LLC 합계 아님).",
+        })
+    return {"columns": columns, "rows": rows, "meta": meta}
+
+
+def warmup_time_table(llc_bytes: int, *, repeat: int = 30,
+                      threads: int = DEFAULT_THREADS) -> dict:
+    """시간 조건별 GEMV 워밍업과 측정 중앙값을 낸다."""
+    k, n = m_sweep_shape(llc_bytes, mode="resident", elem_bytes=ELEM_BYTES)
+    warmup_seconds = (0, 0.01, 0.03, 0.1, 0.3, 1, 2)
+    columns = [
+        {"name": "warmup_s", "unit": "s"},
+        {"name": "warmup_calls", "unit": "회"},
+        {"name": "median_us", "unit": "µs"},
+        {"name": "GFLOP/s", "unit": "GFLOP/s"},
+    ]
+    rows = []
+    with pinned_threads(threads):
+        for warmup_s in warmup_seconds:
+            fn = gemm_callable(1, k, n)
+            time.sleep(1.0)
+            stats, actual_warmup = harness._measure_with_warmup_count(
+                fn, warmup=0, repeat=repeat, min_warmup_s=warmup_s,
+            )
+            rows.append([
+                warmup_s,
+                actual_warmup,
+                stats.median / 1000,
+                round(2 * k * n / stats.median, 3),
+            ])
+        meta = thread_metadata(threads)
+        meta.update({
+            "llc_bytes": llc_bytes,
+            "K": k,
+            "N": n,
+            "row_sleep_s": 1.0,
         })
     return {"columns": columns, "rows": rows, "meta": meta}

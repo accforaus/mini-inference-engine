@@ -31,7 +31,7 @@ def copy_callable(nbytes: int):
 
 
 def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30,
-                    threads: int = DEFAULT_THREADS) -> dict:
+                    threads: int = DEFAULT_THREADS, min_warmup_s: float = 0.0) -> dict:
     """복사 대역폭 표. 열은 bytes, n, median(ms), GB/s, traffic GB/s다.
 
     GB/s = nbytes / median(ns): 복사한 크기만 센다(읽기 1배).
@@ -39,8 +39,13 @@ def bandwidth_table(nbytes: int, *, warmup: int = 3, repeat: int = 30,
     원본 읽기와 대상 쓰기를 모두 센다(쓰기 할당은 세지 않는다).
     """
     with pinned_threads(threads):
-        stats = harness.measure(copy_callable(nbytes), warmup=warmup, repeat=repeat)
+        stats, actual_warmup = harness._measure_with_warmup_count(
+            copy_callable(nbytes), warmup=warmup, repeat=repeat,
+            min_warmup_s=min_warmup_s,
+        )
         meta = thread_metadata(threads)
+        meta["min_warmup_s"] = float(min_warmup_s)
+        meta["warmup_calls"] = actual_warmup
     columns = [
         {"name": "bytes", "unit": "B"},
         {"name": "n", "unit": "개"},

@@ -435,3 +435,66 @@ def test_median_trial_tables_rejects_different_identifiers():
         report.median_trial_tables(tables)
 
     assert str(exc_info.value) == "trial 'label' 칸의 Identifiers가 다르다"
+
+
+def _warmup_meta_table(value, meta):
+    return {
+        "columns": [{"name": "value"}],
+        "rows": [[value]],
+        "meta": meta,
+    }
+
+
+def test_median_trial_tables_merges_scalar_warmup_meta():
+    tables = [
+        _warmup_meta_table(index + 1, {
+            "min_warmup_s": 0.2,
+            "warmup_calls": count,
+            "other": "first" if index == 0 else "later",
+        })
+        for index, count in enumerate([3, 9, 5, 7, 11])
+    ]
+
+    result = report.median_trial_tables(tables)
+
+    assert result["meta"]["min_warmup_s"] == 0.2
+    assert result["meta"]["warmup_calls"] == 7
+    assert result["meta"]["other"] == "first"
+
+
+def test_median_trial_tables_merges_combo_warmup_meta():
+    counts = [
+        {"8": 3, "16": 5},
+        {"8": 9, "16": 7},
+        {"8": 5, "16": 11},
+        {"8": 7, "16": 13},
+        {"8": 11, "16": 15},
+    ]
+    tables = [
+        _warmup_meta_table(index + 1, {
+            "min_warmup_s": 0.2,
+            "warmup_calls": count,
+        })
+        for index, count in enumerate(counts)
+    ]
+
+    result = report.median_trial_tables(tables)
+
+    assert result["meta"]["min_warmup_s"] == 0.2
+    assert result["meta"]["warmup_calls"] == {"8": 7, "16": 11}
+
+
+@pytest.mark.parametrize("metas", [
+    [{"min_warmup_s": 0.1}, {"min_warmup_s": 0.2}],
+    [{"warmup_calls": {"8": 3}}, {"warmup_calls": {"16": 5}}],
+    [{"warmup_calls": 3}, {"warmup_calls": {"8": 5}}],
+    [{"min_warmup_s": 0.1}, {}],
+])
+def test_median_trial_tables_rejects_inconsistent_warmup_meta(metas):
+    tables = [
+        _warmup_meta_table(index + 1, meta)
+        for index, meta in enumerate(metas)
+    ]
+
+    with pytest.raises(ValueError):
+        report.median_trial_tables(tables)

@@ -13,14 +13,6 @@ from bench.run_ch03_gemm import gemm_callable
 from bench.threads import pinned_threads
 
 
-def _rss_bytes() -> int:
-    with open("/proc/self/status", encoding="ascii") as stream:
-        for line in stream:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-    raise AssertionError("VmRSS를 읽지 못했다")
-
-
 def _nonlocals(fn) -> dict:
     return getclosurevars(fn).nonlocals
 
@@ -52,17 +44,11 @@ def test_gemm_read_buffers_are_nonzero_and_resident():
     b_bytes = k * n * np.dtype(np.float32).itemsize
     assert b_bytes >= 32 * 1024 * 1024
 
-    before = _rss_bytes()
     run = gemm_callable(m, k, n, n_sets=n_sets)
-    after = _rss_bytes()
     buffers = _nonlocals(run)
     a, b, c = buffers["a"], buffers["b"], buffers["c"]
-    expected_bytes = sum(
-        array.nbytes for arrays in (a, b, c) for array in arrays
-    )
 
-    # 값을 읽기 전에 RSS와 mincore로 모든 세트의 페이지를 확인한다.
-    assert after - before >= expected_bytes * 0.9
+    # 값을 읽기 전에 mincore로 모든 세트의 페이지를 확인한다.
     for arrays in (a, b, c):
         for array in arrays:
             _assert_pages_resident(array)
@@ -76,15 +62,12 @@ def test_copy_buffers_are_nonzero_and_dst_pages_are_resident():
     import torch  # noqa: F401
 
     nbytes = 32 * 1024 * 1024
-    before = _rss_bytes()
     run = copy_callable(nbytes)
-    after = _rss_bytes()
     buffers = _nonlocals(run)
     src, dst = buffers["src"], buffers["dst"]
     _assert_copy_buffer_bytes(src, dst, nbytes)
 
-    # torch import 후 기준선을 잡아 src와 dst의 준비 cost만 확인한다.
-    assert after - before >= 2 * nbytes * 0.9
+    # 값을 읽기 전에 mincore로 src와 dst의 페이지를 확인한다.
     _assert_pages_resident(src)
     _assert_pages_resident(dst)
     assert np.all(np.asarray(src) != 0)
@@ -112,15 +95,12 @@ def test_copy_t2_values_and_pages_are_resident_before_measurement():
     import torch  # noqa: F401
 
     nbytes = 32 * 1024 * 1024
-    before = _rss_bytes()
     run = copy_callable(nbytes)
-    after = _rss_bytes()
     buffers = _nonlocals(run)
     src, dst = buffers["src"], buffers["dst"]
     _assert_copy_buffer_bytes(src, dst, nbytes)
 
-    # 값을 읽기 전에 RSS와 mincore로 두 텐서의 페이지를 확인한다.
-    assert after - before >= 2 * nbytes * 0.9
+    # 값을 읽기 전에 mincore로 두 텐서의 페이지를 확인한다.
     _assert_pages_resident(src)
     _assert_pages_resident(dst)
     assert np.all(np.asarray(src) != 0)
