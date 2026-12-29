@@ -344,7 +344,9 @@ def _little_law_table(results: dict, args) -> dict:
             scheduler_name, check["observation_start"], check["observation_end"],
             check["completed_requests"], check["throughput_req_s"], check["mean_e2e_s"],
             check["time_average_concurrency"], check["lambda_w"], check["law_residual"],
-            check["law_holds"], check["trailing_request_ids"], check["note"],
+            int(check["law_holds"]),
+            json.dumps(check["trailing_request_ids"], ensure_ascii=False),
+            check["note"],
         ])
     return {"columns": columns, "rows": rows}
 

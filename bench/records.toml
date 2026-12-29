@@ -924,7 +924,7 @@ kind = "measured"
 command = "python bench/run_ch08_serving.py --mode little-law --model smollm2-135m --trace bench/traces/ch08.jsonl --max-batch 8 --threads 4 --dtype fp32 --warmup 1 --trials 5 --table-out ch08_little_law.json"
 unit = "req/s"
 columns = ["scheduler", "observation_start_s", "observation_end_s", "completed_requests", "throughput_req_s", "mean_e2e_s", "time_average_concurrency", "lambda_w", "law_residual", "law_holds", "trailing_request_ids", "note"]
-note = "실측(CPU). 도착·완료 사건을 관측 구간에서 적분해 시간 평균 동시 요청 수를 구한다. 잘린 관측과 끝 잔여 요청은 각 행의 note에 기록한다."
+note = "실측(CPU). 도착·완료 사건을 관측 구간에서 적분해 시간 평균 동시 요청 수를 구한다. 잘린 관측과 끝 잔여 요청은 각 행의 note에 기록한다. law_holds는 1이 성립, 0이 불성립이다."
 
 [[record]]
 id = "ch08-queue-breakdown-smollm2-135m-cpu"
