@@ -1,5 +1,6 @@
 """F174 record output contracts, using CPU-only fixtures."""
 
+import hashlib
 import importlib
 import json
 import shlex
@@ -117,7 +118,7 @@ def test_f174_q2_ch07_json_main_is_numeric(monkeypatch, tmp_path, capsys):
     assert output["value"] == -534755328
 
 
-def test_f174_q2_ch11_record_command_emits_speedup_value(monkeypatch, capsys):
+def test_f212_q2_ch11_record_command_emits_speedup_value(monkeypatch, capsys, tmp_path):
     import bench.run_ch11_spec as runner
     import mie.kv.contiguous as contiguous
     import mie.spec.spec_engine as spec_engine
@@ -144,7 +145,10 @@ def test_f174_q2_ch11_record_command_emits_speedup_value(monkeypatch, capsys):
     monkeypatch.setattr(contiguous, "ContiguousKVCache", lambda *args, **kwargs: object())
     argv = shlex.split(_records()["ch11-speedup-smollm2-360m-135m-cpu"]["command"])
     assert argv[:2] == ["python", "bench/run_ch11_spec.py"]
+    argv[argv.index("--trials") + 1] = "1"
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     assert runner.main(argv[2:]) == 0
+    assert (tmp_path / argv[argv.index("--table-out") + 1]).is_file()
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     output = json.loads(lines[-1])
     assert isinstance(output.get("value"), (int, float))
@@ -160,7 +164,7 @@ def test_f174_q2_ch14_index_json_main_is_numeric(monkeypatch, capsys):
         runner, "index_build_table",
         lambda *args, **kwargs: {
             "columns": runner.INDEX_BUILD_COLUMNS,
-            "rows": [["[0-9]+", 2, 3.5]], "meta": {},
+            "rows": [["[0-9]+", 2, 3, 3.5, 1.0, 3.5]], "meta": {},
         },
     )
     assert runner.main(["--index-build", "--json", "--main", "build_ms"]) == 0
@@ -168,12 +172,37 @@ def test_f174_q2_ch14_index_json_main_is_numeric(monkeypatch, capsys):
     assert output["value"] == 3.5
 
 
+def test_f199_ch14_record_columns_match_code_columns():
+    """F199: records.toml의 ch14 표 레코드 열이 코드 표 열과 같다."""
+    import bench.run_ch14_structured as runner
+
+    records = _records()
+    assert records["ch14-regex-valid-rate-smollm2-135m-cpu"]["columns"] == [
+        column["name"] for column in runner.VALID_RATE_COLUMNS]
+    assert records["ch14-index-build-time-smollm2-135m-cpu"]["columns"] == [
+        column["name"] for column in runner.INDEX_BUILD_COLUMNS]
+    assert records["ch14-tpot-overhead-smollm2-135m-cpu"]["columns"] == [
+        column["name"] for column in runner.TPOT_COLUMNS]
+    assert records["ch14-json-valid-rate-smollm2-135m-cpu"]["columns"] == [
+        column["name"] for column in runner.JSON_VALID_RATE_COLUMNS]
+    # 결정 1의 표본 계약: 프롬프트 8개 이상 × 시드 5개 이상이 등록 명령에 있다.
+    command = _records()["ch14-regex-valid-rate-smollm2-135m-cpu"]["command"]
+    assert "--prompts 8" in command and "--seeds 5" in command
+    json_command = _records()["ch14-json-valid-rate-smollm2-135m-cpu"]["command"]
+    assert "--json-valid-rate" in json_command
+    assert "--prompts 8" in json_command and "--seeds 5" in json_command
+
+
 def test_f174_q3_ch10_boolean_cells_become_strings(monkeypatch):
     from bench import run_ch10_chunked as runner
 
     monkeypatch.setattr(
         runner, "_metrics",
-        lambda results: {"ttft_long_p50_s": 1.0, "ttft_long_p95_s": 2.0, "itl_p95_s": 3.0},
+        lambda results: {
+            "ttft_long_p50_s": 1.0, "ttft_long_p95_s": 2.0, "itl_p95_s": 3.0,
+            "prefill_tokens_between_p50": 4, "prefill_tokens_between_p95": 5,
+            "prefill_tokens_between_max": 6,
+        },
     )
     import mie.engine.paged_serve as paged
     monkeypatch.setattr(paged, "serve_offline", lambda *args, **kwargs: [])
@@ -188,11 +217,21 @@ def test_f174_q3_ch10_boolean_cells_become_strings(monkeypatch):
 
 def _stage_document(input_id):
     columns = ["combo", "prefill", "decode", "sched", "other", "total"]
-    return {
+    document = {
         "columns": [{"name": name} for name in columns],
         "rows": [["nocache", 8, 4, 2, 6, 20]],
         "meta": {"inputs": input_id, "batch_size": 1},
     }
+    payload = {"columns": document["columns"], "rows": document["rows"]}
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    document["meta"].update({
+        "command": (
+            "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+            "--table-out ch12_stage_time.json"
+        ),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    })
+    return document
 
 
 def test_f174_q4_amdahl_run1_and_run2_use_their_input_ids(tmp_path, capsys):
@@ -253,11 +292,15 @@ def test_f174_q5_overhead_stops_each_server_it_started(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.loadgen, "replay", replay)
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     assert runner.main(["--trace", str(trace), "--table-out", "overhead.json"]) == 0
-    assert [metrics for _process, metrics in started] == [False, True]
+    # 기본 한 쌍도 조건별 준비 실행 두 번과 측정 두 번을 모두 자기 PID로 종료한다.
+    assert len(started) == 4
     assert stopped == [process.pid for process, _metrics in started]
-    assert len(urls) == 2
+    assert len(urls) == 4
     assert all(url.startswith("http://127.0.0.1:") for url in urls)
-    _assert_table_and_sidecar(tmp_path, "overhead.json", "runs")
+    _doc, meta = _assert_table_and_sidecar(tmp_path, "overhead.json", "runs")
+    assert meta["round_order"] == [["off", "on"]]
+    assert len(meta["runs"]) == 2
+    assert len(meta["warmups"]) == 2
 
 
 def test_f174_q6_ch16_table_columns_exclude_thread_env():
@@ -303,5 +346,13 @@ def test_f174_q7_container_prefix_reaches_container_name(module_name, argv, defa
     assert default_name.startswith(default_prefix + "-")
 
 
-def test_f174_q8_json_valid_rate_remains_commandless():
-    assert _records()["ch14-json-valid-rate-smollm2-135m-cpu"]["command"] == "없음"
+def test_f174_q8_json_valid_rate_record_has_command_and_table_contract():
+    record = _records()["ch14-json-valid-rate-smollm2-135m-cpu"]
+    assert record["command"] == (
+        "python bench/run_ch14_structured.py --json-valid-rate "
+        "--prompts 8 --seeds 5 --json"
+    )
+    assert record["columns"] == [
+        "schema", "constraint", "n_prompts", "n_seeds", "n_samples",
+        "n_matched_eos", "n_matched_at_limit", "valid_rate", "n_length_limited",
+    ]

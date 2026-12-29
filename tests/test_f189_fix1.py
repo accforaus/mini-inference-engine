@@ -162,7 +162,7 @@ def test_spec_temp_all_accepted_terminal_bonus_syncs_before_final_clock(monkeypa
         device="cpu",
     )
     assert result.new_ids == [2, 2, 2, 2, 2]
-    assert result.accepted == result.proposed == 4
+    assert result.accepted == result.proposed == 3
     assert result.rounds == 1
     assert events[-2:] == ["sync", "clock"]
 

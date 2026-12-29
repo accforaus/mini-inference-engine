@@ -175,8 +175,8 @@ class BlockTable:
         return forked
 
     def free(self) -> None:
-        """이 표가 보유한 참조를 모두 반환하고 표를 비운다."""
-        for bid in self._block_ids:
+        """이 표가 보유한 참조를 뒤에서부터 반환하고 표를 비운다."""
+        for bid in reversed(self._block_ids):
             self.allocator.release(bid)
         self._block_ids.clear()
         self._length = 0

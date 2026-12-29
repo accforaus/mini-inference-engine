@@ -73,6 +73,35 @@ def test_write_table_has_only_columns_and_rows(monkeypatch, tmp_path):
     assert not (tmp_path / "t.json.meta.json").exists()
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_write_table_rejects_non_finite_json_numbers(monkeypatch, tmp_path, value):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    with pytest.raises(ValueError, match="Out of range float values"):
+        report.write_table("nonfinite.json", [{"name": "value"}], [[value]])
+
+    assert not (tmp_path / "nonfinite.json").exists()
+
+
+@pytest.mark.parametrize("writer_name", ["write_table", "write_table_with_meta_sidecar"])
+@pytest.mark.parametrize("value", [True, ["x"], {"x": 1}])
+def test_public_writers_reject_non_scalar_cells(monkeypatch, tmp_path, writer_name, value):
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    writer = getattr(report, writer_name)
+    columns = [{"name": "row_name"}, {"name": "value"}]
+    rows = [["ok", 1], ["bad", value]]
+
+    with pytest.raises(ValueError) as exc_info:
+        writer("invalid.json", columns, rows, {"gpu_index": 2})
+
+    message = str(exc_info.value)
+    assert "행 1" in message
+    assert "bad" in message
+    assert "value" in message
+    assert not (tmp_path / "invalid.json").exists()
+    assert not (tmp_path / "invalid.json.meta.json").exists()
+
+
 def test_write_table_writes_meta_to_sibling_file(monkeypatch, tmp_path):
     # 메타는 표 파일 안에 넣지 않고 형제 파일 <이름>.meta.json에 쓴다(F172).
     # 증거 스키마는 표 문서에서 columns·rows 외 키를 거부한다(evidence.schema.json).
@@ -497,4 +526,40 @@ def test_median_trial_tables_rejects_inconsistent_warmup_meta(metas):
     ]
 
     with pytest.raises(ValueError):
+        report.median_trial_tables(tables)
+
+
+def _axis_table(rows):
+    return {
+        "columns": [{"name": "block_size"}, {"name": "value"}],
+        "rows": rows,
+        "meta": {"axis_columns": ["block_size"]},
+    }
+
+
+def test_median_trial_tables_preserves_numeric_axis_values():
+    tables = [
+        _axis_table([[4, 10], [8, 20]]),
+        _axis_table([[4, 30], [8, 40]]),
+    ]
+
+    result = report.median_trial_tables(tables)
+
+    assert result["rows"] == [[4, 20], [8, 30]]
+    assert result["meta"]["axis_columns"] == ["block_size"]
+    cells = {
+        (cell["row"], cell["column"])
+        for cell in result["meta"]["trials"]["cells"]
+    }
+    assert (0, "block_size") not in cells
+    assert (1, "block_size") not in cells
+
+
+def test_median_trial_tables_rejects_reordered_axis_rows():
+    tables = [
+        _axis_table([[4, 10], [8, 20]]),
+        _axis_table([[4, 30], [16, 40]]),
+    ]
+
+    with pytest.raises(ValueError, match="block_size"):
         report.median_trial_tables(tables)

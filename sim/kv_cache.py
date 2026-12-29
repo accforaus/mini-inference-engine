@@ -47,45 +47,151 @@ def _exact(name: str, value: Fraction, *, allow_half: bool = False) -> int | flo
     raise ValueError(f"{name}가 정수가 아니다: {value}")
 
 
-def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> int:
-    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
-    total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
-    return _exact("바이트 수", total)
+def _check_group_and_compute(group_size: int, compute_dtype: str) -> Fraction:
+    _check_int("group_size", group_size, 1)
+    if compute_dtype not in ("fp32", "bf16", "fp16"):
+        raise ValueError(f"compute_dtype은 fp32·bf16·fp16 중 하나여야 한다: {compute_dtype!r}")
+    return DTYPE_BYTES[compute_dtype]
 
 
-def kv_breakdown(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str) -> dict:
-    """전체와 K/V, 토큰당(한 시퀀스, 전 레이어), 레이어당(전 토큰, 전 배치) 바이트."""
-    # 2^53-1 검사는 필드마다 한다. 그래서 seq=0이면 kv_bytes는 0을 돌려주지만,
-    # per_token_bytes가 상한을 넘는 입력은 여기서 거부된다(정의역이 kv_bytes보다 좁다).
-    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
-    total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
+def _int8_parts(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int,
+                group_size: int, compute_bytes: Fraction) -> dict[str, Fraction]:
+    """완성된 K 묶음과 불완전한 K 잔여 버퍼를 따로 센다."""
+    base = layers * kv_heads * head_dim * batch
+    groups = seq // group_size
+    residual = seq % group_size
+    k_code = base * groups * group_size
+    k_scale = layers * kv_heads * batch * groups * head_dim * 4
+    k_residual = base * residual * compute_bytes
+    v_code = base * seq
+    v_scale = layers * kv_heads * batch * seq * 4
     return {
-        "bytes": _exact("bytes", total),
-        "k_bytes": _exact("k_bytes", total / 2, allow_half=True),
-        "v_bytes": _exact("v_bytes", total / 2, allow_half=True),
-        "per_token_bytes": _exact("per_token_bytes", 2 * layers * kv_heads * head_dim * per_elem),
-        "per_layer_bytes": _exact("per_layer_bytes", 2 * kv_heads * head_dim * seq * batch * per_elem),
+        "k_code_bytes": k_code,
+        "k_scale_bytes": k_scale,
+        "k_residual_bytes": k_residual,
+        "v_code_bytes": v_code,
+        "v_scale_bytes": v_scale,
+        "bytes": k_code + k_scale + k_residual + v_code + v_scale,
     }
 
 
-def kv_bytes_per_token(*, layers: int, kv_heads: int, head_dim: int, dtype: str) -> int | float:
-    """토큰 1개(한 시퀀스, 전 레이어)의 K+V 바이트. 2*L*H_kv*d*bytes. 배치는 곱하지 않는다."""
+def kv_bytes(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str,
+             group_size: int = 32, compute_dtype: str = "fp32") -> int:
+    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
+    if dtype != "int8":
+        total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
+        return _exact("바이트 수", total)
+    compute_bytes = _check_group_and_compute(group_size, compute_dtype)
+    parts = _int8_parts(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq, batch=batch,
+        group_size=group_size, compute_bytes=compute_bytes,
+    )
+    return _exact("바이트 수", parts["bytes"])
+
+
+def kv_breakdown(*, layers: int, kv_heads: int, head_dim: int, seq: int, batch: int, dtype: str,
+                 group_size: int = 32, compute_dtype: str = "fp32") -> dict:
+    """전체와 K/V를 센다. int8은 코드·스케일·잔여 버퍼를 따로 센다.
+
+    int8의 per_token_bytes와 per_layer_bytes는 길이에 따라 달라지는 저장량을
+    한 값으로 표현할 수 없으므로, 기존 호환을 위해 원소당 1바이트 기준값을 그대로
+    둔다. 실제 합계는 bytes와 세부 열을 사용한다.
+    """
+    per_elem = _check(layers, kv_heads, head_dim, seq, batch, dtype)
+    if dtype != "int8":
+        total = 2 * layers * kv_heads * head_dim * seq * batch * per_elem
+        return {
+            "bytes": _exact("bytes", total),
+            "k_bytes": _exact("k_bytes", total / 2, allow_half=True),
+            "v_bytes": _exact("v_bytes", total / 2, allow_half=True),
+            "per_token_bytes": _exact("per_token_bytes", 2 * layers * kv_heads * head_dim * per_elem),
+            "per_layer_bytes": _exact("per_layer_bytes", 2 * kv_heads * head_dim * seq * batch * per_elem),
+        }
+    compute_bytes = _check_group_and_compute(group_size, compute_dtype)
+    parts = _int8_parts(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq, batch=batch,
+        group_size=group_size, compute_bytes=compute_bytes,
+    )
+    base = layers * kv_heads * head_dim * batch
+    naive_total = 2 * base * seq * per_elem
+    naive_per_token = 2 * layers * kv_heads * head_dim * per_elem
+    naive_per_layer = 2 * kv_heads * head_dim * seq * batch * per_elem
+    bf16_bytes = 2 * base * seq * DTYPE_BYTES["bf16"]
+    result = {
+        "bytes": _exact("bytes", parts["bytes"]),
+        "k_bytes": _exact("k_bytes", parts["k_code_bytes"] + parts["k_scale_bytes"] + parts["k_residual_bytes"]),
+        "v_bytes": _exact("v_bytes", parts["v_code_bytes"] + parts["v_scale_bytes"]),
+        "per_token_bytes": _exact("per_token_bytes", naive_per_token),
+        "per_layer_bytes": _exact("per_layer_bytes", naive_per_layer),
+        "bf16_bytes": _exact("bf16_bytes", bf16_bytes),
+        "per_element_bytes": _exact("per_element_bytes", naive_total),
+    }
+    for name in ("k_code_bytes", "k_scale_bytes", "k_residual_bytes", "v_code_bytes", "v_scale_bytes"):
+        result[name] = _exact(name, parts[name])
+    return result
+
+
+def kv_bytes_per_token(*, layers: int, kv_heads: int, head_dim: int, dtype: str,
+                       group_size: int = 32, compute_dtype: str = "fp32") -> int | float:
+    """원소당 기준의 토큰당 바이트를 낸다.
+
+    int8은 묶음 수와 잔여 길이에 따라 실제 바이트가 달라지므로 이 값은 비교용
+    원소당 1바이트 기준값이다. 실제 길이별 값은 kv_bytes와 kv_breakdown을 쓴다.
+    """
     per_elem = _check(layers, kv_heads, head_dim, 1, 1, dtype)
+    if dtype == "int8":
+        _check_group_and_compute(group_size, compute_dtype)
     return _exact("토큰당 바이트 수", 2 * layers * kv_heads * head_dim * per_elem)
 
 
 def max_context_for_budget(*, layers: int, kv_heads: int, head_dim: int, batch: int, dtype: str,
-                           budget_bytes: int, weight_bytes: int) -> int:
-    """예산에서 가중치 바이트를 뺀 뒤 토큰당(전 배치) 바이트로 나눈 몫.
+                           budget_bytes: int, weight_bytes: int, group_size: int = 32,
+                           compute_dtype: str = "fp32") -> int:
+    """1부터 S까지 모든 길이가 예산에 들어가는 가장 큰 S를 낸다.
 
-    floor((budget - weight) / (per_token * batch))이고, 가중치가 예산보다 크거나 같으면 0이다.
-    활성값·오버헤드는 무시한다(설계 기준).
+    양자화하지 않는 dtype은 기존 닫힌 식을 쓴다. int8은 스케일과 잔여 버퍼 때문에
+    길이별 바이트가 단조 증가하지 않으므로, 앞 길이에서 한 번이라도 예산을 넘으면
+    그 이후의 길이를 상한으로 받지 않는다.
     """
     _check_int("budget_bytes", budget_bytes, 0)
     _check_int("weight_bytes", weight_bytes, 0)
     per_elem = _check(layers, kv_heads, head_dim, 1, batch, dtype)
     available = budget_bytes - weight_bytes
+    if dtype != "int8":
+        if available <= 0:
+            return 0
+        per_token_batch = Fraction(2) * layers * kv_heads * head_dim * per_elem * batch
+        return available // per_token_batch
+    compute_bytes = _check_group_and_compute(group_size, compute_dtype)
     if available <= 0:
         return 0
-    per_token_batch = Fraction(2) * layers * kv_heads * head_dim * per_elem * batch
-    return available // per_token_batch
+    # 모든 int8 저장 형식은 코드만으로도 이 값보다 크거나 같다.
+    naive_per_token_batch = Fraction(2) * layers * kv_heads * head_dim * per_elem * batch
+    upper = available // naive_per_token_batch
+    if upper <= 0:
+        return 0
+
+    def fits(seq: int) -> bool:
+        return kv_bytes(
+            layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq,
+            batch=batch, dtype=dtype, group_size=group_size, compute_dtype=compute_dtype,
+        ) <= available
+
+    def prefix_fits(seq: int) -> bool:
+        # 같은 묶음 안에서는 잔여 길이가 커질수록 바이트가 증가한다. 따라서
+        # 앞 묶음의 마지막 길이와 현재 길이만 확인하면 1부터 seq까지 모두 맞는지 알 수 있다.
+        group, _residual = divmod(seq, group_size)
+        if group and not fits(group * group_size - 1):
+            return False
+        return fits(seq)
+
+    # prefix_fits는 찾지 못한 길이가 한번 나타나면 그 뒤로 다시 True가 되지 않는다.
+    low = 0
+    high = upper
+    while low < high:
+        middle = (low + high + 1) // 2
+        if prefix_fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return int(low)

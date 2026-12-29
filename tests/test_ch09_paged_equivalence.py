@@ -47,6 +47,42 @@ def test_attention_paged_gathers_blocks_in_table_order():
     assert out.item() == 2.0
 
 
+def test_attention_paged_matches_cached_for_reversed_physical_blocks():
+    from mie.model.attention import attention_cached, attention_paged
+
+    pool = torch.arange(4, dtype=torch.float32).reshape(2, 2, 1, 1)
+    q = torch.zeros(1, 1, 4, 1)
+    k_ref = torch.stack([pool[1], pool[0]]).reshape(1, 1, 4, 1)
+    paged = attention_paged(q, pool, pool, block_table=[1, 0], q_start=0)
+    contiguous = attention_cached(q, k_ref, k_ref, q_start=0)
+    torch.testing.assert_close(paged, contiguous, rtol=0, atol=0)
+
+
+def test_paged_cache_gather_and_view_keep_reversed_table_order():
+    from mie.kv.paged_cache import PagedKVCache
+
+    cfg = _cfg()
+    cache = PagedKVCache(cfg, block_size=2, num_blocks=2, dtype=torch.float32)
+    cache.set_block_table([1, 0], start_len=4)
+    cache.k_pool[0][0].fill_(0.0)
+    cache.k_pool[0][1].fill_(2.0)
+    cache.v_pool[0][0].fill_(-1.0)
+    cache.v_pool[0][1].fill_(-3.0)
+    expected_k = torch.cat([
+        torch.full((1, cfg.num_key_value_heads, 2, cfg.head_dim), 2.0),
+        torch.full((1, cfg.num_key_value_heads, 2, cfg.head_dim), 0.0),
+    ], dim=2)
+    expected_v = torch.cat([
+        torch.full((1, cfg.num_key_value_heads, 2, cfg.head_dim), -3.0),
+        torch.full((1, cfg.num_key_value_heads, 2, cfg.head_dim), -1.0),
+    ], dim=2)
+
+    for read in (lambda: cache.gather(0), lambda: cache.view(0)):
+        k, v = read()
+        assert torch.equal(k, expected_k)
+        assert torch.equal(v, expected_v)
+
+
 def test_paged_attention_matches_contiguous_attention():
     from mie.kv.paged_cache import PagedKVCache
     from mie.model.attention import attention_cached, attention_paged
@@ -609,3 +645,234 @@ def test_gather_paged_pool_exact_boundary_does_not_touch_unused_block():
     assert result.shape == (1, 2, 2, 1)
     assert result[0, 0, :, 0].tolist() == [0.0, 2.0]
     assert result[0, 1, :, 0].tolist() == [1.0, 3.0]
+
+
+def _gather_count_model():
+    from mie.model.transformer import Transformer
+
+    cfg = _cfg()
+    generator = torch.Generator().manual_seed(29)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=generator) * 0.2
+
+    embed = rand(cfg.vocab_size, cfg.hidden_size)
+    weights = {
+        "model.embed_tokens.weight": embed,
+        "model.norm.weight": torch.ones(cfg.hidden_size),
+        "lm_head.weight": embed,
+    }
+    for layer in range(cfg.num_hidden_layers):
+        prefix = f"model.layers.{layer}."
+        weights.update({
+            prefix + "input_layernorm.weight": torch.ones(cfg.hidden_size),
+            prefix + "post_attention_layernorm.weight": torch.ones(cfg.hidden_size),
+            prefix + "self_attn.q_proj.weight": rand(
+                cfg.num_attention_heads * cfg.head_dim, cfg.hidden_size),
+            prefix + "self_attn.k_proj.weight": rand(
+                cfg.num_key_value_heads * cfg.head_dim, cfg.hidden_size),
+            prefix + "self_attn.v_proj.weight": rand(
+                cfg.num_key_value_heads * cfg.head_dim, cfg.hidden_size),
+            prefix + "self_attn.o_proj.weight": rand(
+                cfg.hidden_size, cfg.num_attention_heads * cfg.head_dim),
+            prefix + "mlp.gate_proj.weight": rand(cfg.intermediate_size, cfg.hidden_size),
+            prefix + "mlp.up_proj.weight": rand(cfg.intermediate_size, cfg.hidden_size),
+            prefix + "mlp.down_proj.weight": rand(cfg.hidden_size, cfg.intermediate_size),
+        })
+    return Transformer(cfg, weights).eval()
+
+
+def _spy_paged_gathers(monkeypatch, module, cache_getter):
+    from mie.kv.paged_cache import PagedKVCache
+
+    events = []
+    original_gather = PagedKVCache.gather
+    original_paged = module.attention_paged
+
+    def counting_gather(self, layer, *args, **kwargs):
+        events.append((layer, "cache"))
+        return original_gather(self, layer, *args, **kwargs)
+
+    def counting_paged(q, k_pool, v_pool, **kwargs):
+        cache = cache_getter()
+        layer = next(
+            index for index in range(cache.cfg.num_hidden_layers)
+            if cache.k_pool[index] is k_pool
+        )
+        events.append((layer, "attention_paged"))
+        return original_paged(q, k_pool, v_pool, **kwargs)
+
+    monkeypatch.setattr(PagedKVCache, "gather", counting_gather)
+    monkeypatch.setattr(module, "attention_paged", counting_paged)
+    return events
+
+
+def test_offline_paged_path_gathers_once_per_request_layer(monkeypatch):
+    from mie.engine import offline
+    from mie.engine.request import Request
+
+    model = _gather_count_model()
+    engine = offline._OfflineEngine(
+        model, kv="paged", block_size=4, num_blocks=8,
+    )
+    request = Request(0, 0.0, [1, 2, 3], output_len=1)
+    events = _spy_paged_gathers(
+        monkeypatch, offline, lambda: engine.caches[request.id],
+    )
+
+    engine.step_logits([request])
+
+    # append의 반환 gather와 attention_paged의 pool gather를 합쳐 레이어당 하나다.
+    assert events == [(0, "cache"), (1, "cache")]
+
+
+def test_transformer_paged_path_gathers_once_per_layer(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+    from mie.model import transformer as transformer_module
+
+    model = _gather_count_model()
+    cache = PagedKVCache(model.cfg, block_size=4, num_blocks=8, dtype=torch.float32)
+    cache.set_block_table([0, 1])
+    events = _spy_paged_gathers(
+        monkeypatch, transformer_module, lambda: cache,
+    )
+
+    with torch.no_grad():
+        model(torch.tensor([[1, 2, 3]]), cache=cache, start_pos=0)
+
+    assert events == [(0, "cache"), (1, "cache")]
+
+
+@pytest.mark.parametrize("start,length", [(2, 6), (1, 1), (1, 5), (3, 1), (3, 5)])
+def test_paged_append_block_segments_match_contiguous(start, length):
+    from mie.kv.contiguous import ContiguousKVCache
+    from mie.kv.paged_cache import PagedKVCache
+
+    cfg = _cfg()
+    total = start + length
+    contiguous = ContiguousKVCache(
+        cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=total,
+    )
+    paged = PagedKVCache(cfg, 4, 8, torch.float32)
+    paged.set_block_table([0, 1, 2])
+    generator = torch.Generator().manual_seed(1000 + start * 10 + length)
+
+    for pos in range(start):
+        for layer in range(cfg.num_hidden_layers):
+            k = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            v = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            contiguous.append(layer, k, v)
+            paged.append(layer, k, v)
+
+    inputs = []
+    for layer in range(cfg.num_hidden_layers):
+        k = torch.randn(1, cfg.num_key_value_heads, length, cfg.head_dim,
+                        generator=generator)
+        v = torch.randn(1, cfg.num_key_value_heads, length, cfg.head_dim,
+                        generator=generator)
+        inputs.append((k, v))
+        kc, vc = contiguous.append(layer, k, v)
+        kp, vp = paged.append(layer, k, v)
+        assert torch.equal(kc, kp)
+        assert torch.equal(vc, vp)
+        # 첫 칸과 마지막 칸을 포함한 새 구간의 값을 직접 단정한다.
+        assert torch.equal(kp[:, :, start:start + length], k)
+        assert torch.equal(vp[:, :, start:start + length], v)
+
+    for layer, (k, v) in enumerate(inputs):
+        kc, vc = contiguous.view(layer)
+        kp, vp = paged.view(layer)
+        assert torch.equal(kc, kp)
+        assert torch.equal(vc, vp)
+        assert torch.equal(kp[:, :, start:start + length], k)
+        assert torch.equal(vp[:, :, start:start + length], v)
+
+
+def test_paged_append_copy_count_is_per_affected_block(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cfg = _cfg()
+    cache = PagedKVCache(cfg, 4, 8, torch.float32)
+    cache.set_block_table([0, 1], start_len=2)
+    original_copy = torch.Tensor.copy_
+    copied_lengths = []
+
+    def counting_copy(self, source, *args, **kwargs):
+        copied_lengths.append(self.shape[0])
+        return original_copy(self, source, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "copy_", counting_copy)
+    for layer in range(cfg.num_hidden_layers):
+        k = torch.zeros(1, cfg.num_key_value_heads, 6, cfg.head_dim)
+        v = torch.zeros(1, cfg.num_key_value_heads, 6, cfg.head_dim)
+        cache.append(layer, k, v)
+
+    # 두 레이어 각각 블록 0의 2토큰과 블록 1의 4토큰을 K/V로 구간 복사한다.
+    assert sorted(copied_lengths) == [2, 2, 2, 2, 4, 4, 4, 4]
+
+
+def test_paged_append_cow_is_once_per_affected_block(monkeypatch):
+    from mie.kv.paged_cache import PagedKVCache
+
+    cfg = _cfg()
+    original = PagedKVCache(cfg, 4, 8, torch.float32)
+    original.set_block_table([0, 1, 2])
+    # 공유 풀 전체를 고정 유한값으로 초기화해 미초기화 NaN을 비교하지 않는다.
+    for layer in range(cfg.num_hidden_layers):
+        original.k_pool[layer].fill_(0.125)
+        original.v_pool[layer].fill_(-0.25)
+    generator = torch.Generator().manual_seed(77)
+    for pos in range(4):
+        for layer in range(cfg.num_hidden_layers):
+            k = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            v = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            original.append(layer, k, v)
+
+    before = [tuple(t.clone() for t in original.view(layer))
+              for layer in range(cfg.num_hidden_layers)]
+    before_pools = [
+        {bid: original.k_pool[layer][bid].clone() for bid in original.block_table}
+        for layer in range(cfg.num_hidden_layers)
+    ]
+    forked = original.fork()
+    cow_calls = []
+    original_cow = forked._cow_if_needed
+
+    def counting_cow(index):
+        cow_calls.append(index)
+        return original_cow(index)
+
+    monkeypatch.setattr(forked, "_cow_if_needed", counting_cow)
+    inputs = []
+    for layer in range(cfg.num_hidden_layers):
+        k = torch.randn(1, cfg.num_key_value_heads, 6, cfg.head_dim,
+                        generator=generator)
+        v = torch.randn(1, cfg.num_key_value_heads, 6, cfg.head_dim,
+                        generator=generator)
+        inputs.append((k, v))
+        forked.append(layer, k, v)
+
+    # 새 쓰기는 논리 블록 1과 2에만 영향을 주며, 레이어마다 한 번씩 COW한다.
+    assert cow_calls == [1, 2, 1, 2]
+    assert original.seq_len == 4
+    assert forked.seq_len == 10
+    assert forked.block_table[0] == original.block_table[0]
+    assert forked.block_table[1] != original.block_table[1]
+    assert forked.block_table[2] != original.block_table[2]
+    for layer, (k, v) in enumerate(inputs):
+        original_k, original_v = original.view(layer)
+        fork_k, fork_v = forked.view(layer)
+        assert torch.equal(original_k, before[layer][0])
+        assert torch.equal(original_v, before[layer][1])
+        assert torch.equal(fork_k[:, :, :4], before[layer][0])
+        assert torch.equal(fork_v[:, :, :4], before[layer][1])
+        assert torch.equal(fork_k[:, :, 4:], k)
+        assert torch.equal(fork_v[:, :, 4:], v)
+        for bid in original.block_table:
+            assert torch.equal(original.k_pool[layer][bid], before_pools[layer][bid])
+        assert torch.equal(forked.k_pool[layer][forked.block_table[0]],
+                           before_pools[layer][0])

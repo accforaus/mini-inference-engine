@@ -35,6 +35,6 @@ def test_uv_run_works_for_other_uid():
 
 def test_pytest_cache_is_writable_for_other_uid():
     # 소스 디렉터리(/app)는 root 소유라서 캐시를 거기에 쓰면 경고가 난다. 경고를 오류로 본다.
-    r = run_as_other_user("uv", "run", "pytest", "-q", "-W", "error::pytest.PytestCacheWarning",
-                          "tests/test_prng.py")
+    r = run_as_other_user("uv", "run", "pytest", "-q", "-o", "cache_dir=/tmp/pytest-cache",
+                          "-W", "error::pytest.PytestCacheWarning", "tests/test_prng.py")
     assert r.returncode == 0, r.stdout + r.stderr

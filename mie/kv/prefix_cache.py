@@ -115,30 +115,47 @@ class PrefixCache:
         """
         tokens = list(tokens)
         hashes = block_hashes(None, tokens, self.block_size)
-        hit_ids: list[int] = []
-        for h in hashes:
-            bid = self._hash_to_block.get(h)
-            if bid is None:
-                break  # 해시 체인은 연속이다: 한 블록이 miss면 그 뒤도 전부 miss
-            hit_ids.append(bid)
-        n_new_full = len(hashes) - len(hit_ids)
-        remainder = len(tokens) - len(hashes) * self.block_size
-        n_new = n_new_full + (1 if remainder > 0 else 0)
-        for bid in hit_ids:
-            self.allocator.use(bid)  # 적중 블록은 인용한다(먼저: free 목록에서 빼야 한다)
-        new_ids: list[int] = []
-        for _ in range(n_new):
-            bid = self.allocator.allocate()
-            self._forget(bid)  # 낡은 해시 항목을 잊는다(재사용에 의한 LRU 축출)
-            new_ids.append(bid)
-        return PrefillPlan(
-            hit_block_ids=hit_ids,
-            new_block_ids=new_ids,
-            block_ids=hit_ids + new_ids,
-            hashes=hashes,
-            last_hash=hashes[-1] if hashes else None,
-            start_pos=len(hit_ids) * self.block_size,
+        allocator_snapshot = (
+            self.allocator.refcounts,
+            self.allocator.free_blocks,
+            tuple(self.allocator._in_free),
         )
+        hash_snapshot = dict(self._hash_to_block)
+        block_hash_snapshot = dict(self._block_hash)
+        try:
+            hit_ids: list[int] = []
+            for h in hashes:
+                bid = self._hash_to_block.get(h)
+                if bid is None:
+                    break  # 해시 체인은 연속이다: 한 블록이 miss면 그 뒤도 전부 miss
+                hit_ids.append(bid)
+            n_new_full = len(hashes) - len(hit_ids)
+            remainder = len(tokens) - len(hashes) * self.block_size
+            n_new = n_new_full + (1 if remainder > 0 else 0)
+            for bid in hit_ids:
+                self.allocator.use(bid)  # 적중 블록은 인용한다(먼저: free 목록에서 빼야 한다)
+            new_ids: list[int] = []
+            for _ in range(n_new):
+                bid = self.allocator.allocate()
+                self._forget(bid)  # 낡은 해시 항목을 잊는다(재사용에 의한 LRU 축출)
+                new_ids.append(bid)
+            return PrefillPlan(
+                hit_block_ids=hit_ids,
+                new_block_ids=new_ids,
+                block_ids=hit_ids + new_ids,
+                hashes=hashes,
+                last_hash=hashes[-1] if hashes else None,
+                start_pos=len(hit_ids) * self.block_size,
+            )
+        except Exception:
+            refcounts, free_blocks, in_free = allocator_snapshot
+            self.allocator._refcount[:] = refcounts
+            self.allocator._free.clear()
+            self.allocator._free.extend(free_blocks)
+            self.allocator._in_free[:] = in_free
+            self._hash_to_block = hash_snapshot
+            self._block_hash = block_hash_snapshot
+            raise
 
     def register(self, plan: PrefillPlan) -> None:
         """prefill이 끝난 뒤 꽉 찬 블록들의 해시를 등록한다. 반쪽 블록은 등록하지 않는다."""
@@ -152,7 +169,7 @@ class PrefixCache:
 
     def release(self, plan: PrefillPlan) -> None:
         """요청이 끝난 뒤 블록을 반환한다. 해시 항목은 남는다(블록을 다시 쓸 때 잊는다)."""
-        for bid in plan.block_ids:
+        for bid in reversed(plan.block_ids):
             self.allocator.release(bid)
 
     def allocate_extra(self, n: int) -> list[int]:

@@ -160,7 +160,7 @@ def test_prefix_cache_lru_evicts_oldest_entry():
     assert set(block_hashes(None, b, bs)) & after == set()
     assert set(block_hashes(None, a, bs)) <= after
     assert set(block_hashes(None, c, bs)) <= after
-    assert d.new_block_ids == pb.block_ids  # b가 쓰던 블록을 그대로 집었다
+    assert d.new_block_ids == list(reversed(pb.block_ids))  # 역순 반환 후 LRU 순서
 
 
 def test_prefix_cache_evicts_only_unrefcounted():
@@ -256,6 +256,45 @@ def test_trace_from_header_reproduces():
     assert [r["long"] for r in rebuilt["rows"]] == [r["long"] for r in trace["rows"]]
 
 
+def test_trace_long_shared_prefix_tokens_zero_preserves_legacy_bytes():
+    kwargs = dict(
+        seed=11, n=8, prompt_tokens=16, output_len=3,
+        long_prompt_ratio=0.5, long_prompt_len=64, vocab_limit=200,
+        arrival_mean_interval=1.0,
+    )
+    baseline = make_trace(**kwargs)
+    explicit_zero = make_trace(**kwargs, long_shared_prefix_tokens=0)
+
+    assert trace_to_text(explicit_zero) == trace_to_text(baseline)
+    old_header = dict(baseline["header"])
+    old_header.pop("long_shared_prefix_tokens", None)
+    assert trace_to_text(trace_from_header(old_header)) == trace_to_text(baseline)
+
+
+def test_trace_long_shared_prefix_tokens_shares_long_prompts_and_roundtrips():
+    kwargs = dict(
+        seed=12, n=8, prompt_tokens=16, output_len=3,
+        long_prompt_ratio=0.5, long_prompt_len=64, vocab_limit=200,
+    )
+    baseline = make_trace(**kwargs)
+    trace = make_trace(**kwargs, long_shared_prefix_tokens=32)
+    long_rows = [row for row in trace["rows"] if row["long"]]
+    baseline_long_rows = [row for row in baseline["rows"] if row["long"]]
+
+    assert len(long_rows) == 4
+    assert all(
+        row["prompt_ids"][:32] == long_rows[0]["prompt_ids"][:32]
+        for row in long_rows
+    )
+    assert [row["prompt_ids"][32:] for row in long_rows] == [
+        row["prompt_ids"][32:] for row in baseline_long_rows
+    ]
+    assert [row["prompt_ids"] for row in trace["rows"] if not row["long"]] == [
+        row["prompt_ids"] for row in baseline["rows"] if not row["long"]
+    ]
+    assert trace_to_text(trace_from_header(trace["header"])) == trace_to_text(trace)
+
+
 def test_trace_shared_prefix_lines_up():
     # shared_prefix_ratio=1.0 → 모든 요청의 프롬프트가 통째로 같다
     trace = make_trace(seed=3, n=8, prompt_tokens=32, shared_prefix_ratio=1.0, vocab_limit=50)
@@ -292,6 +331,24 @@ def test_trace_make_cli_success(tmp_path):
     trace = load_trace(out.read_text())
     assert trace["header"]["n"] == 5
     assert len(trace["rows"]) == 5
+
+
+def test_trace_make_cli_writes_long_shared_prefix_tokens(tmp_path):
+    out = tmp_path / "shared.jsonl"
+    p = _run_cli([
+        "trace", "make", "--seed", "0", "--n", "8",
+        "--prompt-tokens", "16", "--long-prompt-ratio", "0.5",
+        "--long-prompt-len", "64", "--long-shared-prefix-tokens", "32",
+        "--out", str(out),
+    ])
+    assert p.returncode == 0, p.stderr
+    trace = load_trace(out.read_text())
+    assert trace["header"]["long_shared_prefix_tokens"] == 32
+    long_rows = [row for row in trace["rows"] if row["long"]]
+    assert all(
+        row["prompt_ids"][:32] == long_rows[0]["prompt_ids"][:32]
+        for row in long_rows
+    )
 
 
 def test_trace_make_cli_rejects_bad_shared_prefix_ratio(tmp_path):

@@ -13,6 +13,7 @@ from pathlib import Path
 
 _SERVER_SCRIPT = r"""
 import json
+import sys
 from mie.engine import api
 
 
@@ -43,6 +44,7 @@ class _Tokenizer:
 
 class _Generator:
     tokenizer = _Tokenizer()
+    last_finish_reason = "stop"
 
     def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None):
         if on_first_token is not None:
@@ -60,7 +62,41 @@ class _Generator:
         return self.tokenizer.decode(generated), 0.0
 
 
-serving = api.ServingEngine(_Generator(), metrics_enabled=False)
+def _batch_serving(generator):
+    from mie.engine import batch_serving
+    from mie.engine.request import FINISHED
+
+    class _FakeOfflineEngine:
+        def __init__(self, model, **kwargs):
+            del model, kwargs
+            self.caches = {}
+
+        def step(self, requests):
+            chosen = {}
+            for request in requests:
+                token = 4 + len(request.generated)
+                request.generated.append(token)
+                chosen[request.id] = token
+                self.caches[request.id] = object()
+                if len(request.generated) >= request.output_len:
+                    request.status = FINISHED
+            return chosen
+
+        def release(self, request_id):
+            self.caches.pop(request_id, None)
+
+    batch_serving._OfflineEngine = _FakeOfflineEngine
+    generator.model = object()
+    return batch_serving.BatchServingEngine(
+        generator, max_batch=2, kv="paged", block_size=16,
+        num_blocks=64, metrics_enabled=False,
+    )
+
+
+if sys.argv[1:] == ["batch"]:
+    serving = _batch_serving(_Generator())
+else:
+    serving = api.ServingEngine(_Generator(), metrics_enabled=False)
 httpd = api.make_server(serving, "127.0.0.1", 0)
 host, port = httpd.server_address
 print(json.dumps({"port": port}), flush=True)
@@ -72,10 +108,13 @@ finally:
 """
 
 
-def _start_server():
+def _start_server(*, batch=False):
     root = Path(__file__).resolve().parents[1]
+    command = [sys.executable, "-c", _SERVER_SCRIPT]
+    if batch:
+        command.append("batch")
     process = subprocess.Popen(
-        [sys.executable, "-c", _SERVER_SCRIPT],
+        command,
         cwd=root,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -150,6 +189,138 @@ def test_v1_completions_stream_uses_the_openai_response_shape():
     finally:
         _stop_server(process)
     assert process.poll() is not None
+
+
+def test_v1_completions_batch_unbuffered_stream_includes_finish_reason():
+    process, port = _start_server(batch=True)
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/completions",
+            data=json.dumps({
+                "model": "Qwen/Qwen3-8B", "prompt": [1, 2, 3],
+                "max_tokens": 3, "stream": True,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            assert response.status == 200
+            body = response.read().decode("utf-8")
+        events = [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]
+        assert events[-1] == "[" + "DONE]"
+        payloads = [json.loads(event) for event in events[:-1]]
+        token_payloads = [
+            payload for payload in payloads
+            if payload["choices"] and payload["choices"][0].get("text")
+        ]
+        assert [payload["choices"][0]["text"] for payload in token_payloads] == ["A", "B", "C"]
+        assert all(payload["choices"][0]["finish_reason"] is None for payload in token_payloads)
+        finish_indexes = [
+            index for index, payload in enumerate(payloads)
+            for choice in payload["choices"] if choice.get("finish_reason") is not None
+        ]
+        assert finish_indexes, "unbuffered completions stream must emit a non-null finish_reason"
+        assert len(finish_indexes) == 1
+        finish = payloads[finish_indexes[0]]["choices"][0]
+        assert finish["finish_reason"] == "stop"
+        usage_indexes = [index for index, payload in enumerate(payloads) if "usage" in payload]
+        assert usage_indexes == [len(payloads) - 1]
+        assert finish_indexes[0] < usage_indexes[0]
+        assert payloads[usage_indexes[0]]["usage"] == {"completion_tokens": 3}
+    finally:
+        _stop_server(process)
+
+
+def test_batch_generate_nonstream_preserves_legacy_result_shape():
+    process, port = _start_server(batch=True)
+    try:
+        responses = {}
+        for path, body in (
+            ("/generate", {"prompt_ids": [1, 2, 3], "output_len": 3}),
+            ("/v1/generate", {"prompt": "hello", "max_tokens": 3, "stream": False}),
+        ):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                assert response.status == 200
+                responses[path] = json.loads(response.read().decode("utf-8"))
+        assert {path: set(payload) for path, payload in responses.items()} == {
+            "/generate": {"text", "ttft_s", "e2e_s"},
+            "/v1/generate": {"text", "ttft_s", "e2e_s"},
+        }
+    finally:
+        _stop_server(process)
+
+
+def test_batch_v1_generate_stream_preserves_token_and_done_events():
+    process, port = _start_server(batch=True)
+    generate_request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/generate",
+        data=json.dumps({"prompt": "hello", "max_tokens": 3, "stream": True}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(generate_request, timeout=15) as response:
+            assert response.status == 200
+            body = response.read().decode("utf-8")
+        events = [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]
+        assert events[-1] == "[DONE]"
+        payloads = [json.loads(event) for event in events[:-1]]
+        assert len(events) == 4, events
+        assert [payload["choices"][0]["delta"]["content"] for payload in payloads] == ["A", "B", "C"]
+        assert all("finish_reason" not in payload["choices"][0] for payload in payloads)
+    finally:
+        _stop_server(process)
+
+
+def test_v1_completions_flushes_pending_text_before_finish_reason():
+    process, port = _start_server()
+    try:
+        for max_tokens, expected in ((1, "\ufffd"), (2, "é")):
+            stream_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/completions",
+                data=json.dumps({
+                    "model": "Qwen/Qwen3-8B", "prompt": [7],
+                    "max_tokens": max_tokens, "stream": True,
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(stream_request, timeout=15) as response:
+                payloads = _stream_payloads(response.read().decode("utf-8"))
+            texts = [
+                choice.get("text", "")
+                for payload in payloads
+                for choice in payload["choices"]
+                if choice.get("text")
+            ]
+            assert texts == [expected]
+            text_indexes = [
+                index for index, payload in enumerate(payloads)
+                for choice in payload["choices"] if choice.get("text")
+            ]
+            finish_indexes = [
+                index for index, payload in enumerate(payloads)
+                for choice in payload["choices"]
+                if choice.get("finish_reason") is not None
+            ]
+            assert text_indexes and finish_indexes
+            assert max(text_indexes) < min(finish_indexes)
+
+            full_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/completions",
+                data=json.dumps({
+                    "model": "Qwen/Qwen3-8B", "prompt": [7],
+                    "max_tokens": max_tokens, "stream": False,
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(full_request, timeout=15) as response:
+                full = json.loads(response.read().decode("utf-8"))
+            assert "".join(texts) == full["choices"][0]["text"]
+    finally:
+        _stop_server(process)
 
 
 def test_v1_generate_stream_matches_full_decode_for_split_multibyte_token():

@@ -9,15 +9,22 @@ stages, so the four stage values add up to the measured total.
 The engine implementation is not changed.  Timers temporarily wrap the public
 ``step``/``step_logits`` methods (and the existing paged prefill/decode helpers
 for that path), then restore them.  Prefill and decode measure model-step time;
-``sched`` is the remaining time inside a normal ``step``.  The residual includes
-tokenization, sampling, callbacks, and I/O.
+``sched`` is the remaining time inside a normal ``step``.  Token selection is
+temporarily wrapped through ``torch.argmax`` so both the generic and the special
+paged paths charge that time to ``other``.  ``other`` is the residual including
+tokenization, token selection, callbacks, and I/O, so the four stages add up to
+the measured total.  Each combination gets one discarded warmup run and each
+repeat rotates the combination order.
 """
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import math
 from numbers import Real
+from pathlib import Path
+import shlex
 import sys
 import time
 
@@ -29,6 +36,41 @@ from mie.prompts import FIXED_PROMPT
 STAGE_NAMES = ("prefill", "decode", "sched", "other")
 COLUMNS = ("combo", *STAGE_NAMES, "total")
 BASELINE_COMBO = "nocache"
+INPUT_ID = "ch12-stage-time-smollm2-135m-cpu"
+
+
+def table_sha256(document: dict) -> str:
+    """Hash the table JSON payload written beside its metadata sidecar."""
+    payload = {"columns": document["columns"], "rows": document["rows"]}
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _command(argv) -> str:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    return shlex.join(["python", "bench/run_ch12_stage_time.py", *arguments])
+
+
+def _stamp_table(table: dict, argv) -> None:
+    meta = dict(table.get("meta") or {})
+    meta.setdefault("inputs", INPUT_ID)
+    meta["command"] = _command(argv)
+    meta["sha256"] = table_sha256(table)
+    table["meta"] = meta
+
+
+def _stamp_written_record(name: str, argv) -> None:
+    from mie import report
+
+    path = report.table_path(name)
+    sidecar_path = Path(str(path) + ".meta.json")
+    meta = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    meta.setdefault("inputs", INPUT_ID)
+    meta["command"] = _command(argv)
+    meta["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    sidecar_path.write_text(
+        json.dumps(meta, ensure_ascii=False) + "\n", encoding="utf-8",
+    )
 
 
 def _number(value, name: str) -> float:
@@ -156,7 +198,7 @@ def _timed_engine(engine, clock, *, device="cpu", sync=None):
     Only CUDA measurements wait for outstanding GPU work before a frame's end
     clock is read.  CPU runs add no synchronize call.
     """
-    records = {"prefill": 0.0, "decode": 0.0, "sched": 0.0}
+    records = {"prefill": 0.0, "decode": 0.0, "sched": 0.0, "other": 0.0}
     original_step = getattr(engine, "step", None)
     original_step_logits = getattr(engine, "step_logits", None)
     original_special = getattr(engine, "_generate_paged_special", None)
@@ -174,6 +216,25 @@ def _timed_engine(engine, clock, *, device="cpu", sync=None):
         records[phase] += own
         if active:
             active[-1]["accounted"] += elapsed
+
+    method_originals = []
+
+    def wrap_sched_method(cls, name):
+        original = getattr(cls, name, None)
+        if not callable(original):
+            return
+
+        def timed_sched(*args, **kwargs):
+            started = clock()
+            frame = {"accounted": 0.0}
+            active.append(frame)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                finish_frame(started, frame, "sched")
+
+        method_originals.append((cls, name, original))
+        setattr(cls, name, timed_sched)
 
     if callable(original_step) and callable(original_step_logits):
         def timed_logits(requests):
@@ -219,7 +280,13 @@ def _timed_engine(engine, clock, *, device="cpu", sync=None):
         from mie.engine import paged_serve
     except ImportError:
         paged_serve = None
+    from mie.kv import paged_cache as offline_paged_cache
+    from mie.kv.block_allocator import BlockAllocator
+
+    wrap_sched_method(offline_paged_cache.PagedKVCache, "__init__")
+    wrap_sched_method(BlockAllocator, "allocate")
     if paged_serve is not None:
+        wrap_sched_method(paged_serve.PagedKVCache, "__init__")
         for name, phase in (
             ("_prefill_step", "prefill"),
             ("_decode_step", "decode"),
@@ -256,9 +323,28 @@ def _timed_engine(engine, clock, *, device="cpu", sync=None):
 
             scheduler.schedule = timed_schedule
 
+    import torch
+
+    original_argmax = getattr(torch, "argmax", None)
+    if callable(original_argmax):
+        def timed_argmax(*args, **kwargs):
+            started = clock()
+            frame = {"accounted": 0.0}
+            active.append(frame)
+            try:
+                return original_argmax(*args, **kwargs)
+            finally:
+                finish_frame(started, frame, "other")
+
+        torch.argmax = timed_argmax
+
     try:
         yield records
     finally:
+        if callable(original_argmax):
+            torch.argmax = original_argmax
+        for cls, name, original in reversed(method_originals):
+            setattr(cls, name, original)
         if callable(original_step):
             engine.step = original_step
         if callable(original_step_logits):
@@ -331,7 +417,8 @@ def measure_configuration(
         from mie.engine.engine import EngineConfig
         config_factory = EngineConfig
     config_kwargs = dict(config_kwargs or {})
-    config = config_factory(**flags, **config_kwargs)
+    engine_flags = {name: value for name, value in flags.items() if name != "static"}
+    config = config_factory(**engine_flags, **config_kwargs)
     engine = engine_cls(model, config)
     clock = clock or time.perf_counter
     return _measure_engine(
@@ -362,29 +449,42 @@ def run_stage_time(
     prompt_ids = list(prompt_ids)
     if not prompt_ids:
         raise ValueError("프롬프트 토큰은 비어 있을 수 없다")
-    measurements = {}
-    for _step, flags, combo in cumulative_configs():
-        samples = []
-        for _repeat in range(repeats):
-            if measure_fn is None:
-                sample = measure_configuration(
-                    model, flags, prompt_ids, output_len, combo=combo,
-                    engine_cls=engine_cls, config_factory=config_factory,
-                    config_kwargs=config_kwargs, clock=clock,
-                    device=device, sync=sync,
-                )
-            else:
-                sample = measure_fn(
-                    model, flags, prompt_ids, output_len, combo=combo,
-                    config_kwargs=config_kwargs, clock=clock,
-                )
-            samples.append(coerce_stage_row(sample, combo))
-        measurements[combo] = samples
+    configs = list(cumulative_configs())
+
+    def measure(flags, combo):
+        if measure_fn is None:
+            return measure_configuration(
+                model, flags, prompt_ids, output_len, combo=combo,
+                engine_cls=engine_cls, config_factory=config_factory,
+                config_kwargs=config_kwargs, clock=clock,
+                device=device, sync=sync,
+            )
+        return measure_fn(
+            model, flags, prompt_ids, output_len, combo=combo,
+            config_kwargs=config_kwargs, clock=clock,
+        )
+
+    warmup_order = []
+    for _step, flags, combo in configs:
+        measure(flags, combo)
+        warmup_order.append(combo)
+
+    measurements = {combo: [] for _step, _flags, combo in configs}
+    round_order = []
+    for round_index in range(repeats):
+        shifted = round_index % len(configs)
+        order = configs[shifted:] + configs[:shifted]
+        round_order.append([combo for _step, _flags, combo in order])
+        for _step, flags, combo in order:
+            sample = measure(flags, combo)
+            measurements[combo].append(coerce_stage_row(sample, combo))
     return build_stage_time_table(measurements, meta={
         "batch_size": 1,
         "repeats": repeats,
         "prompt_tokens": len(prompt_ids),
         "output_tokens": output_len,
+        "warmup": warmup_order,
+        "round_order": round_order,
     })
 
 
@@ -409,7 +509,10 @@ def main(argv: list[str] | None = None) -> int:
     trials.add_argument(parser)
     args = parser.parse_args(argv)
     if args.trials != 1:
-        return trials.run_command(main, argv, args, parser)
+        result = trials.run_command(main, argv, args, parser)
+        if result == 0 and args.table_out is not None:
+            _stamp_written_record(args.table_out, argv)
+        return result
     for option, value in (
         ("--max-new-tokens", args.output_len),
         ("--repeats", args.repeats),
@@ -442,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
                 device=args.device,
             )
             table["meta"]["threads"] = thread_metadata(args.threads)
+            _stamp_table(table, argv)
     except (OSError, TypeError, ValueError, RuntimeError, KeyError) as exc:
         parser.error(str(exc))
 

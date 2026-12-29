@@ -170,7 +170,7 @@ def test_continuous_false_uses_sequential_requests(monkeypatch):
 
 def _install_fake_http_server(monkeypatch):
     from mie import cli
-    from mie.engine import api
+    from mie.engine import api, batch_serving
 
     captured = {}
 
@@ -183,7 +183,15 @@ def _install_fake_http_server(monkeypatch):
 
     class FakeServing:
         def __init__(self, engine, metrics_enabled=False):
+            captured["serving_engine"] = self
+
+        def shutdown(self):
             pass
+
+    class FakeBatchServing:
+        def __init__(self, engine, **kwargs):
+            captured["batch_engine"] = engine
+            captured["batch_kwargs"] = kwargs
 
         def shutdown(self):
             pass
@@ -202,10 +210,137 @@ def _install_fake_http_server(monkeypatch):
 
     monkeypatch.setattr(api, "GenerationEngine", FakeEngine)
     monkeypatch.setattr(api, "ServingEngine", FakeServing)
+    monkeypatch.setattr(batch_serving, "BatchServingEngine", FakeBatchServing)
     monkeypatch.setattr(api, "make_server", lambda serving, host, port: FakeServer())
     monkeypatch.setattr(cli, "pinned_threads", lambda threads: nullcontext())
     monkeypatch.setattr(cli, "thread_metadata", lambda threads: {})
     return captured
+
+
+def _resolved_settings(capsys):
+    lines = capsys.readouterr().out.splitlines()
+    serve_lines = [line for line in lines if line.startswith("serve: ")]
+    assert len(serve_lines) == 1
+    required = (
+        "max_batch=", "num_blocks=", "block_size=", "prefix_cache=", "token_budget=",
+    )
+    candidates = [
+        line for line in lines if all(field in line for field in required)
+    ]
+    assert len(candidates) == 1
+    assert candidates[0] != serve_lines[0]
+    fields = {}
+    for token in candidates[0].split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            fields[key] = value.strip(",)")
+    return serve_lines[0], fields
+
+
+def test_http_cli_applies_num_blocks_for_batch_one(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--max-batch", "1", "--num-blocks", "128",
+        "--kv", "paged",
+    ])
+
+    assert rc == 0
+    config = captured.get("config")
+    assert config is not None
+    assert config.num_blocks == 128
+
+
+def test_http_cli_batch_one_num_blocks_auto_selects_paged(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--max-batch", "1", "--num-blocks", "128",
+    ])
+
+    assert rc == 0
+    config = captured["config"]
+    assert config.num_blocks == 128
+    assert config.paged is True
+    assert "serving_engine" in captured
+    assert "batch_kwargs" not in captured
+    assert Engine(_tiny_model(), config)._uses_paged is True
+
+
+def test_http_cli_batch_one_keeps_default_num_blocks(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main(["serve", "--http", "--max-batch", "1", "--kv", "paged"])
+
+    assert rc == 0
+    assert captured["config"].num_blocks == 2048
+
+
+def test_http_cli_logs_resolved_defaults_and_preserves_serve_line(monkeypatch, capsys):
+    from mie import cli
+
+    _install_fake_http_server(monkeypatch)
+    rc = cli.main(["serve", "--http"])
+
+    assert rc == 0
+    serve_line, settings = _resolved_settings(capsys)
+    assert serve_line == (
+        "serve: http://127.0.0.1:0 (model=smollm2-135m, metrics=False)"
+    )
+    assert settings["max_batch"] == "1"
+    assert settings["num_blocks"] == "2048"
+    assert settings["block_size"] == "16"
+    assert settings["prefix_cache"] == "False"
+    assert settings["token_budget"] == "256"
+
+
+def test_http_cli_logs_resolved_explicit_settings(monkeypatch, capsys):
+    from mie import cli
+
+    _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--max-batch", "1", "--num-blocks", "128",
+        "--kv", "paged", "--prefix-cache", "--chunked-prefill",
+        "--token-budget", "3", "--block-size", "4",
+    ])
+
+    assert rc == 0
+    serve_line, settings = _resolved_settings(capsys)
+    assert serve_line == (
+        "serve: http://127.0.0.1:0 (model=smollm2-135m, metrics=False)"
+    )
+    assert settings["max_batch"] == "1"
+    assert settings["num_blocks"] == "128"
+    assert settings["block_size"] == "4"
+    assert settings["prefix_cache"] == "True"
+    assert settings["token_budget"] == "3"
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        ([], None),
+        (["--chunked-prefill"], 256),
+        (["--chunked-prefill", "--token-budget", "3"], 3),
+    ],
+    ids=["chunked-off", "chunked-default", "chunked-explicit"],
+)
+def test_http_cli_batch_logs_actual_token_budget(monkeypatch, capsys, extra, expected):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--max-batch", "2", "--kv", "paged",
+        "--num-blocks", "128", *extra,
+    ])
+
+    assert rc == 0
+    assert captured["batch_kwargs"]["token_budget"] == expected
+    _serve_line, settings = _resolved_settings(capsys)
+    assert settings["token_budget"] == str(expected)
 
 
 def test_http_cli_passes_engine_flags(monkeypatch):
@@ -301,6 +436,27 @@ def test_http_cli_maps_implicit_special_flags_to_paged(monkeypatch, extra):
 
 
 @pytest.mark.parametrize(
+    "extra",
+    [
+        ["--prefix-cache"],
+        ["--chunked-prefill", "--token-budget", "3"],
+    ],
+    ids=["prefix", "chunked"],
+)
+def test_http_cli_num_blocks_allows_implicit_paged_selection(monkeypatch, extra):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    rc = cli.main([
+        "serve", "--http", "--max-batch", "1", "--num-blocks", "128", *extra,
+    ])
+
+    assert rc == 0
+    assert captured["config"].paged is True
+    assert captured["config"].num_blocks == 128
+
+
+@pytest.mark.parametrize(
     "argv",
     [
         ["serve", "--http", "--kv", "contiguous", "--prefix-cache"],
@@ -313,6 +469,10 @@ def test_http_cli_maps_implicit_special_flags_to_paged(monkeypatch, extra):
         ],
         ["serve", "--http", "--chunked-prefill", "--token-budget", "0"],
         ["serve", "--http", "--token-budget", "3"],
+        [
+            "serve", "--http", "--max-batch", "1", "--num-blocks", "128",
+            "--kv", "contiguous",
+        ],
         ["serve", "--http", "--kv", "paged", "--block-size", "0"],
         [
             "serve", "--http", "--kv", "paged", "--block-size", "4",
@@ -329,6 +489,17 @@ def test_http_cli_rejects_invalid_options_before_model_loading(monkeypatch, argv
     captured = _install_fake_http_server(monkeypatch)
     with pytest.raises(SystemExit) as exc_info:
         cli.main(argv)
+
+    assert exc_info.value.code == 2
+    assert "engine_loaded" not in captured
+
+
+def test_http_cli_rejects_repeated_ch09_axes_before_model_loading(monkeypatch):
+    from mie import cli
+
+    captured = _install_fake_http_server(monkeypatch)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["serve", "--http", "--kv", "paged", "--kv", "contiguous"])
 
     assert exc_info.value.code == 2
     assert "engine_loaded" not in captured

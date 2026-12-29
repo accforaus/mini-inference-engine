@@ -54,7 +54,7 @@ def _done():
     return (_DATA + _DONE + "\n\n").encode()
 
 
-def _run(monkeypatch, chunks, *, end, arrival=0.0):
+def _run(monkeypatch, chunks, *, end, arrival=0.0, output_len=1):
     clock = _Clock()
     monkeypatch.setattr(compare.time, "monotonic", clock)
     monkeypatch.setattr(
@@ -62,7 +62,7 @@ def _run(monkeypatch, chunks, *, end, arrival=0.0):
         lambda *args, **kwargs: _Stream(chunks, clock, end),
     )
     return compare._request_completion(
-        "http://127.0.0.1", {"prompt_ids": [1], "output_len": 1},
+        "http://127.0.0.1", {"prompt_ids": [1], "output_len": output_len},
         "model", arrival,
     )
 
@@ -88,7 +88,7 @@ def test_empty_chunk_in_middle_does_not_change_ttft_or_tpot(monkeypatch):
         (6.0, _event("C")),
         (6.0, _event("", "length", {"completion_tokens": 3})),
         (9.0, _done()),
-    ], end=10.0)
+    ], end=10.0, output_len=3)
 
     assert result["ttft_s"] == 2.0
     assert result["tpot_s"] == pytest.approx(2.0)
@@ -101,7 +101,7 @@ def test_multiple_tokens_in_one_chunk_use_usage_denominator(monkeypatch):
         (8.0, _event("C")),
         (9.0, _event("", "length", {"completion_tokens": 3})),
         (9.5, _done()),
-    ], end=10.0)
+    ], end=10.0, output_len=3)
 
     assert result["ttft_s"] == 2.0
     assert result["tpot_s"] == pytest.approx(3.5)
@@ -173,7 +173,7 @@ def test_same_token_arrival_times_across_server_shapes_give_equal_ttft_tpot(
     }
     values = {}
     for name, chunks in shapes.items():
-        result = _run(monkeypatch, chunks, end=10.0)
+        result = _run(monkeypatch, chunks, end=10.0, output_len=3)
         values[name] = (result["ttft_s"], result["tpot_s"], result["tokens"])
 
     assert values["mie"] == (2.0, pytest.approx(3.5), 3)
@@ -196,9 +196,13 @@ def test_summary_and_table_skip_none_tpot():
     none_summary = compare.summarize_results(
         [{"ok": True, "ttft_s": 1.0, "tpot_s": None}], 1.0,
     )
-    table = compare.build_comparison_table({"mie": none_summary}, {})
+    configurations = compare.comparison_rows("vllm")
+    table = compare.build_comparison_table(
+        {row["key"]: none_summary for row in configurations}, {},
+    )
     column = [item["name"] for item in table["columns"]].index("tpot_p50_s")
-    assert table["rows"][0][column] is None
+    assert len(table["rows"]) == 4
+    assert all(row[column] is None for row in table["rows"])
 
 
 _CUDA_DEVICES = [

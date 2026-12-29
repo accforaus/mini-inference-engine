@@ -1,4 +1,4 @@
-# ch10 장면 2: 긴 프롬프트 부하에서 chunked prefill 켜기와 끄기의 TTFT·ITL 요약을 나란히 본다.
+# ch10 장면 2: mixed 트레이스의 예산별 ITL·TTFT와 shared 트레이스의 네 조건 비교를 기록한다.
 Output recordings/out/ch10-chunked-prefill.webm
 
 Set Shell "bash"
@@ -11,18 +11,27 @@ Set TypingSpeed 60ms
 Set Theme "Dracula"
 
 Hide
-Type "export PS1='lab$ ' && cd /app && clear"
+Type "export PS1='lab$ ' && cd /app && clear && mkdir -p recordings/out && export EVIDENCE_TABLE_DIR=recordings/out"
 Enter
 Sleep 300ms
 Show
 
-Type "uv run mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl"
-Enter
-Sleep 1s
-Type "uv run mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256"
+Type "uv run python bench/run_ch10_chunked.py --mode budget-combined --table-kind itl --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_itl_budget.json"
 Enter
 Sleep 2s
-Type "uv run mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged"
+Type "cat recordings/out/ch10_itl_budget.json"
+Enter
+Sleep 2s
+Type "uv run python bench/run_ch10_chunked.py --mode budget-combined --table-kind ttft --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_ttft_long.json"
+Enter
+Sleep 2s
+Type "cat recordings/out/ch10_ttft_long.json"
+Enter
+Sleep 2s
+Type "uv run python bench/run_ch10_chunked.py --mode prefix-chunked --trials 5 --trace bench/traces/ch10-long-shared.jsonl --utilization 0.6 --table-out ch10_prefix_chunked.json"
+Enter
+Sleep 2s
+Type "cat recordings/out/ch10_prefix_chunked.json"
 Enter
 Sleep 2s
 Screenshot recordings/out/ch10-chunked-prefill.png

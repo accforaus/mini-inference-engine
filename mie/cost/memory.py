@@ -11,6 +11,7 @@ from sim.kv_cache import kv_bytes_per_token as _sim_kv_bytes_per_token
 from sim.kv_cache import max_context_for_budget as _sim_max_context_for_budget
 from sim.memory_budget import RUNTIME_OVERHEAD_BYTES
 from sim.memory_budget import max_concurrent_requests as _sim_max_concurrent_requests
+from sim.memory_budget import max_concurrent_requests_int8 as _sim_max_concurrent_requests_int8
 from sim.memory_budget import memory_breakdown as _sim_memory_breakdown
 from sim.memory_budget import weight_bytes as _sim_weight_bytes
 
@@ -25,6 +26,7 @@ __all__ = [
     "kv_bytes_for",
     "kv_bytes_per_token",
     "max_context_for_budget",
+    "max_concurrent_requests_int8",
     "memory_plan",
     "weight_bytes",
     "weight_tensor_shapes",
@@ -39,7 +41,8 @@ SEQ_QWEN3_8B: tuple[int, ...] = (1024, 2048, 4096, 8192, 16384, 32768, 40960)
 PLAN_AVG_SEQS: tuple[int, ...] = (128, 512, 1024, 2048)
 
 
-def kv_bytes_for(cfg: ModelConfig, *, seq: int, batch: int, dtype: str) -> int:
+def kv_bytes_for(cfg: ModelConfig, *, seq: int, batch: int, dtype: str,
+                 group_size: int = 32, compute_dtype: str = "fp32") -> int:
     return kv_bytes(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
@@ -47,19 +50,25 @@ def kv_bytes_for(cfg: ModelConfig, *, seq: int, batch: int, dtype: str) -> int:
         seq=seq,
         batch=batch,
         dtype=dtype,
+        group_size=group_size,
+        compute_dtype=compute_dtype,
     )
 
 
-def kv_bytes_per_token(cfg: ModelConfig, *, dtype: str) -> int | float:
+def kv_bytes_per_token(cfg: ModelConfig, *, dtype: str,
+                       group_size: int = 32, compute_dtype: str = "fp32") -> int | float:
     return _sim_kv_bytes_per_token(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
         head_dim=cfg.head_dim,
         dtype=dtype,
+        group_size=group_size,
+        compute_dtype=compute_dtype,
     )
 
 
-def max_context_for_budget(cfg: ModelConfig, *, budget_bytes: int, batch: int, dtype: str) -> int:
+def max_context_for_budget(cfg: ModelConfig, *, budget_bytes: int, batch: int, dtype: str,
+                           group_size: int = 32, compute_dtype: str = "fp32") -> int:
     return _sim_max_context_for_budget(
         layers=cfg.num_hidden_layers,
         kv_heads=cfg.num_key_value_heads,
@@ -68,6 +77,30 @@ def max_context_for_budget(cfg: ModelConfig, *, budget_bytes: int, batch: int, d
         dtype=dtype,
         budget_bytes=budget_bytes,
         weight_bytes=weight_bytes(cfg, dtype=dtype),
+        group_size=group_size,
+        compute_dtype=compute_dtype,
+    )
+
+
+def max_concurrent_requests_int8(
+    cfg: ModelConfig,
+    *,
+    available_bytes: int,
+    avg_seq: int,
+    batch: int = 1,
+    group_size: int = 32,
+    compute_dtype: str = "fp32",
+) -> int:
+    """ModelConfig에 대한 요청별 int8 캐시 최대 바이트의 동시 요청 수."""
+    return _sim_max_concurrent_requests_int8(
+        available_bytes,
+        avg_seq,
+        layers=cfg.num_hidden_layers,
+        kv_heads=cfg.num_key_value_heads,
+        head_dim=cfg.head_dim,
+        batch=batch,
+        group_size=group_size,
+        compute_dtype=compute_dtype,
     )
 
 
@@ -160,11 +193,14 @@ def memory_plan(
     kv_dtype: str | None = None,
     seq: int | None = None,
     batch: int = 1,
+    group_size: int = 32,
+    compute_dtype: str = "fp32",
 ) -> dict:
     """예산·사용 비율에서 항목별 메모리와 평균 문맥 길이별 동시 요청 수를 계산한다.
 
     dtype은 가중치·활성값 dtype이고, kv_dtype은 KV 캐시 dtype이다.
-    kv_dtype을 주지 않으면 dtype을 따른다(ch07 계약).
+    kv_dtype을 주지 않으면 dtype을 따른다(ch07 계약). int8 KV는 group_size와
+    compute_dtype을 실제 저장 식에 반영한다.
     """
     activation = activation_peak_estimate(cfg, seq=seq, batch=batch, dtype=dtype)
     weights = weight_bytes(cfg, dtype=dtype)
@@ -179,9 +215,26 @@ def memory_plan(
         kv_heads=cfg.num_key_value_heads,
         head_dim=cfg.head_dim,
         dtype=kv,
+        batch=batch,
+        group_size=group_size,
+        compute_dtype=compute_dtype,
     )
-    plan["requests_by_avg_seq"] = {
-        avg_seq: _sim_max_concurrent_requests(plan["max_tokens"], avg_seq)
-        for avg_seq in PLAN_AVG_SEQS
-    }
+    if kv == "int8":
+        available = max(
+            0,
+            plan["usable_bytes"] - plan["weights_bytes"]
+            - plan["activation_bytes"] - plan["runtime_overhead_bytes"],
+        )
+        plan["requests_by_avg_seq"] = {
+            avg_seq: max_concurrent_requests_int8(
+                cfg, available_bytes=available, avg_seq=avg_seq, batch=batch,
+                group_size=group_size, compute_dtype=compute_dtype,
+            )
+            for avg_seq in PLAN_AVG_SEQS
+        }
+    else:
+        plan["requests_by_avg_seq"] = {
+            avg_seq: _sim_max_concurrent_requests(plan["max_tokens"], avg_seq)
+            for avg_seq in PLAN_AVG_SEQS
+        }
     return plan

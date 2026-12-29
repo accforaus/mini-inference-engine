@@ -78,6 +78,21 @@ def test_tiny_variant_logits_match_hf(tmp_path, model_type):
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
 
 
+def test_qwen2_projection_inputs_are_captured(tmp_path):
+    cfg, ours, _hf = _tiny_engines(tmp_path, "qwen2")
+    ids = IDS[:1]
+    with torch.no_grad():
+        logits, captured = ours(ids, return_projection_inputs=True)
+
+    assert logits.shape == (1, ids.shape[1], cfg.vocab_size)
+    assert len(captured) == cfg.num_hidden_layers
+    for layer_inputs in captured:
+        assert len(layer_inputs) == 3
+        assert layer_inputs[0].shape == (1, ids.shape[1], cfg.hidden_size)
+        assert layer_inputs[1].shape == (1, ids.shape[1], cfg.hidden_size)
+        assert layer_inputs[2].shape == (1, ids.shape[1], cfg.hidden_size)
+
+
 def test_batch_prefill_and_decode_match_full_hf_forward(tmp_path):
     cfg, ours, hf = _tiny_engines(tmp_path, "qwen3")
     cache = ContiguousKVCache(

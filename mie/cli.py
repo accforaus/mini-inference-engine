@@ -11,6 +11,7 @@ from pathlib import Path
 
 from bench import sysinfo, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
+from bench.run_ch12_ablation import STEP_NAMES
 from bench.run_ch03_bandwidth import (
     COPY_BYTES_DEFAULT,
     COPY_BYTES_QUICK,
@@ -30,14 +31,16 @@ from mie.cost.memory import (
     DTYPE_BYTES,
     PLAN_AVG_SEQS,
     kv_bytes,
+    max_concurrent_requests_int8,
     max_context_for_budget,
     memory_plan,
 )
 from mie.prompts import FIXED_PROMPT
 from mie.stats import MEDIAN_MIN_N
-from sim.kv_cache import kv_bytes_per_token
+from sim.kv_cache import kv_bytes_per_token, kv_breakdown
 
 QUICK_REPEAT = 10   # --quick의 반복 수. mie.stats.MEDIAN_MIN_N(중앙값 최소 표본 수)와 같다
+STEP_LATENCY_MIN_N = 30
 
 PLAN_COLUMNS = [
     "budget",
@@ -63,6 +66,9 @@ PLAN_COLUMNS_CH13 = [
     "available_bytes",
     "per_token_bytes",
     "max_context",
+    "kv_bytes_at_max_context",
+    "bf16_bytes_at_max_context",
+    "per_element_bytes_at_max_context",
     "max_concurrent_requests",
 ]
 DEFAULT_PLAN_BUDGET_BYTES = 24 * 2**30
@@ -209,6 +215,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as e:
             args.parser.error(f"config를 읽을 수 없다: {e}")
     rows = []
+    compute_dtype = args.compute_dtype or args.dtype
     try:
         if args.kv_dtype is None:
             for budget in budgets:
@@ -233,12 +240,44 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             for kv_dtype in kv_dtypes:
                 for budget in budgets:
                     plan = memory_plan(
-                        cfg, budget, args.util, dtype=args.dtype, kv_dtype=kv_dtype)
+                        cfg, budget, args.util, dtype=args.dtype, kv_dtype=kv_dtype,
+                        group_size=args.kv_group_size, compute_dtype=compute_dtype,
+                    )
                     available = max(
                         0,
                         plan["usable_bytes"] - plan["weights_bytes"]
                         - plan["activation_bytes"] - plan["runtime_overhead_bytes"],
                     )
+                    max_context = min(cfg.max_position_embeddings, plan["max_tokens"])
+                    context_args = dict(
+                        layers=cfg.num_hidden_layers,
+                        kv_heads=cfg.num_key_value_heads,
+                        head_dim=cfg.head_dim,
+                        seq=max_context,
+                        batch=1,
+                        group_size=args.kv_group_size,
+                        compute_dtype=compute_dtype,
+                    )
+                    context_breakdown = kv_breakdown(dtype=kv_dtype, **context_args)
+                    context_bytes = context_breakdown["bytes"]
+                    bf16_context_bytes = kv_bytes(
+                        dtype="bf16", **context_args,
+                    )
+                    per_element_context_bytes = context_breakdown.get(
+                        "per_element_bytes", context_breakdown["bytes"],
+                    )
+                    max_concurrent = 0
+                    if (cfg.max_position_embeddings > 0
+                            and plan["max_tokens"] >= cfg.max_position_embeddings):
+                        # 각 요청이 max_position_embeddings 길이의 별도 캐시를 쓴다.
+                        if kv_dtype == "int8":
+                            # 요청 하나가 max_position_embeddings까지 갈 때의 최대 캐시를 쓴다.
+                            max_concurrent = max_concurrent_requests_int8(
+                                cfg, available_bytes=available, avg_seq=max_context,
+                                group_size=args.kv_group_size, compute_dtype=compute_dtype,
+                            )
+                        elif context_bytes > 0:
+                            max_concurrent = available // context_bytes
                     quotient, remainder = divmod(budget, 2**30)
                     budget_gib = quotient if remainder == 0 else budget / 2**30
                     rows.append(
@@ -252,8 +291,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                             plan["runtime_overhead_bytes"],
                             available,
                             plan["kv_bytes_per_token"],
-                            min(cfg.max_position_embeddings, plan["max_tokens"]),
-                            plan["max_tokens"] // cfg.max_position_embeddings,
+                            max_context,
+                            context_bytes,
+                            bf16_context_bytes,
+                            per_element_context_bytes,
+                            max_concurrent,
                         ]
                     )
             column_names = PLAN_COLUMNS_CH13
@@ -262,6 +304,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     byte_names = {
         "budget", "usable", "weights", "activation_assumed", "overhead_assumed", "kv_cache",
         "weight_bytes", "available_bytes", "per_token_bytes",
+        "kv_bytes_at_max_context", "bf16_bytes_at_max_context",
+        "per_element_bytes_at_max_context",
     }
     columns = []
     for name in column_names:
@@ -380,7 +424,10 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
         if args.budget_gib is not None:
             dtype = _require_dtype(args)
             budget_bytes = int(args.budget_gib * 2**30)
-            n = max_context_for_budget(cfg, budget_bytes=budget_bytes, batch=batch, dtype=dtype)
+            n = max_context_for_budget(
+                cfg, budget_bytes=budget_bytes, batch=batch, dtype=dtype,
+                group_size=args.kv_group_size, compute_dtype=args.compute_dtype,
+            )
             if args.json:
                 print(json.dumps({"value": n, "unit": "token"}, ensure_ascii=False))
             else:
@@ -405,17 +452,37 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
         seqs = [args.seq] if args.seq is not None else _parse_seq_list(args.seq_list)
         if args.seq_list is not None:
             dtype = _require_dtype(args)
-            rows = [[seq, _kv(layers, kv_heads, head_dim, seq, batch, dtype)] for seq in seqs]
+            breakdowns = [
+                kv_breakdown(
+                    layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq,
+                    batch=batch, dtype=dtype, group_size=args.kv_group_size,
+                    compute_dtype=args.compute_dtype,
+                )
+                for seq in seqs
+            ]
+            if dtype == "int8":
+                names = [
+                    "k_code_bytes", "k_scale_bytes", "k_residual_bytes",
+                    "v_code_bytes", "v_scale_bytes", "bytes", "bf16_bytes", "per_element_bytes",
+                ]
+                rows = [[seq, *[breakdown[name] for name in names]]
+                        for seq, breakdown in zip(seqs, breakdowns)]
+            else:
+                names = ["bytes"]
+                rows = [[seq, breakdown["bytes"]]
+                        for seq, breakdown in zip(seqs, breakdowns)]
             if args.table_out:
                 # 표(증거 레코드)의 행 순서는 seq 오름차순이다. stdout은 입력 순서를 유지한다.
-                columns = [{"name": "seq", "unit": "token"}, {"name": "bytes", "unit": "B"}]
+                columns = [{"name": "seq", "unit": "token"}]
+                columns.extend({"name": name, "unit": "B"} for name in names)
                 report.write_table(args.table_out, columns, sorted(rows, key=lambda row: row[0]))
-            print("seq\tbytes")
-            for seq, byte_count in rows:
-                print(f"{seq}\t{byte_count}")
+            print("\t".join(["seq", *names]))
+            for row in rows:
+                print("\t".join(str(value) for value in row))
             return 0
         dtype = _require_dtype(args)
-        n = _kv(layers, kv_heads, head_dim, args.seq, batch, dtype)
+        n = _kv(layers, kv_heads, head_dim, args.seq, batch, dtype,
+                args.kv_group_size, args.compute_dtype)
     except (TypeError, ValueError) as e:
         args.parser.error(str(e))
     if args.json:
@@ -428,8 +495,11 @@ def _cmd_kv_bytes(args: argparse.Namespace) -> int:
     return 0
 
 
-def _kv(layers, kv_heads, head_dim, seq, batch, dtype) -> int:
-    return kv_bytes(layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq, batch=batch, dtype=dtype)
+def _kv(layers, kv_heads, head_dim, seq, batch, dtype, group_size=32, compute_dtype="fp32") -> int:
+    return kv_bytes(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq,
+        batch=batch, dtype=dtype, group_size=group_size, compute_dtype=compute_dtype,
+    )
 
 
 def _parse_seq_list(text: str) -> list[int]:
@@ -453,6 +523,21 @@ def _emit_table(parser: argparse.ArgumentParser, table: dict, table_out: str | N
     print("  ".join(names))
     for row in table["rows"]:
         print("  ".join(str(value) for value in row))
+
+
+def _write_ch15_table(parser, table_out, names, rows, meta=None) -> None:
+    """ch15 딕셔너리 행을 기존 stdout과 같은 값으로 표 파일에 남긴다."""
+    if table_out is None:
+        return
+    try:
+        report.write_table(
+            table_out,
+            [{"name": name} for name in names],
+            [[row[name] for name in names] for row in rows],
+            meta,
+        )
+    except ValueError as e:
+        parser.error(str(e))
 
 
 def _repeat_or_error(parser: argparse.ArgumentParser, repeat: int, quick: bool) -> int:
@@ -560,11 +645,14 @@ def _cmd_bench_structured(args: argparse.Namespace) -> int:
     """mie bench structured: 제약 유무별 TPOT 표(ch14-tpot-overhead-… 레코드)."""
     from bench.run_ch14_structured import tpot_table
 
+    if args.rounds < 1:
+        args.parser.error(f"--rounds는 1 이상이어야 하다(받은 것: {args.rounds})")
     table = trials.run_trials(
         args.parser, args.trials,
         lambda: tpot_table(
             trace_path=args.trace, limit=args.limit,
-            max_new_tokens=args.max_new_tokens, regex=args.regex, threads=args.threads,
+            max_new_tokens=args.max_new_tokens, regex=args.regex,
+            rounds=args.rounds, threads=args.threads,
         ),
     )
     _emit_table(args.parser, table, args.table_out)
@@ -1032,7 +1120,7 @@ def _cmd_eval_ppl_impl(args: argparse.Namespace) -> int:
 
     import torch
 
-    from mie.eval import perplexity
+    from mie.eval import perplexity_details
 
     try:
         weights = _parse_weights_list(args.weights)
@@ -1042,16 +1130,30 @@ def _cmd_eval_ppl_impl(args: argparse.Namespace) -> int:
     for weight_name in weights:
         model, _cfg, tokenizer = _load_weight_engine_and_tokenizer(
             args.model, weight_name, "cpu")
-        rows.append([weight_name, "full", perplexity(model, tokenizer)])
+        details = perplexity_details(model, tokenizer)
+        full_row = [weight_name, "full", details["ppl"], details["n_tokens"]]
         if args.kv_dtype is not None:
-            rows.append([weight_name, args.kv_dtype,
-                         perplexity(model, tokenizer, kv_dtype=args.kv_dtype)])
+            full_row.append(0)
+        rows.append(full_row)
+        if args.kv_dtype is not None:
+            details = perplexity_details(
+                model, tokenizer, kv_dtype=args.kv_dtype,
+                group_size=args.kv_group_size,
+            )
+            rows.append([
+                weight_name, args.kv_dtype, details["ppl"], details["n_tokens"],
+                details["k_quantized_tokens"],
+            ])
+    columns = [
+        {"name": "weights"},
+        {"name": "kv_dtype"},
+        {"name": "ppl", "unit": "ppl"},
+        {"name": "n_tokens", "unit": "token"},
+    ]
+    if args.kv_dtype is not None:
+        columns.append({"name": "k_quantized_tokens", "unit": "token"})
     table = {
-        "columns": [
-            {"name": "weights"},
-            {"name": "kv_dtype"},
-            {"name": "ppl", "unit": "ppl"},
-        ],
+        "columns": columns,
         "rows": rows,
     }
     table["meta"] = thread_metadata(args.threads)
@@ -1059,19 +1161,28 @@ def _cmd_eval_ppl_impl(args: argparse.Namespace) -> int:
     return 0
 
 
-def _generate_sample(model, prompt_ids, max_new_tokens, sampling, rng,
-                     fsm=None, index=None, tok_str=None, device="cpu"):
-    """캐시 없는 단계별 생성. 새로 뽑은 토큰 id 목록을 돌려준다.
+def _content_ids(new_ids, eos_id):
+    """EOS 앞의 토큰만 남겨 텍스트와 형식 판정에 사용한다."""
+    content = []
+    for token_id in new_ids:
+        if eos_id is not None and token_id == eos_id:
+            break
+        content.append(token_id)
+    return content
 
-    fsm(어휘 색인 index, 토큰 id→문자열 tok_str)이 주어지면 매 단계 허용 토큰에
-    마스크를 적용하고 FSM 상태를 글자 단위로 옮긴다. eos로 멈추지 않는다
-    (--timing과 같은 규칙: 항상 max_new_tokens개).
-    """
+
+def _generate_sample(model, prompt_ids, max_new_tokens, sampling, rng,
+                     fsm=None, index=None, tok_str=None, device="cpu",
+                     tokenizer=None, eos_id=None):
+    """색인 조회만으로 제약 생성하고 EOS에서 중단한다."""
     import torch
 
-    from mie.constrained_decoding import apply_mask, step_fsm
     from mie.sampling import sample
 
+    if fsm is not None and index is None:
+        raise ValueError("제약 생성에는 구축된 어휘 색인이 필요하다")
+    if eos_id is None and tokenizer is not None:
+        eos_id = getattr(tokenizer, "eos_id", None)
     ids = torch.tensor([list(prompt_ids)], dtype=torch.long, device=device)
     new_ids: list[int] = []
     states = fsm.start if fsm is not None else None
@@ -1080,13 +1191,23 @@ def _generate_sample(model, prompt_ids, max_new_tokens, sampling, rng,
         while len(new_ids) < max_new_tokens:
             last = logits[0, -1]
             if fsm is not None:
-                last = apply_mask(last, index.index[states])
-            token = sample(last, sampling, rng)
+                mask = index.mask(
+                    states, device=last.device, include_eos=eos_id is not None)
+                if mask.shape != last.shape:
+                    raise ValueError("색인 어휘 크기와 모델 로짓 크기가 다르다")
+                last = last.masked_fill(~mask, float("-inf"))
+            if not torch.isfinite(last).any():
+                raise ValueError("현재 상태에서 허용할 토큰이 없다")
+            token = int(sample(last, sampling, rng))
             new_ids.append(token)
+            if eos_id is not None and token == eos_id:
+                break
+            if fsm is not None:
+                states = index.next_state(states, token)
+                if states is None:
+                    raise ValueError("허용되지 않은 토큰으로 FSM이 전이됐다")
             if len(new_ids) == max_new_tokens:
                 break
-            for ch in tok_str[token]:
-                states = step_fsm(fsm, states, ch)
             ids = torch.tensor([list(prompt_ids) + new_ids], dtype=torch.long, device=device)
             logits = model(input_ids=ids).logits
     return new_ids
@@ -1097,7 +1218,6 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
     import torch
 
     from mie.constrained_decoding import (
-        allowed_tokens,
         build_vocab_index,
         compile_fsm,
         is_accept,
@@ -1119,7 +1239,14 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
     tok_str = dict(zip(vocab_ids, vocab))
     fsm = compile_fsm(args.regex)
     # 어휘 색인은 생성 전에 한 번 구축한다(런타임은 상태별 조회만).
-    index = build_vocab_index(fsm, vocab)
+    model_config = getattr(model, "config", None) or getattr(model, "cfg", None)
+    vocab_size = getattr(model_config, "vocab_size", None)
+    if vocab_size is None:
+        vocab_size = max(vocab_ids + ([tokenizer.eos_id] if tokenizer.eos_id is not None else [])) + 1
+    index = build_vocab_index(
+        fsm, vocab, token_ids=vocab_ids, eos_id=tokenizer.eos_id,
+        vocab_size=vocab_size, device=device,
+    )
 
     prompt = args.prompt if args.prompt is not None else FIXED_PROMPT
     prompt_ids = tokenizer.encode(prompt)
@@ -1145,9 +1272,9 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
                 model, prompt_ids, args.max_new_tokens, sampling, rng,
                 fsm=fsm if constraint == "constrained" else None,
                 index=index if constraint == "constrained" else None,
-                tok_str=tok_str, device=device,
+                tok_str=tok_str, device=device, tokenizer=tokenizer,
             )
-            texts.append(tokenizer.decode(new_ids))
+            texts.append(tokenizer.decode(_content_ids(new_ids, tokenizer.eos_id)))
         outputs[constraint] = texts
         ok = sum(valid(text) for text in texts)
         rows.append([constraint, round(ok / args.samples, 4), args.samples])
@@ -1161,11 +1288,12 @@ def _cmd_generate_regex(args: argparse.Namespace) -> int:
     for i in range(args.samples):
         for constraint in ("unconstrained", "constrained"):
             print(f"sample {i} {constraint}: {outputs[constraint][i]!r}")
-    allowed = allowed_tokens(fsm, fsm.start, vocab)
+    # 생성과 결과 출력 모두 구축한 색인의 실제 token ID를 조회한다.
+    allowed = index.allowed_for(fsm.start)
     print(f"allowed_tokens(start): {len(allowed)}")
     print("id  token")
-    for i in allowed[:20]:
-        print(f"{vocab_ids[i]}  {vocab[i]!r}")
+    for token_id in allowed[:20]:
+        print(f"{token_id}  {decoded[token_id]!r}")
     if len(allowed) > 20:
         print(f"... (나머지 {len(allowed) - 20}개)")
     return 0
@@ -1329,6 +1457,11 @@ def _cmd_eval_passkey_impl(args: argparse.Namespace) -> int:
         "dtype": args.dtype,
         "device": args.device,
     }
+    _write_ch15_table(
+        args.parser, args.table_out,
+        ("length", "rope_scaling", "policy", "accuracy", "correct", "total"),
+        rows, meta,
+    )
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
     else:
@@ -1378,6 +1511,9 @@ def _cmd_eval_ppl_policy(args: argparse.Namespace) -> int:
         "dtype": args.dtype,
         "device": args.device,
     }
+    _write_ch15_table(
+        args.parser, args.table_out, ("length", "policy", "ppl"), rows, meta,
+    )
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
     else:
@@ -1442,6 +1578,11 @@ def _cmd_generate_policy(args: argparse.Namespace) -> int:
         "dtype": args.dtype,
         "device": args.device,
     }
+    _write_ch15_table(
+        args.parser, args.table_out,
+        ("policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"),
+        rows, meta,
+    )
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, allow_nan=False))
     else:
@@ -1616,7 +1757,7 @@ def _cmd_generate_impl(args: argparse.Namespace) -> int:
             cache = QuantizedKVCache(
                 cfg, batch=1, dtype=torch_dtype, impl=modes[0],
                 max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
-                device=args.device,
+                device=args.device, group_size=args.kv_group_size,
             )
         else:
             cache = ContiguousKVCache(
@@ -1635,7 +1776,10 @@ def _cmd_generate_impl(args: argparse.Namespace) -> int:
             print(f"오류: seq {missing}에 도달하지 못했다(생성 중 캐시 길이가 닿지 않는다)", file=sys.stderr)
             return 1
         for seq, nbytes in result.kv_report:
-            formula = kv_bytes_for(cfg, seq=seq, batch=1, dtype=kv_dtype)
+            formula = kv_bytes_for(
+                cfg, seq=seq, batch=1, dtype=kv_dtype,
+                group_size=args.kv_group_size, compute_dtype=args.dtype,
+            )
             print(f"formula seq={seq} bytes={formula}")
             print(f"nbytes seq={seq} bytes={nbytes}")
         if args.kv_dtype == "int8":
@@ -1643,7 +1787,8 @@ def _cmd_generate_impl(args: argparse.Namespace) -> int:
 
             print("kv_axis k=channel v=token")
             value = kv_logits_maxabs(
-                model, prompt_ids + result.new_ids, prompt_len=len(prompt_ids))
+                model, prompt_ids + result.new_ids, prompt_len=len(prompt_ids),
+                group_size=args.kv_group_size)
             print(f"logits_maxabs value={value} unit=logit")
         if args.table_out:
             write_table(args.table_out,
@@ -1687,7 +1832,7 @@ def _cmd_generate_impl(args: argparse.Namespace) -> int:
             cache = QuantizedKVCache(
                 cfg, batch=1, dtype=torch_dtype, impl=modes[0],
                 max_seq=len(prompt_ids) + args.max_new_tokens if modes[0] == "prealloc" else None,
-                device=args.device,
+                device=args.device, group_size=args.kv_group_size,
             )
         else:
             cache = ContiguousKVCache(
@@ -1733,18 +1878,49 @@ def _parse_byte_size(value: str) -> int:
     return int(amount)
 
 
+_BLOCKED_CAUSE_COLUMNS = ("blocked_by_budget", "blocked_by_batch")
+
+
+_CH09_BASE_KEYS = (
+    "n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
+    "p95_ttft_s", "utilization", "iterations", "max_concurrency",
+    *_BLOCKED_CAUSE_COLUMNS, "preemptions", "recomputed_tokens",
+)
+_CH09_LEGACY_WASTE_KEYS = ("reserved", "internal", "external", "paged_internal")
+_CH09_WASTE_KEYS = (
+    "reserved_avg", "reserved_max", "internal_avg", "internal_max", "external",
+    "paged_internal_avg", "paged_internal_max",
+)
+
+
+def _ch09_summary_keys(summary: dict) -> tuple[str, ...]:
+    keys = list(_CH09_BASE_KEYS)
+    if "reserved_avg" in summary:
+        keys.extend(_CH09_WASTE_KEYS)
+    else:
+        keys.extend(_CH09_LEGACY_WASTE_KEYS)
+    keys.append("kv")
+    return tuple(keys)
+
+
 _CH09_FIXED_CLOCK_COLUMNS = frozenset({
-    "iterations", "max_concurrency", "preemptions", "reserved", "internal",
-    "external", "paged_internal",
+    "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch",
+    "preemptions", "recomputed_tokens", "reserved", "internal", "external",
+    "paged_internal", "reserved_avg", "reserved_max", "internal_avg",
+    "internal_max", "paged_internal_avg", "paged_internal_max",
 })
 
 
-def _cmd_serve_ch09(args: argparse.Namespace) -> int:
-    with pinned_threads(args.threads):
-        return _cmd_serve_ch09_impl(args)
+def _ch09_option_values(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
 
 
-def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
+def _cmd_serve_ch09_sweep(args: argparse.Namespace) -> int:
+    """Run one ch09 summary axis with independent request and scheduler state."""
     import torch
 
     from bench.workload import load_trace
@@ -1752,46 +1928,94 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
     from mie.engine.request import Request
     from mie.engine.scheduler import ContinuousScheduler
 
+    kv_values = _ch09_option_values(args.kv) or ["paged"]
+    budget_values = _ch09_option_values(args.kv_budget)
+    block_values = _ch09_option_values(args.block_size) or [16]
+    if args.step_latency:
+        args.parser.error("--step-latency는 summary sweep와 함께 쓸 수 없다")
+    if getattr(args, "schedule_step_ms", None) is not None:
+        args.parser.error("--schedule-step-ms는 ch09 --step-latency에서만 쓸 수 있다")
+    if args.table_out is None:
+        args.parser.error("반복 축은 --table-out과 함께 써야 한다")
+    if sum(len(values) > 1 for values in (kv_values, budget_values, block_values)) > 1:
+        args.parser.error("여러 반복 축을 함께 쓸 수 없다. Cartesian product를 만들지 않는다")
+    if len(kv_values) > 1:
+        axis = "kv"
+        axis_values = kv_values
+    elif len(block_values) > 1:
+        axis = "block_size"
+        axis_values = block_values
+    elif len(budget_values) > 1:
+        axis = "kv_budget"
+        axis_values = budget_values
+    else:
+        args.parser.error("반복 축이 없다")
+    if len(set(axis_values)) != len(axis_values):
+        args.parser.error(f"--{axis.replace('_', '-')}에 같은 값이 반복되면 안 된다")
+
+    slot_tokens = getattr(args, "slot_tokens", None)
+    if slot_tokens is not None and slot_tokens < 1:
+        args.parser.error(f"--slot-tokens는 1 이상이어야 한다(받은 것: {slot_tokens})")
+    if axis != "kv" and slot_tokens is not None and "paged" in kv_values:
+        args.parser.error("--slot-tokens는 --kv paged와 함께 쓸 수 없다")
+    max_batch = 8 if args.max_batch is None else args.max_batch
+    if max_batch < 1:
+        args.parser.error(f"--max-batch는 1 이상이어야 한다(받은 것: {max_batch})")
+    admission = getattr(args, "admission", None) or "final"
+    preempt_on_pressure = bool(getattr(args, "preempt_on_pressure", False))
+    if admission == "current" and any(value != "paged" for value in kv_values):
+        args.parser.error("--admission current는 --kv paged와 함께 써야 한다")
     if args.dtype is None:
         args.dtype = "fp32"
     if args.device is None:
         args.device = "cpu"
     if not args.offline:
         args.parser.error("지금은 --offline만 지원한다")
-    block_sizes = args.block_size if args.block_size is not None else [16]
-    if not block_sizes or any(value < 1 for value in block_sizes):
-        args.parser.error(f"--block-size는 1 이상이어야 한다(받은 것: {block_sizes})")
-    if len(set(block_sizes)) != len(block_sizes):
+    if not block_values or any(value < 1 for value in block_values):
+        args.parser.error(f"--block-size는 1 이상이어야 한다(받은 것: {block_values})")
+    if len(set(block_values)) != len(block_values):
         args.parser.error("--block-size에 같은 값이 반복되면 안 된다")
-    if args.step_latency:
-        if args.kv != "paged":
-            args.parser.error("--step-latency는 --kv paged와 함께 써야 한다")
-        if args.table_out is None:
-            args.parser.error("--step-latency는 --table-out과 함께 써야 한다")
-        if args.warmup < 0 or args.repeat < 1:
-            args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 한다")
-        if args.step_cost_ns is not None:
-            args.parser.error("--step-cost-ns는 --step-latency와 함께 쓸 수 없다")
-    elif len(block_sizes) != 1:
-        args.parser.error("여러 --block-size는 --step-latency와 함께만 쓸 수 있다")
-    if args.table_out is not None:
-        try:
-            report.table_path(args.table_out)
-        except ValueError as error:
-            print(f"오류: {error}", file=sys.stderr)
-            return 1
+    if args.step_cost_ns is not None and args.step_cost_ns <= 0:
+        args.parser.error("--step-cost-ns는 1 이상이어야 한다")
+    try:
+        report.table_path(args.table_out)
+    except ValueError as error:
+        print(f"오류: {error}", file=sys.stderr)
+        return 1
+
     try:
         document = load_trace(args.trace)
-        budget = _parse_byte_size(args.kv_budget)
-        requests = [
-            Request(
-                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
-                int(row["output_len"]),
-            )
-            for row in document["requests"]
-        ]
+        trace_rows = document.get("requests", document.get("rows"))
+        if trace_rows is None:
+            raise ValueError("트레이스에 requests 또는 rows가 없다")
     except (OSError, TypeError, ValueError) as error:
-        args.parser.error(f"트레이스 또는 KV 예산을 읽을 수 없다: {error}")
+        args.parser.error(f"트레이스를 읽을 수 없다: {error}")
+
+    configs = []
+    for axis_value in axis_values:
+        kv = axis_value if axis == "kv" else kv_values[0]
+        block_size = axis_value if axis == "block_size" else block_values[0]
+        raw_budget = (
+            axis_value if axis == "kv_budget"
+            else budget_values[0] if budget_values else None
+        )
+        if axis == "kv" and slot_tokens is not None:
+            row_slot = slot_tokens if kv == "contiguous" else None
+        else:
+            row_slot = slot_tokens
+        if raw_budget is None:
+            budget = None
+        else:
+            try:
+                budget = _parse_byte_size(raw_budget)
+            except (TypeError, ValueError) as error:
+                args.parser.error(f"KV 예산을 읽을 수 없다: {error}")
+        configs.append({
+            "kv": kv,
+            "block_size": block_size,
+            "kv_budget": budget,
+            "slot_tokens": row_slot,
+        })
 
     if args.device == "cuda" and not torch.cuda.is_available():
         print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
@@ -1812,50 +2036,326 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
         head_dim=cfg.head_dim,
         dtype=args.dtype,
     )
+
+    def fresh_requests():
+        return [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in trace_rows
+        ]
+
+    def fresh_scheduler(config):
+        return ContinuousScheduler(
+            max_batch=max_batch, kv_budget=config["kv_budget"],
+            kv_bytes_per_token=per_token if config["kv_budget"] is not None else None,
+            block_size=config["block_size"], kv=config["kv"],
+            slot_tokens=config["slot_tokens"], admission=admission,
+            preempt_on_pressure=preempt_on_pressure,
+        )
+
+    def run_replay(config, request_objects, scheduler, step_cost_ns=None):
+        slot_kwargs = (
+            {} if config["slot_tokens"] is None
+            else {"slot_tokens": config["slot_tokens"]}
+        )
+        return replay_offline(
+            model, request_objects, scheduler, step_cost_ns=step_cost_ns,
+            kv=config["kv"], block_size=config["block_size"],
+            kv_budget=config["kv_budget"], summary_contract="ch09", **slot_kwargs,
+        )
+
+    def run_row(config):
+        try:
+            if args.step_cost_ns is None:
+                result = run_replay(config, fresh_requests(), fresh_scheduler(config))
+            else:
+                fixed_result = run_replay(
+                    config, fresh_requests(), fresh_scheduler(config), args.step_cost_ns,
+                )
+                real_result = run_replay(
+                    config, fresh_requests(), fresh_scheduler(config),
+                )
+                summary = dict(real_result["summary"])
+                for key in _CH09_FIXED_CLOCK_COLUMNS:
+                    if key in summary and key in fixed_result["summary"]:
+                        summary[key] = fixed_result["summary"][key]
+                result = dict(real_result)
+                result["summary"] = summary
+        except (TypeError, ValueError, RuntimeError) as error:
+            args.parser.error(str(error))
+        summary = dict(result["summary"])
+        for key in _BLOCKED_CAUSE_COLUMNS:
+            summary.setdefault(key, 0)
+        summary.setdefault("recomputed_tokens", 0)
+        summary["kv"] = config["kv"]
+        return result, summary
+
+    summaries = []
+    for config in configs:
+        result, summary = run_row(config)
+        summaries.append(summary)
+        for row in result.get("requests", []):
+            print(
+                f"req={row['id']} arrival={row['arrival']:.6f} start={row['start']:.6f} "
+                f"first_token={row['first_token']:.6f} finish={row['finish']:.6f} "
+                f"e2e={row['e2e']:.6f} ttft={row['ttft']:.6f} tokens={row['tokens']}"
+            )
+
+    measurement_keys = list(_ch09_summary_keys(summaries[0]))
+    if measurement_keys[-1] == "kv":
+        measurement_keys.pop()
+    if any(
+        list(_ch09_summary_keys(summary)) != [*measurement_keys, "kv"]
+        for summary in summaries[1:]
+    ):
+        args.parser.error("sweep 행마다 요약 열이 다르다")
+    keys = [
+        *measurement_keys,
+        *([axis] if axis != "kv" else []),
+        "kv",
+    ]
+    table_rows = []
+    for config, summary in zip(configs, summaries):
+        row = [summary[key] for key in measurement_keys]
+        if axis == "kv":
+            row.append(config["kv"])
+        else:
+            row.extend([config[axis], config["kv"]])
+        table_rows.append(row)
+    columns = [{"name": key} for key in keys]
+    if axis == "block_size":
+        columns[-2]["unit"] = "token"
+    elif axis == "kv_budget":
+        columns[-2]["unit"] = "B"
+    meta["axis_columns"] = [axis]
+    meta["slot_tokens_by_row"] = [config["slot_tokens"] for config in configs]
+    if args.step_cost_ns is not None:
+        meta["clock_by_column"] = {
+            key: "fixed" if key in _CH09_FIXED_CLOCK_COLUMNS else "real"
+            for key in keys if key not in meta["axis_columns"]
+        }
+    print("\t".join(keys))
+    for row in table_rows:
+        print("\t".join(str(value) for value in row))
+    try:
+        report.write_table(args.table_out, columns, table_rows, meta)
+    except (OSError, ValueError) as error:
+        print(f"오류: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "columns": columns, "rows": table_rows, "meta": meta,
+    }, ensure_ascii=False))
+    return 0
+
+
+def _cmd_serve_ch09(args: argparse.Namespace) -> int:
+    with pinned_threads(args.threads):
+        return _cmd_serve_ch09_impl(args)
+
+
+def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
+    kv_values = _ch09_option_values(args.kv)
+    budget_values = _ch09_option_values(args.kv_budget)
+    block_values = _ch09_option_values(args.block_size)
+    paired_step_latency = args.step_latency and len(kv_values) > 1
+    if paired_step_latency:
+        if len(kv_values) != 2 or set(kv_values) != {"contiguous", "paged"}:
+            args.parser.error("단계 지연의 반복 --kv는 contiguous와 paged를 한 번씩 써야 한다")
+        if len(budget_values) > 1:
+            args.parser.error("단계 지연은 단일 --kv-budget과 함께 써야 한다")
+        args.kv = "contiguous"
+    elif (
+        len(kv_values) > 1 or len(budget_values) > 1
+        or (len(block_values) > 1 and not args.step_latency)
+    ):
+        return _cmd_serve_ch09_sweep(args)
+    else:
+        args.kv = kv_values[0] if kv_values else "paged"
+    args.kv_budget = budget_values[0] if budget_values else None
+
+    import torch
+
+    from bench.workload import load_trace
+    from mie.engine.offline import replay_offline
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    slot_tokens = getattr(args, "slot_tokens", None)
+    if slot_tokens is not None and slot_tokens < 1:
+        args.parser.error(f"--slot-tokens는 1 이상이어야 한다(받은 것: {slot_tokens})")
+    if args.kv == "paged" and slot_tokens is not None:
+        args.parser.error("--slot-tokens는 --kv paged와 함께 쓸 수 없다")
+    slot_kwargs = {} if slot_tokens is None else {"slot_tokens": slot_tokens}
+    schedule_kwargs = {}
+    if args.schedule_step_ms is not None:
+        schedule_kwargs["schedule_step_ns"] = args.schedule_step_ms * 1_000_000
+    max_batch = 8 if args.max_batch is None else args.max_batch
+    if max_batch < 1:
+        args.parser.error(f"--max-batch는 1 이상이어야 한다(받은 것: {max_batch})")
+    admission = getattr(args, "admission", None) or "final"
+    preempt_on_pressure = bool(getattr(args, "preempt_on_pressure", False))
+    if admission == "current" and args.kv != "paged":
+        args.parser.error("--admission current는 --kv paged와 함께 써야 한다")
+
+    if args.dtype is None:
+        args.dtype = "fp32"
+    if args.device is None:
+        args.device = "cpu"
+    if not args.offline:
+        args.parser.error("지금은 --offline만 지원한다")
+    block_sizes = args.block_size if args.block_size is not None else [16]
+    if not block_sizes or any(value < 1 for value in block_sizes):
+        args.parser.error(f"--block-size는 1 이상이어야 한다(받은 것: {block_sizes})")
+    if len(set(block_sizes)) != len(block_sizes):
+        args.parser.error("--block-size에 같은 값이 반복되면 안 된다")
+    block_size = block_sizes[0]
+    step_conditions = None
+    if args.step_latency:
+        if paired_step_latency:
+            if slot_tokens is not None:
+                args.parser.error("단계 지연의 반복 --kv 조건에는 --slot-tokens를 쓸 수 없다")
+            if admission != "final":
+                args.parser.error("단계 지연의 반복 --kv 조건에는 --admission final을 써야 한다")
+            step_conditions = [("contiguous", None, 16)] + [
+                ("paged", value, value) for value in sorted(block_sizes)
+            ]
+        else:
+            if args.kv != "paged":
+                args.parser.error("--step-latency는 --kv paged와 함께 써야 한다")
+            step_conditions = [
+                ("paged", value, value) for value in sorted(block_sizes)
+            ]
+        if args.table_out is None:
+            args.parser.error("--step-latency는 --table-out과 함께 써야 한다")
+        if args.warmup < 0 or args.repeat < 1:
+            args.parser.error("--warmup은 0 이상, --repeat는 1 이상이어야 한다")
+        if args.trials < 1:
+            args.parser.error(f"--trials는 1 이상이어야 한다(받은 것: {args.trials})")
+        if args.step_cost_ns is not None:
+            args.parser.error("--step-cost-ns는 --step-latency와 함께 쓸 수 없다")
+    elif len(block_sizes) != 1:
+        args.parser.error("여러 --block-size는 --step-latency와 함께만 쓸 수 있다")
+    if args.table_out is not None:
+        try:
+            report.table_path(args.table_out)
+        except ValueError as error:
+            print(f"오류: {error}", file=sys.stderr)
+            return 1
+    try:
+        document = load_trace(args.trace)
+        rows = document.get("requests", document.get("rows"))
+        if rows is None:
+            raise ValueError("트레이스에 requests 또는 rows가 없다")
+        budget = (
+            None if args.kv_budget is None and slot_tokens is not None
+            else _parse_byte_size(args.kv_budget)
+        )
+        requests = [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in rows
+        ]
+    except (OSError, TypeError, ValueError) as error:
+        args.parser.error(f"트레이스 또는 KV 예산을 읽을 수 없다: {error}")
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("cuda를 쓸 수 없다: torch.cuda.is_available()이 거짓이다(CPU로 바꾸지 않는다)",
+              file=sys.stderr)
+        return 1
+    try:
+        model, cfg, _tokenizer = _load_engine_and_tokenizer(
+            args.model, args.dtype, args.device
+        )
+    except Exception as error:
+        args.parser.error(f"모델을 읽을 수 없다: {error}")
+    meta = thread_metadata(args.threads)
+    if args.step_cost_ns is not None:
+        meta["step_cost_ns"] = args.step_cost_ns
+    if schedule_kwargs:
+        meta["schedule_step_ns"] = schedule_kwargs["schedule_step_ns"]
+    per_token = kv_bytes_per_token(
+        layers=cfg.num_hidden_layers,
+        kv_heads=cfg.num_key_value_heads,
+        head_dim=cfg.head_dim,
+        dtype=args.dtype,
+    )
     if args.step_latency:
         samples: dict[tuple[int, int], list[float]] = {}
-        for block_size in block_sizes:
-            for run in range(args.warmup + args.repeat):
-                requests = [
-                    Request(
-                        int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
-                        int(row["output_len"]),
-                    )
-                    for row in document["requests"]
-                ]
-                scheduler = ContinuousScheduler(
-                    max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
-                    block_size=block_size, kv=args.kv,
-                )
-                try:
-                    result = replay_offline(
-                        model, requests, scheduler, kv=args.kv,
-                        block_size=block_size, kv_budget=budget,
-                    )
-                except (TypeError, ValueError, RuntimeError) as error:
-                    args.parser.error(str(error))
-                if run < args.warmup:
-                    continue
-                for timing in result["step_timings"]:
-                    for position in timing["positions"].values():
-                        samples.setdefault((block_size, position), []).append(
-                            timing["duration_s"]
-                        )
-        rows = []
-        for block_size, position in sorted(samples):
-            values = samples[(block_size, position)]
-            rows.append([
-                block_size, position, len(values), statistics.median(values), max(values),
+        round_order = []
+        indexed_conditions = list(enumerate(step_conditions))
+        for trial in range(args.trials):
+            offset = trial % len(indexed_conditions)
+            rotated_conditions = (
+                indexed_conditions[offset:] + indexed_conditions[:offset]
+            )
+            round_order.append([
+                [condition_kv, display_block_size]
+                for _index, (condition_kv, display_block_size, _block_size)
+                in rotated_conditions
             ])
+            for condition_index, (
+                condition_kv, display_block_size, condition_block_size
+            ) in rotated_conditions:
+                for run in range(args.warmup + args.repeat):
+                    requests = [
+                        Request(
+                            int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                            int(row["output_len"]),
+                        )
+                        for row in rows
+                    ]
+                    scheduler = ContinuousScheduler(
+                        max_batch=max_batch, kv_budget=budget,
+                        kv_bytes_per_token=per_token if budget is not None else None,
+                        block_size=condition_block_size, kv=condition_kv, slot_tokens=slot_tokens,
+                        admission=admission, preempt_on_pressure=preempt_on_pressure,
+                    )
+                    try:
+                        result = replay_offline(
+                            model, requests, scheduler, kv=condition_kv,
+                            block_size=condition_block_size, kv_budget=budget,
+                            summary_contract="ch09", **slot_kwargs, **schedule_kwargs,
+                        )
+                    except (TypeError, ValueError, RuntimeError) as error:
+                        args.parser.error(str(error))
+                    if run < args.warmup:
+                        continue
+                    for timing in result["step_timings"]:
+                        if timing.get("kind") != "decode":
+                            continue
+                        for position in timing["positions"].values():
+                            samples.setdefault((condition_index, position), []).append(
+                                timing["duration_s"]
+                            )
+        rows = []
+        for condition_index, (condition_kv, display_block_size, _condition_block_size) in enumerate(step_conditions):
+            positions = sorted(
+                position for index, position in samples if index == condition_index
+            )
+            for position in positions:
+                values = samples[(condition_index, position)]
+                if len(values) < STEP_LATENCY_MIN_N:
+                    continue
+                rows.append([
+                    display_block_size, position, len(values), args.trials,
+                    statistics.median(values), max(values), condition_kv,
+                ])
         if not rows:
             args.parser.error("단계 지연 표본이 없다")
+        meta["round_order"] = round_order
         table = {
             "columns": [
                 {"name": "block_size", "unit": "token"},
                 {"name": "position", "unit": "token"},
                 {"name": "n", "unit": "count"},
+                {"name": "trials", "unit": "count"},
                 {"name": "median", "unit": "s"},
                 {"name": "max", "unit": "s"},
+                {"name": "kv"},
             ],
             "rows": rows,
             "meta": meta,
@@ -1868,19 +2368,22 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
                 int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
                 int(row["output_len"]),
             )
-            for row in document["requests"]
+            for row in rows
         ]
 
     def fresh_scheduler():
         return ContinuousScheduler(
-            max_batch=8, kv_budget=budget, kv_bytes_per_token=per_token,
-            block_size=block_sizes[0], kv=args.kv,
+            max_batch=max_batch, kv_budget=budget,
+            kv_bytes_per_token=per_token if budget is not None else None,
+            block_size=block_size, kv=args.kv, slot_tokens=slot_tokens,
+            admission=admission, preempt_on_pressure=preempt_on_pressure,
         )
 
     def run_summary_replay(request_objects, scheduler, step_cost_ns=None):
         return replay_offline(
             model, request_objects, scheduler, step_cost_ns=step_cost_ns, kv=args.kv,
-            block_size=block_sizes[0], kv_budget=budget,
+            block_size=block_size, kv_budget=budget,
+            summary_contract="ch09", **slot_kwargs,
         )
 
     try:
@@ -1896,13 +2399,10 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
             real_result = run_summary_replay(fresh_requests(), fresh_scheduler())
             summary = dict(real_result["summary"])
             for key in _CH09_FIXED_CLOCK_COLUMNS:
-                summary[key] = fixed_result["summary"][key]
+                if key in summary and key in fixed_result["summary"]:
+                    summary[key] = fixed_result["summary"][key]
             result = dict(real_result)
             result["summary"] = summary
-            meta["clock_by_column"] = {
-                key: "fixed" if key in _CH09_FIXED_CLOCK_COLUMNS else "real"
-                for key in summary
-            }
     except (TypeError, ValueError, RuntimeError) as error:
         args.parser.error(str(error))
 
@@ -1912,12 +2412,18 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
             f"first_token={row['first_token']:.6f} finish={row['finish']:.6f} "
             f"e2e={row['e2e']:.6f} ttft={row['ttft']:.6f} tokens={row['tokens']}"
         )
-    summary = result["summary"]
-    keys = (
-        "n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
-        "p95_ttft_s", "utilization", "iterations", "max_concurrency",
-        "preemptions", "reserved", "internal", "external", "paged_internal", "kv",
-    )
+    summary = dict(result["summary"])
+    for key in _BLOCKED_CAUSE_COLUMNS:
+        summary.setdefault(key, 0)
+    summary.setdefault("recomputed_tokens", 0)
+    result = dict(result)
+    result["summary"] = summary
+    keys = _ch09_summary_keys(summary)
+    if args.step_cost_ns is not None:
+        meta["clock_by_column"] = {
+            key: "fixed" if key in _CH09_FIXED_CLOCK_COLUMNS else "real"
+            for key in keys
+        }
     print("\t".join(keys))
     print("\t".join(str(summary[key]) for key in keys))
     if args.table_out is not None:
@@ -1928,7 +2434,7 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as error:
             print(f"오류: {error}", file=sys.stderr)
             return 1
-    output = dict(summary)
+    output = {key: summary[key] for key in keys}
     output["meta"] = meta
     print(json.dumps(output, ensure_ascii=False))
     return 0
@@ -1937,32 +2443,45 @@ def _cmd_serve_ch09_impl(args: argparse.Namespace) -> int:
 def _kv_sim_table(args: argparse.Namespace) -> dict:
     if args.samples < 1:
         raise ValueError(f"--samples는 1 이상이어야 하다(받은 것: {args.samples})")
-    if args.block_size < 1:
-        raise ValueError(f"--block-size는 1 이상이어야 하다(받은 것: {args.block_size})")
+    block_sizes = args.block_size if args.block_size is not None else [4]
+    if not block_sizes or any(value < 1 for value in block_sizes):
+        raise ValueError(f"--block-size는 1 이상이어야 하다(받은 것: {block_sizes})")
+    if len(set(block_sizes)) != len(block_sizes):
+        raise ValueError("--block-size에 같은 값이 반복되면 안 된다")
+    if args.scenario != "waste" and len(block_sizes) != 1:
+        raise ValueError("--block-size는 waste 시나리오에서만 반복할 수 있다")
+
+    def block_counts(pool, tables):
+        shared = sum(1 for value in pool.usage().values() if value >= 2)
+        independent = sum(len(item.block_ids) for item in tables)
+        return shared, independent
 
     if args.scenario == "cow-blocks":
         from mie.kv.block_table import BlockTable
         from sim.paged_kv import create_pool, fork_sequence
 
         columns = [
-            {"name": "samples"}, {"name": "independent_blocks"},
-            {"name": "used_blocks"},
+            {"name": "samples"}, {"name": "shared_blocks"},
+            {"name": "independent_blocks"}, {"name": "used_blocks"},
         ]
         rows = []
-        pool_size = max(4, args.samples + 1)
+        pool_size = args.samples + 3
+        block_size = block_sizes[0]
         for sample_count in range(1, args.samples + 1):
-            pool = create_pool(pool_size, args.block_size)
-            table = BlockTable(pool, args.block_size)
+            pool = create_pool(pool_size, block_size)
+            table = BlockTable(pool, block_size)
             forks = []
             try:
-                table.append()
-                for _ in range(sample_count - 1):
-                    forks.append(fork_sequence(pool, table))
-                independent_blocks = len(table.block_ids) + sum(
-                    len(forked.block_ids) for forked in forks
-                )
-                used_blocks = len(pool.usage())
-                rows.append([sample_count, independent_blocks, used_blocks])
+                table.ensure_capacity(3)
+                for _ in range(sample_count):
+                    forked = fork_sequence(pool, table)
+                    forks.append(forked)
+                    new_bid = pool.allocate()
+                    forked._replace(len(forked.block_ids) - 1, new_bid)
+                shared, independent = block_counts(pool, [table, *forks])
+                rows.append([
+                    sample_count, shared, independent, len(pool.usage()),
+                ])
             finally:
                 for forked in forks:
                     forked.free()
@@ -1980,6 +2499,15 @@ def _kv_sim_table(args: argparse.Namespace) -> dict:
             lengths = [8 if args.length is None else args.length]
         if any(length < 0 for length in lengths):
             raise ValueError("--length와 --lengths는 0 이상의 정수 목록이어야 한다")
+        prepared = []
+        for length in lengths:
+            maximum = length if args.max_length is None else args.max_length
+            current = length if args.current_length is None else args.current_length
+            if maximum < length:
+                raise ValueError("--max-length는 모든 --length보다 크거나 같다")
+            if not 0 <= current <= length:
+                raise ValueError("--current-length는 각 길이의 0부터 길이 사이여야 한다")
+            prepared.append((length, maximum, current))
         columns = [
             {"name": "samples"}, {"name": "length", "unit": "token"},
             {"name": "max_length", "unit": "token"},
@@ -1989,46 +2517,56 @@ def _kv_sim_table(args: argparse.Namespace) -> dict:
             {"name": "external", "unit": "token"},
             {"name": "paged_internal", "unit": "token"},
         ]
+        multiple = len(block_sizes) > 1
+        if multiple:
+            columns = [
+                {"name": "block_size", "unit": "token"},
+                *columns,
+                {"name": "n", "unit": "count"},
+            ]
         rows = []
-        for length in lengths:
-            maximum = length if args.max_length is None else args.max_length
-            current = length if args.current_length is None else args.current_length
-            if maximum < length:
-                raise ValueError("--max-length는 모든 --length보다 크거나 같다")
-            if not 0 <= current <= length:
-                raise ValueError("--current-length는 각 길이의 0부터 길이 사이여야 한다")
-            stats = fragmentation_stats(
-                [length] * args.samples, args.block_size,
-                max_lengths=[maximum] * args.samples,
-                current_lengths=[current] * args.samples,
-            )
-            rows.append([
-                args.samples, length, maximum, current, stats["reserved"],
-                stats["internal"], stats["external"], stats["paged_internal"],
-            ])
+        for block_size in block_sizes:
+            for length, maximum, current in prepared:
+                stats = fragmentation_stats(
+                    [length] * args.samples, block_size,
+                    max_lengths=[maximum] * args.samples,
+                    current_lengths=[current] * args.samples,
+                )
+                row = [
+                    args.samples, length, maximum, current, stats["reserved"],
+                    stats["internal"], stats["external"], stats["paged_internal"],
+                ]
+                if multiple:
+                    row = [block_size, *row, args.samples]
+                rows.append(row)
         return {"columns": columns, "rows": rows}
 
     from mie.kv.block_table import BlockTable
     from sim.paged_kv import create_pool, fork_sequence
 
-    pool = create_pool(max(4, args.samples + 1), args.block_size)
-    table = BlockTable(pool, args.block_size)
-    table.append()
+    block_size = block_sizes[0]
+    pool = create_pool(args.samples + 3, block_size)
+    table = BlockTable(pool, block_size)
     forks = []
     rows = []
     try:
+        table.ensure_capacity(3)
         block_ids = table.block_ids
+        shared, independent = block_counts(pool, [table])
         rows.append([
             "before", 0, ",".join(str(value) for value in block_ids),
-            pool.refcount(block_ids[0]), pool.free_count,
+            pool.refcount(block_ids[0]), pool.free_count, shared, independent,
         ])
         for sample in range(1, args.samples + 1):
             forked = fork_sequence(pool, table)
             forks.append(forked)
+            new_bid = pool.allocate()
+            forked._replace(len(forked.block_ids) - 1, new_bid)
             forked_ids = forked.block_ids
+            shared, independent = block_counts(pool, [table, *forks])
             rows.append([
                 "fork", sample, ",".join(str(value) for value in forked_ids),
-                pool.refcount(forked_ids[0]), pool.free_count,
+                pool.refcount(forked_ids[0]), pool.free_count, shared, independent,
             ])
     finally:
         for forked in forks:
@@ -2037,6 +2575,7 @@ def _kv_sim_table(args: argparse.Namespace) -> dict:
     columns = [
         {"name": "event"}, {"name": "sample"}, {"name": "block_table"},
         {"name": "refcount"}, {"name": "free_blocks"},
+        {"name": "shared_blocks"}, {"name": "independent_blocks"},
     ]
     return {"columns": columns, "rows": rows}
 
@@ -2161,9 +2700,59 @@ def _cmd_flops(args: argparse.Namespace) -> int:
 
 
 def _cmd_trace_make(args: argparse.Namespace) -> int:
-    from bench.workload import make_trace, write_trace
+    from bench.workload import make_ch09_burst_trace, make_trace, write_trace
 
     ch08_options = (args.rate, args.len_dist, args.prompt_len)
+    arrival_mean_interval = getattr(args, "arrival_mean_interval", None)
+    prompt_ranges = (args.prompt_len_min, args.prompt_len_max)
+    output_ranges = (args.output_len_min, args.output_len_max)
+    ch09_ranges = (*prompt_ranges, *output_ranges)
+    ch10_options = (
+        args.prompt_tokens, args.output_len, args.shared_prefix_ratio,
+        args.long_prompt_ratio, args.long_prompt_len,
+        args.long_shared_prefix_tokens or None,
+    )
+    if args.ch09_burst:
+        if any(value is not None for value in (*ch08_options, *ch10_options, arrival_mean_interval)):
+            args.parser.error("--ch09-burst는 기존 trace 옵션과 함께 쓸 수 없다")
+        if any(value is None for value in ch09_ranges):
+            args.parser.error("ch09 길이 범위 option 네 개를 함께 지정해야 한다")
+        if args.n < 1:
+            args.parser.error(f"--n은 1 이상이어야 하다: {args.n}")
+        if not 0 <= args.seed <= 0xFFFFFFFF:
+            args.parser.error(f"--seed는 0~2^32-1이어야 하다: {args.seed}")
+        try:
+            trace = make_ch09_burst_trace(
+                seed=args.seed, n=args.n, vocab_limit=args.vocab_limit,
+                prompt_len_min=args.prompt_len_min, prompt_len_max=args.prompt_len_max,
+                output_len_min=args.output_len_min, output_len_max=args.output_len_max,
+            )
+            write_trace(trace, args.out)
+        except (OSError, TypeError, ValueError) as error:
+            args.parser.error(str(error))
+        lengths = [row["output_len"] for row in trace["rows"]]
+        print(f"trace: {args.out}")
+        print(f"requests: {len(lengths)}")
+        print(f"mean_output_len: {sum(lengths) / len(lengths):.3f}")
+        return 0
+    if any(value is not None for value in prompt_ranges):
+        args.parser.error("--prompt-len-min·--prompt-len-max는 --ch09-burst와 함께 써야 한다")
+    if any(value is not None for value in output_ranges):
+        if (args.output_len_min is None) != (args.output_len_max is None):
+            args.parser.error("--output-len-min과 --output-len-max를 함께 지정해야 한다")
+        if args.output_len_min < 1 or args.output_len_max < 1:
+            args.parser.error("출력 길이 범위는 1 이상이어야 한다")
+        if args.output_len_min > args.output_len_max:
+            args.parser.error(
+                f"--output-len-min은 --output-len-max보다 클 수 없다: "
+                f"{args.output_len_min} > {args.output_len_max}"
+            )
+        if any(value is not None for value in ch08_options):
+            args.parser.error("--output-len-min·--output-len-max는 ch10 트레이스에만 사용할 수 있다")
+        if args.output_len is not None:
+            args.parser.error("--output-len과 출력 길이 범위 옵션은 함께 쓸 수 없다")
+    if arrival_mean_interval is not None and any(value is not None for value in ch08_options):
+        args.parser.error("--arrival-mean-interval은 ch10 트레이스에만 사용할 수 있다")
     if any(value is not None for value in ch08_options):
         rate = 2.0 if args.rate is None else args.rate
         len_dist = "lognormal" if args.len_dist is None else args.len_dist
@@ -2187,6 +2776,14 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
         print(f"mean_output_len: {sum(lengths) / len(lengths):.3f}")
         return 0
 
+    args.prompt_tokens = 128 if args.prompt_tokens is None else args.prompt_tokens
+    args.output_len = 32 if args.output_len is None else args.output_len
+    args.shared_prefix_ratio = 0.0 if args.shared_prefix_ratio is None else args.shared_prefix_ratio
+    args.long_prompt_ratio = 0.0 if args.long_prompt_ratio is None else args.long_prompt_ratio
+    args.long_prompt_len = 2048 if args.long_prompt_len is None else args.long_prompt_len
+    args.long_shared_prefix_tokens = (
+        0 if args.long_shared_prefix_tokens is None else args.long_shared_prefix_tokens
+    )
     if not 0.0 <= args.shared_prefix_ratio <= 1.0:
         args.parser.error(f"--shared-prefix-ratio는 0~1 사이여야 하다: {args.shared_prefix_ratio}")
     if not 0.0 <= args.long_prompt_ratio <= 1.0:
@@ -2201,6 +2798,15 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
         args.parser.error(f"--output-len은 1 이상이어야 하다: {args.output_len}")
     if args.long_prompt_len < 1:
         args.parser.error(f"--long-prompt-len은 1 이상이어야 하다: {args.long_prompt_len}")
+    if args.long_shared_prefix_tokens < 0:
+        args.parser.error(
+            f"--long-shared-prefix-tokens는 0 이상이어야 하다: {args.long_shared_prefix_tokens}"
+        )
+    if args.long_shared_prefix_tokens > args.long_prompt_len:
+        args.parser.error(
+            "--long-shared-prefix-tokens는 --long-prompt-len을 넘을 수 없다: "
+            f"{args.long_shared_prefix_tokens} > {args.long_prompt_len}"
+        )
     if args.vocab_limit < 1:
         args.parser.error(f"--vocab-limit은 1 이상이어야 하다: {args.vocab_limit}")
     if not 0 <= args.seed <= 0xFFFFFFFF:
@@ -2211,7 +2817,11 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
                        shared_prefix_ratio=args.shared_prefix_ratio,
                        long_prompt_ratio=args.long_prompt_ratio,
                        long_prompt_len=args.long_prompt_len,
-                       vocab_limit=args.vocab_limit)
+                       long_shared_prefix_tokens=args.long_shared_prefix_tokens,
+                       vocab_limit=args.vocab_limit,
+                       arrival_mean_interval=arrival_mean_interval,
+                       output_len_min=args.output_len_min,
+                       output_len_max=args.output_len_max)
     try:
         write_trace(trace, args.out)
     except OSError as exc:
@@ -2221,8 +2831,13 @@ def _cmd_trace_make(args: argparse.Namespace) -> int:
     shared_len = int(header["shared_prefix_ratio"] * header["prompt_tokens"])
     longs = [r for r in trace["rows"] if r["long"]]
     print(f"트레이스: {args.out}")
-    print(f"요청 {len(trace['rows'])}개, 프롬프트 {header['prompt_tokens']}토큰, "
-          f"출력 {header['output_len']}토큰, 시드 {header['seed']}")
+    if args.output_len_min is not None:
+        print(f"요청 {len(trace['rows'])}개, 프롬프트 {header['prompt_tokens']}토큰, "
+              f"출력 {args.output_len_min}~{args.output_len_max}토큰"
+              f"(평균 {header['output_len']}), 시드 {header['seed']}")
+    else:
+        print(f"요청 {len(trace['rows'])}개, 프롬프트 {header['prompt_tokens']}토큰, "
+              f"출력 {header['output_len']}토큰, 시드 {header['seed']}")
     if shared_len:
         print(f"공통 앞부분: 비율 {header['shared_prefix_ratio']}, 앞 {shared_len}토큰")
     if longs:
@@ -2287,6 +2902,9 @@ def _cmd_serve_ch08_impl(args: argparse.Namespace) -> int:
     from mie.engine.offline import replay_offline
     from mie.engine.request import Request
     from mie.engine.scheduler import ContinuousScheduler, StaticScheduler
+
+    if getattr(args, "slot_tokens", None) is not None:
+        args.parser.error("--slot-tokens는 ch09에서만 사용할 수 있다")
 
     if args.dtype is None:
         args.dtype = "fp32"
@@ -2364,7 +2982,10 @@ def _cmd_serve_ch08_impl(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as error:
             print(f"오류: {error}", file=sys.stderr)
             return 1
-    output = dict(summary)
+    output = {
+        key: value for key, value in summary.items()
+        if key not in _BLOCKED_CAUSE_COLUMNS
+    }
     output["meta"] = meta
     print(json.dumps(output, ensure_ascii=False))
     return 0
@@ -2373,25 +2994,101 @@ def _cmd_serve_ch08_impl(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.offline == args.http:
         args.parser.error("serve는 --offline 또는 --http 중 하나만 사용해야 합니다.")
+    if args.offline and not getattr(args, "max_batch_explicit", False):
+        # HTTP의 기본값 1은 offline 기존 기본값(8)의 선택 분기를 바꾸지 않는다.
+        args.max_batch = None
+    if args.offline and getattr(args, "num_blocks", None) is not None:
+        args.parser.error("--num-blocks는 HTTP 배치 서빙에서만 쓸 수 있다")
+    if not args.offline and args.max_batch < 2 and (
+        getattr(args, "admission", None) is not None
+        or getattr(args, "preempt_on_pressure", False)
+    ):
+        args.parser.error("--admission과 --preempt-on-pressure는 ch09 offline에서만 쓸 수 있다")
+
+    kv_values = _ch09_option_values(args.kv)
+    budget_values = _ch09_option_values(args.kv_budget)
+    block_values = _ch09_option_values(args.block_size)
+    repeated_axes = []
+    paired_step_latency = args.step_latency and len(kv_values) > 1
+    if len(kv_values) > 1 and not paired_step_latency:
+        repeated_axes.append("kv")
+    if len(budget_values) > 1:
+        repeated_axes.append("kv-budget")
+    if len(block_values) > 1 and not args.step_latency:
+        repeated_axes.append("block-size")
+    if args.step_latency and len(budget_values) > 1:
+        args.parser.error("--step-latency는 단일 --kv-budget과 함께 써야 한다")
+    if paired_step_latency and (
+        len(kv_values) != 2 or set(kv_values) != {"contiguous", "paged"}
+    ):
+        args.parser.error("단계 지연의 반복 --kv는 contiguous와 paged를 한 번씩 써야 한다")
+    if len(repeated_axes) > 1:
+        args.parser.error("여러 반복 축을 함께 쓸 수 없다. Cartesian product를 만들지 않는다")
+    if not args.offline and (
+        len(kv_values) > 1 or len(budget_values) > 1 or len(block_values) > 1
+    ):
+        args.parser.error("반복 --kv·--block-size·--kv-budget은 offline ch09에서만 쓸 수 있다")
+
+    # 기존 ch08·ch10·HTTP 호출은 argparse의 append 목록을 단수 값으로 되돌린다.
+    if len(kv_values) <= 1:
+        args.kv = kv_values[0] if kv_values else None
+    if len(budget_values) <= 1:
+        args.kv_budget = budget_values[0] if budget_values else None
+
+    ch09_requested = (
+        bool(budget_values) or args.step_latency or bool(block_values)
+        or len(kv_values) > 1
+        or getattr(args, "slot_tokens", None) is not None
+        or args.step_cost_ns is not None
+        or args.schedule_step_ms is not None
+        or getattr(args, "admission", None) is not None
+        or getattr(args, "preempt_on_pressure", False)
+    )
+    replay_max_batch = getattr(args, "replay_max_batch", None)
+    if replay_max_batch is not None:
+        if not args.offline:
+            args.parser.error("--replay-max-batch는 ch10 offline에서만 쓸 수 있다")
+        if type(replay_max_batch) is not int or replay_max_batch < 1:
+            args.parser.error(
+                f"--replay-max-batch는 1 이상의 정수이어야 한다: {replay_max_batch}"
+            )
+        if args.scheduler is not None or args.max_batch is not None or ch09_requested:
+            args.parser.error(
+                "--replay-max-batch는 --scheduler·--max-batch·ch09 전용 인자와 "
+                "함께 쓸 수 없다"
+            )
     if args.step_cost_ns is not None:
-        if not args.offline or args.scheduler is not None or args.max_batch is not None:
+        if not args.offline or args.scheduler is not None:
             args.parser.error("--step-cost-ns는 ch09 offline 요약 replay에서만 쓸 수 있다")
         if args.step_latency:
             args.parser.error("--step-cost-ns는 --step-latency와 함께 쓸 수 없다")
-        if args.kv_budget is None and args.block_size is None:
+        if not budget_values and not block_values:
             args.parser.error("--step-cost-ns는 ch09 KV 예산 또는 블록 크기와 함께 써야 한다")
         if args.step_cost_ns <= 0:
             args.parser.error("--step-cost-ns는 1 이상이어야 한다")
+    if args.schedule_step_ms is not None:
+        if not args.offline or not args.step_latency or args.scheduler is not None:
+            args.parser.error("--schedule-step-ms는 ch09 --step-latency에서만 쓸 수 있다")
+        if args.step_cost_ns is not None:
+            args.parser.error("--step-cost-ns와 --schedule-step-ms는 함께 쓸 수 없다")
+        if args.schedule_step_ms <= 0:
+            args.parser.error("--schedule-step-ms는 1 이상이어야 한다")
     if args.offline:
         # HTTP는 플래그를 명시하지 않은 기본 ch16 경로를 유지하고, offline만 기존 paged 기본값을 복원한다.
         if args.kv is None:
             args.kv = "paged"
-        # ch08은 scheduler·max-batch로 정적·연속 배칭을 선택한다. ch09는 KV
-        # 예산과 블록 크기로 재생하고 ch10은 prefix cache·chunked prefill을 사용한다.
+        # ch09 전용 인자와 max-batch를 함께 쓰면 ch09로 간다. 단독 scheduler·
+        # max-batch는 기존 ch08 경로를 유지하고 ch10 기본 경로도 그대로 둔다.
+        if ch09_requested:
+            if args.scheduler is not None:
+                args.parser.error(
+                    "ch09 전용 인자(--kv-budget, --block-size, --slot-tokens, "
+                    "--admission, --preempt-on-pressure, --step-latency)는 "
+                    "--scheduler와 함께 쓸 수 없다"
+                )
+            return _cmd_serve_ch09(args)
         if args.scheduler is not None or args.max_batch is not None:
             return _cmd_serve_ch08(args)
-        if args.kv_budget is not None or args.step_latency or args.block_size is not None:
-            return _cmd_serve_ch09(args)
         return _cmd_serve_offline(args)
     return _cmd_serve_http(args)
 
@@ -2439,11 +3136,17 @@ def _cmd_serve_offline(args: argparse.Namespace) -> int:
         model, cfg, _tokenizer = _load_engine_and_tokenizer(
             args.model, args.dtype, device=args.device)
 
-        results = serve_offline(model, cfg, trace,
-                                prefix_cache=args.prefix_cache,
-                                chunked_prefill=args.chunked_prefill,
-                                token_budget=args.token_budget,
-                                dtype=torch_dtype, device=args.device)
+        replay_max_batch = getattr(args, "replay_max_batch", None)
+        serve_kwargs = dict(
+            prefix_cache=args.prefix_cache,
+            chunked_prefill=args.chunked_prefill,
+            token_budget=args.token_budget,
+            round_robin=True,
+            dtype=torch_dtype, device=args.device,
+        )
+        if replay_max_batch is not None:
+            serve_kwargs["max_batch"] = replay_max_batch
+        results = serve_offline(model, cfg, trace, **serve_kwargs)
         meta = thread_metadata(args.threads)
 
     for r in results:
@@ -2571,6 +3274,14 @@ def _cmd_cost_attn_io(args: argparse.Namespace) -> int:
     return 0
 
 
+class _StoreMaxBatch(argparse.Action):
+    """HTTP 기본값을 1로 두면서 offline의 명시적 option 여부를 기억한다."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        namespace.max_batch_explicit = True
+
+
 def build_parser() -> argparse.ArgumentParser:
     # F81 C3: 모든 파서에서 접두 축약을 끈다. 옵션 이름이 다른 옵션의 접두가 되어도
     # 축약으로 통과하면 안 된다(README·CI·시험의 옵션 이름이 그대로 실행되게 한다).
@@ -2600,6 +3311,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="명시 head_dim과 파생 head_dim의 토큰당 바이트를 두 행으로 출력한다. --config 또는 --model이 필요하다")
     p.add_argument("--dtype", default=None, choices=list(DTYPE_BYTES),
                    help="값을 세는 모드(--seq, --seq-list, --budget-gib, --head-dim-check)에서 필요하다. --mha-ratio는 dtype을 쓰지 않는다")
+    p.add_argument("--kv-group-size", type=int, default=32,
+                   help="KV int8 K 묶음의 토큰 수(기본값: 32)")
+    p.add_argument("--compute-dtype", choices=["fp32", "bf16", "fp16"], default="fp32",
+                   help="KV int8 K 잔여 버퍼의 compute dtype(기본값: fp32)")
     p.add_argument("--table-out", default=None,
                    help="--seq-list·--head-dim-check 표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--json", action="store_true", help="마지막 줄에 JSON 한 줄로 출력한다")
@@ -2717,6 +3432,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="트레이스 중 몇 개 요청을 쓸지(기본 4)")
     p.add_argument("--max-new-tokens", type=int, default=32,
                    help="요청당 생성 토큰 수(기본 32). eos로 멈추지 않는다")
+    p.add_argument("--rounds", type=int, default=3,
+                   help="내부 회차 수(기본 3). 회차마다 제약 유무 순서를 바꾸고 "
+                        "같은 토큰열을 재생하며, 표에 회차 중앙값·최솟값·최댓값을 낸다")
     p.add_argument("--table-out", default=None,
                    help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
@@ -2727,7 +3445,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = bench_sub.add_parser("ablation", help="ch12 누적·제거 기여도 실험을 돌린다", allow_abbrev=False)
     p.add_argument("--trace", required=True, type=Path,
                    help="요청 트레이스 JSONL(bench/traces/*.jsonl)")
-    p.add_argument("--steps", default="nocache,kv,continuous,paged,prefix,chunked",
+    p.add_argument("--steps", default=",".join(STEP_NAMES),
                    help="누적 순서를 앞에서부터 고른다")
     p.add_argument("--model", default="smollm2-135m", help="models.toml 키 또는 repo 이름")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
@@ -2737,7 +3455,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=None,
                    help="트레이스 중 몇 개 요청을 쓸지(기본값: 전체)")
     p.add_argument("--max-batch", type=int, default=8)
-    p.add_argument("--token-budget", type=int, default=256)
+    p.add_argument("--token-budget", type=int, default=128)
     p.add_argument("--block-size", type=int, default=16)
     p.add_argument("--num-blocks", type=int, default=None)
     p.add_argument("--table-out", default=None,
@@ -2782,6 +3500,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--timing 전용. fp32,bf16,int8의 쉼표 목록마다 가중치 지연을 잰다")
     p.add_argument("--kv-dtype", choices=["int8"], default=None,
                    help="KV 캐시 양자화 dtype. int8이면 QuantizedKVCache로 생성한다")
+    p.add_argument("--kv-group-size", type=int, default=32,
+                   help="KV int8 K 묶음의 토큰 수(기본값: 32)")
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
@@ -2835,6 +3555,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sinks", type=int, default=4)
     p.add_argument("--cases", type=int, default=1)
     p.add_argument("--original-context", type=int, default=32)
+    p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_eval_passkey, parser=p)
 
@@ -2844,6 +3565,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fp32,bf16,int8의 쉼표 목록. 기본값은 fp32")
     p.add_argument("--kv-dtype", choices=["int8"], default=None,
                    help="KV 캐시 양자화 dtype. 주면 full 행과 함께 int8 행을 더 낸다")
+    p.add_argument("--kv-group-size", type=int, default=32,
+                   help="KV int8 K 묶음의 토큰 수(기본값: 32)")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
@@ -2887,14 +3610,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--len-dist", choices=["fixed", "narrow", "lognormal", "wide"], default=None,
                    help="ch08 출력 길이 분포")
     p.add_argument("--prompt-len", type=int, default=None, help="ch08 프롬프트 토큰 수")
-    p.add_argument("--prompt-tokens", type=int, default=128, help="짧은 요청의 프롬프트 토큰 수")
-    p.add_argument("--output-len", type=int, default=32, help="요청별 출력 토큰 수")
-    p.add_argument("--shared-prefix-ratio", type=float, default=0.0,
+    p.add_argument("--ch09-burst", action="store_true", help="ch09 고정 burst 트레이스 생성")
+    p.add_argument("--prompt-len-min", type=int, default=None, help="ch09 프롬프트 길이 최솟값")
+    p.add_argument("--prompt-len-max", type=int, default=None, help="ch09 프롬프트 길이 최댓값")
+    p.add_argument("--output-len-min", type=int, default=None, help="ch09·ch10 출력 길이 최솟값")
+    p.add_argument("--output-len-max", type=int, default=None, help="ch09·ch10 출력 길이 최댓값")
+    p.add_argument("--prompt-tokens", type=int, default=None, help="짧은 요청의 프롬프트 토큰 수")
+    p.add_argument("--output-len", type=int, default=None, help="요청별 출력 토큰 수")
+    p.add_argument("--shared-prefix-ratio", type=float, default=None,
                    help="모든 요청이 공유하는 앞부분 비율(0~1)")
-    p.add_argument("--long-prompt-ratio", type=float, default=0.0,
+    p.add_argument("--long-prompt-ratio", type=float, default=None,
                    help="긴 프롬프트 요청 비율(1/ratio 주기의 요청)")
-    p.add_argument("--long-prompt-len", type=int, default=2048, help="긴 프롬프트의 토큰 수")
+    p.add_argument("--long-prompt-len", type=int, default=None, help="긴 프롬프트의 토큰 수")
+    p.add_argument("--long-shared-prefix-tokens", type=int, default=0,
+                   help="긴 프롬프트끼리 공유하는 앞부분 토큰 수(기본값: 0)")
     p.add_argument("--vocab-limit", type=int, default=4096, help="의사 토큰 id 상한(1 이상)")
+    p.add_argument("--arrival-mean-interval", type=float, default=None,
+                   help="ch10 포아송 도착의 평균 간격(초). 지정하면 헤더에 기록한다")
     p.add_argument("--out", required=True,
                    help="JSONL 출력 경로(상위 폴더는 만들지 않는다: 없으면 종료 코드 2)")
     p.set_defaults(func=_cmd_trace_make, parser=p)
@@ -2917,10 +3649,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--trace", default=None, help="JSONL 트레이스 경로(--offline에 필요)")
     p.add_argument("--scheduler", choices=["static", "continuous"], default=None,
                    help="ch08 정적·연속 배칭 선택")
-    p.add_argument("--max-batch", type=int, default=None,
-                   help="ch08 최대 배치 크기(기본값 8)")
-    p.add_argument("--kv", choices=["paged", "contiguous"], default=None,
-                   help="KV 캐시 방식. offline 기본값은 paged이며 HTTP는 명시할 때만 선택한다")
+    p.add_argument("--max-batch", type=int, default=1, action=_StoreMaxBatch,
+                   help="HTTP 최대 배치 크기(기본값 1), offline은 기존 기본값 8")
+    p.add_argument("--replay-max-batch", type=int, default=None,
+                   help="ch10 융합 재생 최대 배치 크기(--max-batch와 별도)")
+    p.add_argument("--num-blocks", type=int, default=None,
+                   help="HTTP 배치 서빙의 paged KV 물리 블록 수(배치 2 이상 필수)")
+    p.add_argument("--kv", choices=["paged", "contiguous"], action="append", default=None,
+                   help="KV 캐시 방식. ch09 offline summary에서는 반복해 행을 만든다")
     p.add_argument("--prefix-cache", action="store_true",
                    help="공통 앞부분 블록 재사용(ch10 prefix cache)")
     p.add_argument("--chunked-prefill", action="store_true",
@@ -2929,12 +3665,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="단계당 토큰 예산(--chunked-prefill과 함께 써야 한다)")
     p.add_argument("--block-size", type=int, action="append", default=None,
                    help="paged 블록의 토큰 수. ch09의 --step-latency에서는 반복할 수 있다")
-    p.add_argument("--kv-budget", default=None,
-                   help="ch09 KV 예산(예: 1B, 1KiB, 256MiB)")
+    p.add_argument("--kv-budget", action="append", default=None,
+                   help="ch09 KV 예산(예: 1B, 1KiB, 256MiB). 반복하면 budget별 행을 만든다")
+    p.add_argument("--slot-tokens", type=int, default=None,
+                   help="ch09 요청마다 쓰는 고정 슬롯 토큰 수(기본값은 요청 최종 길이)")
+    p.add_argument("--admission", choices=["final", "current"], default=None,
+                   help="ch09 paged 입장 규칙. current는 지금 필요한 블록만 확인한다")
+    p.add_argument("--preempt-on-pressure", action="store_true",
+                   help="ch09에서 KV 압박 시 기존 재계산 선점 경로를 사용한다")
     p.add_argument("--step-cost-ns", type=int, default=None,
                    help="ch09 요약 replay의 고정 가상 step 비용(ns). 실제 지연 측정에는 쓰지 않는다")
     p.add_argument("--step-latency", action="store_true",
                    help="ch09 블록 크기별 생성 위치의 실측 단계 지연 표")
+    p.add_argument("--schedule-step-ms", type=int, default=None,
+                   help="ch09 --step-latency에서만 arrivals와 배치 계획 시계를 단계마다 고정")
     p.add_argument("--warmup", type=int, default=0,
                    help="ch09 --step-latency에서 기록하지 않고 돌릴 반복 수")
     p.add_argument("--repeat", type=int, default=1,
@@ -2948,7 +3692,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS,
                    help="측정용 torch·BLAS·OpenMP 스레드 수(기본값: 4)")
     trials.add_argument(p)
-    p.set_defaults(func=_cmd_serve, parser=p)
+    p.set_defaults(func=_cmd_serve, parser=p, max_batch_explicit=False)
 
     p = sub.add_parser("plan", help="GPU 메모리 예산 계획 표를 낸다", allow_abbrev=False)
     p.add_argument("--config", type=Path, default=None, help="모델 config.json(또는 그 디렉터리)")
@@ -2959,6 +3703,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dtype", choices=["fp32", "bf16"], default="bf16")
     p.add_argument("--kv-dtype", choices=list(DTYPE_BYTES), default=None,
                    help="KV 캐시 dtype. 주면 KV dtype별 문맥·동시 요청 수 표를 낸다")
+    p.add_argument("--kv-group-size", type=int, default=32,
+                   help="KV int8 K 묶음의 토큰 수(기본값: 32)")
+    p.add_argument("--compute-dtype", choices=["fp32", "bf16", "fp16"], default=None,
+                   help="KV int8 K 잔여 버퍼의 compute dtype(기본값: --dtype와 같음)")
     p.add_argument("--config-only", action="store_true",
                    help="models.toml 고정 revision의 config.json만 받는다(가중치는 받지 않는다)")
     p.add_argument("--table-out", default=None, help="표를 $EVIDENCE_TABLE_DIR/<이름>에 쓴다")
@@ -3013,7 +3761,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="waste 시나리오의 최대 예약 길이(기본값은 각 length)")
     p.add_argument("--current-length", type=int, default=None,
                    help="waste 시나리오의 현재 길이(기본값은 length)")
-    p.add_argument("--block-size", type=int, default=4, help="시뮬레이터 블록 크기")
+    p.add_argument("--block-size", type=int, action="append", default=None,
+                   help="시뮬레이터 블록 크기. waste에서는 반복할 수 있다")
     p.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     p.set_defaults(func=_cmd_kv_sim, parser=p)
     return parser
@@ -3028,6 +3777,25 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
         args.parser.error(f"--http는 {flag}을 받지 않는다: --dtype과 --device를 함께 지정해야 한다")
     if not 1 <= args.port <= 65535:
         args.parser.error(f"포트는 1~65535 이어야 한다: {args.port}")
+    max_batch = args.max_batch
+    if max_batch < 1:
+        args.parser.error(f"--max-batch는 1 이상이어야 한다(받은 것: {max_batch})")
+    num_blocks = getattr(args, "num_blocks", None)
+    if max_batch == 1 and num_blocks is not None and args.kv is None:
+        args.kv = "paged"
+    implicit_paged = args.kv is None and (args.prefix_cache or args.chunked_prefill)
+    if max_batch >= 2:
+        if args.kv != "paged":
+            args.parser.error("--max-batch 2 이상에는 --kv paged가 필요하다")
+        if num_blocks is None:
+            args.parser.error("--max-batch 2 이상에는 --num-blocks가 필수다")
+    if num_blocks is not None and num_blocks < 1:
+        args.parser.error(f"--num-blocks는 1 이상이어야 한다: {num_blocks}")
+    if num_blocks is not None and args.kv != "paged" and not implicit_paged:
+        args.parser.error(
+            "--num-blocks는 --kv paged를 명시하거나 prefix_cache/chunked_prefill로 "
+            "paged 경로를 선택해야 한다"
+        )
     if args.token_budget is not None:
         if args.token_budget < 1:
             args.parser.error(f"--token-budget은 1 이상이어야 하다: {args.token_budget}")
@@ -3044,27 +3812,38 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
         args.parser.error("--block-size는 --kv paged와 함께만 쓸 수 있다")
 
     from mie.engine.api import GenerationEngine, ServingEngine, make_server
-    from mie.engine.engine import DEFAULT_TOKEN_BUDGET, EngineConfig
+    from mie.engine.engine import (
+        DEFAULT_BLOCK_SIZE, DEFAULT_NUM_BLOCKS, DEFAULT_TOKEN_BUDGET, EngineConfig,
+    )
+
+    resolved_num_blocks = (
+        num_blocks if num_blocks is not None else DEFAULT_NUM_BLOCKS
+    )
+    resolved_block_size = (
+        args.block_size[0] if args.block_size is not None else DEFAULT_BLOCK_SIZE
+    )
+    resolved_token_budget = (
+        args.token_budget if args.token_budget is not None else DEFAULT_TOKEN_BUDGET
+    )
+    if max_batch >= 2 and not args.chunked_prefill:
+        resolved_token_budget = None
 
     with pinned_threads(args.threads):
         engine_flags = (
             args.kv is not None or args.prefix_cache or args.chunked_prefill
             or args.token_budget is not None or args.block_size is not None
+            or num_blocks is not None
         )
         engine_kwargs = {}
         if engine_flags:
             config_kwargs = {
-                "paged": args.kv == "paged" or (
-                    args.kv is None and (args.prefix_cache or args.chunked_prefill)
-                ),
+                "paged": args.kv == "paged" or implicit_paged,
                 "prefix_cache": args.prefix_cache,
                 "chunked_prefill": args.chunked_prefill,
-                "token_budget": (
-                    args.token_budget if args.token_budget is not None else DEFAULT_TOKEN_BUDGET
-                ),
+                "token_budget": resolved_token_budget,
             }
-            if args.block_size is not None:
-                config_kwargs["block_size"] = args.block_size[0]
+            config_kwargs["block_size"] = resolved_block_size
+            config_kwargs["num_blocks"] = resolved_num_blocks
             engine_kwargs["config"] = EngineConfig(**config_kwargs)
         if args.dtype is not None:
             engine_kwargs["dtype"] = args.dtype
@@ -3074,11 +3853,37 @@ def _cmd_serve_http(args: argparse.Namespace) -> int:
         else:
             # ch16 시험과 호출자가 GenerationEngine(model)만 제공하는 호환성을 유지한다.
             engine = GenerationEngine(args.model)
-        serving = ServingEngine(engine, metrics_enabled=args.metrics)
+        if max_batch >= 2:
+            from mie.engine.batch_serving import BatchServingEngine
+
+            serving = BatchServingEngine(
+                engine,
+                max_batch=max_batch,
+                kv=args.kv,
+                block_size=(
+                    args.block_size[0] if args.block_size is not None else DEFAULT_BLOCK_SIZE
+                ),
+                num_blocks=num_blocks,
+                prefix_cache=args.prefix_cache,
+                chunked_prefill=args.chunked_prefill,
+                token_budget=resolved_token_budget,
+                preempt_on_pressure=bool(getattr(args, "preempt_on_pressure", False)),
+                admission=getattr(args, "admission", None) or "final",
+                metrics_enabled=args.metrics,
+            )
+        else:
+            # 기본 HTTP 경로와 기존 호출자의 GenerationEngine 인자를 그대로 유지한다.
+            serving = ServingEngine(engine, metrics_enabled=args.metrics)
         httpd = make_server(serving, args.host, args.port)
         host, port = httpd.server_address
         print(f"serve: http://{host}:{port} (model={args.model}, metrics={args.metrics})",
               flush=True)
+        print(
+            f"settings: max_batch={max_batch}, num_blocks={resolved_num_blocks}, "
+            f"block_size={resolved_block_size}, prefix_cache={args.prefix_cache}, "
+            f"token_budget={resolved_token_budget}",
+            flush=True,
+        )
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -3105,10 +3910,10 @@ def _validate_ch15_args(args: argparse.Namespace) -> None:
             args.parser.error("--engine hf는 --kv-policy와 함께 쓸 수 없다")
         incompatible = (
             args.cache or args.no_cache or args.cache_impl is not None or args.timing
-            or args.report_kv or args.interleave or args.seq_list is not None or args.table_out is not None
+            or args.report_kv or args.interleave or args.seq_list is not None
         )
         if incompatible:
-            args.parser.error("--kv-policy는 기존 cache·timing·report-kv·table-out 옵션과 함께 쓸 수 없다")
+            args.parser.error("--kv-policy는 기존 cache·timing·report-kv 옵션과 함께 쓸 수 없다")
     if args.command == "generate" and args.kv_policy is None:
         if args.json:
             args.parser.error("--json은 --kv-policy와 함께 쓴다")
@@ -3167,11 +3972,13 @@ def main(argv: list[str] | None = None) -> int:
             args.parser.error(f"--limit은 1 이상이어야 하다(받은 것: {args.limit})")
         if args.max_new_tokens < 1:
             args.parser.error(f"--max-new-tokens는 1 이상이어야 하다(받은 것: {args.max_new_tokens})")
+        if args.rounds < 1:
+            args.parser.error(f"--rounds는 1 이상이어야 하다(받은 것: {args.rounds})")
         try:
             compile_fsm(args.regex)
         except FSMError as e:
             args.parser.error(f"--regex를 FSM으로 만들 수 없다: {e}")
-    if args.command == "serve" and args.trials != 1:
+    if args.command == "serve" and args.trials != 1 and not args.step_latency:
         return trials.run_command(main, original_argv, args, args.parser)
     return args.func(args)
 

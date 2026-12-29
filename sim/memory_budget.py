@@ -6,12 +6,15 @@
 from fractions import Fraction
 
 from sim.kv_cache import DTYPE_BYTES, MAX_SAFE_INTEGER
+from sim.kv_cache import kv_bytes as _kv_bytes
 from sim.kv_cache import kv_bytes_per_token as _kv_bytes_per_token
+from sim.kv_cache import max_context_for_budget as _max_context_for_budget
 
 __all__ = [
     "RUNTIME_OVERHEAD_BYTES",
     "kv_bytes_per_token",
     "max_concurrent_requests",
+    "max_concurrent_requests_int8",
     "max_resident_tokens",
     "memory_breakdown",
     "quantization_plan_comparison",
@@ -102,8 +105,12 @@ def weight_bytes(
     return int(total)
 
 
-def kv_bytes_per_token(*, layers: int, kv_heads: int, head_dim: int, dtype: str) -> int:
-    return _kv_bytes_per_token(layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype)
+def kv_bytes_per_token(*, layers: int, kv_heads: int, head_dim: int, dtype: str,
+                       group_size: int = 32, compute_dtype: str = "fp32") -> int:
+    return _kv_bytes_per_token(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype,
+        group_size=group_size, compute_dtype=compute_dtype,
+    )
 
 
 def max_resident_tokens(
@@ -117,19 +124,36 @@ def max_resident_tokens(
     kv_heads: int,
     head_dim: int,
     dtype: str,
+    batch: int = 1,
+    group_size: int = 32,
+    compute_dtype: str = "fp32",
 ) -> int:
-    """최대 상주 토큰 T = floor((floor(u*M) - M_w - M_act - M_rt) / (2*L*H_kv*d*b_kv))."""
+    """고정 비용을 뺀 예산에서 저장할 수 있는 최대 토큰 수를 낸다.
+
+    int8은 묶음 수와 잔여 버퍼가 길이에 따라 달라지므로 실제 바이트 식으로 정수 탐색한다.
+    """
     budget_bytes = _check_int("budget_bytes", budget_bytes, 0)
     weight_bytes = _check_int("weight_bytes", weight_bytes, 0)
     activation_bytes = _check_int("activation_bytes", activation_bytes, 0)
     runtime_overhead_bytes = _check_int("runtime_overhead_bytes", runtime_overhead_bytes, 0)
+    batch = _check_int("batch", batch, 1)
     u = _util_fraction(util)
-    per_token = kv_bytes_per_token(layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype)
+    per_token = kv_bytes_per_token(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype,
+        group_size=group_size, compute_dtype=compute_dtype,
+    )
     usable = (u.numerator * budget_bytes) // u.denominator
     available = usable - weight_bytes - activation_bytes - runtime_overhead_bytes
     if available <= 0:
         return 0
-    tokens = available // per_token
+    if dtype == "int8":
+        tokens = _max_context_for_budget(
+            layers=layers, kv_heads=kv_heads, head_dim=head_dim, batch=batch, dtype=dtype,
+            budget_bytes=available, weight_bytes=0, group_size=group_size,
+            compute_dtype=compute_dtype,
+        )
+    else:
+        tokens = available // per_token
     if tokens > MAX_SAFE_INTEGER:
         raise ValueError(f"토큰 수가 2^53-1을 넘는다: {tokens}")
     return int(tokens)
@@ -218,6 +242,40 @@ def max_concurrent_requests(max_tokens: int, avg_seq: int) -> int:
     return max_tokens // avg_seq
 
 
+def max_concurrent_requests_int8(
+    available_bytes: int,
+    avg_seq: int,
+    *,
+    layers: int,
+    kv_heads: int,
+    head_dim: int,
+    batch: int = 1,
+    group_size: int = 32,
+    compute_dtype: str = "fp32",
+) -> int:
+    """요청 하나가 avg_seq까지 갈 때의 최대 int8 캐시 바이트로 요청 수를 센다.
+
+    토큰 합을 평균 길이로 나누지 않는다. 요청마다 캐시와 잔여 버퍼가 따로
+    사용되므로 그 길이까지의 모든 seq에서 실제 저장량을 확인한다.
+    """
+    available_bytes = _check_int("available_bytes", available_bytes, 0)
+    avg_seq = _check_int("avg_seq", avg_seq, 1)
+    first = _kv_bytes(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=1,
+        batch=batch, dtype="int8", group_size=group_size, compute_dtype=compute_dtype,
+    )
+    if available_bytes == 0:
+        return 0
+    peak = first
+    for seq in range(2, avg_seq + 1):
+        peak = max(peak, _kv_bytes(
+            layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=seq,
+            batch=batch, dtype="int8", group_size=group_size,
+            compute_dtype=compute_dtype,
+        ))
+    return available_bytes // peak
+
+
 def memory_breakdown(
     *,
     budget_bytes: int,
@@ -229,6 +287,9 @@ def memory_breakdown(
     kv_heads: int,
     head_dim: int,
     dtype: str,
+    batch: int = 1,
+    group_size: int = 32,
+    compute_dtype: str = "fp32",
 ) -> dict:
     """예산을 항목별로 나눈 값과 최대 상주 토큰 수, 남은 바이트."""
     budget_bytes = _check_int("budget_bytes", budget_bytes, 0)
@@ -236,18 +297,28 @@ def memory_breakdown(
     activation_bytes = _check_int("activation_bytes", activation_bytes, 0)
     runtime_overhead_bytes = _check_int("runtime_overhead_bytes", runtime_overhead_bytes, 0)
     u = _util_fraction(util)
-    per_token = kv_bytes_per_token(layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype)
+    per_token = kv_bytes_per_token(
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype,
+        group_size=group_size, compute_dtype=compute_dtype,
+    )
     usable = (u.numerator * budget_bytes) // u.denominator
     available = usable - weight_bytes - activation_bytes - runtime_overhead_bytes
+    max_tokens = max_resident_tokens(
+        budget_bytes=budget_bytes, util=u, weight_bytes=weight_bytes,
+        activation_bytes=activation_bytes, runtime_overhead_bytes=runtime_overhead_bytes,
+        layers=layers, kv_heads=kv_heads, head_dim=head_dim, dtype=dtype,
+        batch=batch, group_size=group_size, compute_dtype=compute_dtype,
+    )
     if available <= 0:
-        max_tokens = 0
         kv_bytes = 0
         remaining = 0
+    elif dtype == "int8":
+        kv_bytes = _kv_bytes(
+            layers=layers, kv_heads=kv_heads, head_dim=head_dim, seq=max_tokens,
+            batch=batch, dtype=dtype, group_size=group_size, compute_dtype=compute_dtype,
+        )
+        remaining = available - kv_bytes
     else:
-        max_tokens = available // per_token
-        if max_tokens > MAX_SAFE_INTEGER:
-            raise ValueError(f"토큰 수가 2^53-1을 넘는다: {max_tokens}")
-        max_tokens = int(max_tokens)
         kv_bytes = max_tokens * per_token
         remaining = available - kv_bytes
     return {

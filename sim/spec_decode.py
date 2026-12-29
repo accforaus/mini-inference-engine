@@ -11,9 +11,13 @@
   검증 벡터(vectors/spec_decode.json)의 생성기에서도 쓴다.
 """
 
+from fractions import Fraction
 from sim.prng import Mulberry32
 
-__all__ = ["expected_tokens_per_step", "speedup_estimate", "simulate_acceptance"]
+__all__ = [
+    "expected_tokens_per_step", "expected_tokens_per_step_positions",
+    "speedup_estimate", "simulate_acceptance",
+]
 
 
 def _check_alpha(alpha: float) -> None:
@@ -35,6 +39,45 @@ def expected_tokens_per_step(alpha: float, gamma: int) -> float:
     if alpha == 0.0:
         return 1.0
     return (1.0 - alpha ** (gamma + 1)) / (1.0 - alpha)
+
+
+def expected_tokens_per_step_positions(
+    reviewed: list[int], accepted: list[int], gamma: int,
+) -> float:
+    """위치별 심사·수용 카운트로 누적곱 예측을 계산한다.
+
+    위치 j의 조건부 확률은 accepted[j]/reviewed[j]다. 심사한 라운드가
+    없으면 그 위치 이후의 누적곱은 0이므로, 정의할 수 없는 p_j를 0으로
+    대체하지 않고 곱 자체를 0으로 만든다. 잘리지 않은 라운드의 카운트를
+    넣으면 1 + sum(누적곱)이 그 라운드들의 평균 생성 토큰 수와 같다.
+    """
+    if gamma < 0:
+        raise ValueError(f"추측 길이 γ는 0 이상이어야 하다: {gamma}")
+    if len(reviewed) < gamma or len(accepted) < gamma:
+        raise ValueError("위치별 카운트가 γ보다 짧다")
+    if gamma == 0:
+        return 1.0
+    if reviewed[0] == 0:
+        raise ValueError("첫 위치의 심사가 없는 카운트는 예측할 수 없다")
+    total = Fraction(1, 1)
+    product = Fraction(1, 1)
+    for position in range(gamma):
+        reviewed_count = reviewed[position]
+        accepted_count = accepted[position]
+        if (
+            type(reviewed_count) is not int or type(accepted_count) is not int
+            or reviewed_count < 0 or accepted_count < 0
+            or accepted_count > reviewed_count
+        ):
+            raise ValueError(f"위치 {position}의 카운트가 유효하지 않다")
+        if reviewed_count == 0:
+            if any(reviewed[position + 1:gamma]):
+                raise ValueError("심사가 없는 위치 뒤에 심사가 있는 카운트다")
+            product = Fraction(0, 1)
+        else:
+            product *= Fraction(accepted_count, reviewed_count)
+        total += product
+    return float(total)
 
 
 def speedup_estimate(alpha: float, gamma: int, c: float) -> float:

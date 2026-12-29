@@ -25,6 +25,21 @@ def test_batch_contract_contains_every_required_batch():
     assert run_ch11_engine_batch.BATCHES == (1, 2, 4, 8, 16)
 
 
+def test_dry_run_plan_records_prompts_for_each_batch(capsys):
+    from bench import run_ch11_engine_batch as module
+
+    assert module.main(["--dry-run", "--engine", "vllm", "--gpu", "2"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+
+    assert set(plan["prompts"]) == {str(batch) for batch in module.BATCHES}
+    expected_lengths = {1: 16, 2: 16, 4: 16, 8: 32, 16: 64}
+    for batch in module.BATCHES:
+        prompts = plan["prompts"][str(batch)]
+        assert prompts == list(module._prompts_for_batch(batch))
+        assert len(prompts) == expected_lengths[batch]
+        assert len(prompts) == plan["request_counts"][str(batch)]
+
+
 def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
     from bench import run_ch11_engine_batch
 
@@ -33,6 +48,7 @@ def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
     assert rc == 0
     plan = json.loads(capsys.readouterr().out)
     assert plan["batches"] == [1, 2, 4, 8, 16]
+    assert plan["output_len"] == 128
     assert plan["engine_version"] == "0.34.0"
     assert plan["engine_image"] == _PINNED_VLLM_IMAGE
     assert plan["engine_image_digest"] == _PINNED_VLLM_DIGEST
@@ -45,6 +61,10 @@ def test_vllm_dry_run_separates_spec_and_base_and_pins_draft(capsys):
     assert config["num_speculative_tokens"] == 4
     assert config["revision"] == plan["draft_model_revision"]
     assert spec[spec.index("--revision") + 1] == plan["model_revision"]
+    for command in (spec, base):
+        assert "--disable-prefix-caching" in command
+        assert "--enable-prefix-caching" not in command
+    assert plan["prefix_cache_sources"]["vllm"].startswith("https://docs.vllm.ai/")
 
 
 def test_vllm_spec_decode_metrics_flag_is_only_on_speculative_command(capsys):
@@ -100,6 +120,9 @@ def test_sglang_dry_run_uses_standalone_draft_and_gamma_mapping(capsys):
     for flag, value in expected.items():
         assert spec[spec.index(flag) + 1] == value
     assert spec[spec.index("--revision") + 1] == plan["model_revision"]
+    for command in (spec, base):
+        assert "--disable-radix-cache" in command
+    assert plan["prefix_cache_sources"]["sglang"].startswith("https://docs.sglang.io/")
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
@@ -178,6 +201,29 @@ def test_request_completion_reads_final_usage_speculative_metrics(monkeypatch):
     assert result == {"tokens": 3, "acceptance": 0.625}
 
 
+def test_request_completion_enables_ignore_eos_and_requests_128_tokens(monkeypatch):
+    from bench import run_ch11_engine_batch as module
+
+    captured = {}
+    response_body = (
+        b"data: " + json.dumps({"usage": {"completion_tokens": 128}}).encode("utf-8")
+        + b"\n\ndata: " + module._DONE.encode("utf-8") + b"\n\n"
+    )
+
+    def fake_urlopen(request, **_kwargs):
+        captured["body"] = json.loads(request.data)
+        return io.BytesIO(response_body)
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", fake_urlopen)
+    result = module._request_completion(
+        "http://127.0.0.1:8000", "prompt", "model", "sglang", 128, False, 300,
+    )
+
+    assert result["tokens"] == 128
+    assert captured["body"]["max_tokens"] == 128
+    assert captured["body"]["ignore_eos"] is True
+
+
 def test_gpu_guard_rejects_a_compute_process(monkeypatch):
     from bench import run_ch11_engine_batch
 
@@ -215,7 +261,7 @@ def test_measure_mode_does_not_require_empty_gpu_while_engine_is_running(monkeyp
     from bench import run_ch11_engine_batch as module
 
     args = SimpleNamespace(
-        gpu=2, model="Qwen/Qwen3-8B", engine="vllm", output_len=32, request_timeout=300,
+        gpu=2, model="Qwen/Qwen3-8B", engine="vllm", output_len=128, request_timeout=300,
     )
     active = []
     checks = []
@@ -266,3 +312,115 @@ def test_engine_container_forbids_downloads_and_uses_read_only_cache(monkeypatch
     assert "HF_HUB_OFFLINE=1" in docker_run
     assert "TRANSFORMERS_OFFLINE=1" in docker_run
     assert "/cache:/hf:ro" in docker_run
+
+
+def test_build_table_aggregates_round_statistics_and_length_match():
+    from bench import run_ch11_engine_batch as module
+
+    samples = {}
+    for batch in module.BATCHES:
+        samples[batch] = {
+            "spec": [
+                {"tps": 8.0, "acceptance": 0.5, "length_match": True},
+                {"tps": 12.0, "acceptance": 0.5, "length_match": True},
+                {"tps": 10.0, "acceptance": 0.5, "length_match": True},
+            ],
+            "base": [
+                {"tps": 4.0, "length_match": True},
+                {"tps": 6.0, "length_match": True},
+                {"tps": 5.0, "length_match": True},
+            ],
+        }
+    meta = {"round_order": [["spec", "base"], ["base", "spec"], ["spec", "base"]]}
+
+    table = module.build_table("vllm", 4, samples, meta)
+
+    assert [column["name"] for column in table["columns"]] == module.COLUMNS
+    assert table["rows"][0] == [
+        "vllm", 1, 4, 10.0, 5.0, 2.0, 0.5,
+        8.0, 12.0, 3, 4.0, 6.0, 3, 1,
+    ]
+    assert type(table["rows"][0][-1]) is int
+    assert table["meta"]["round_order"] == meta["round_order"]
+
+
+def test_run_batch_rejects_generated_length_mismatch(monkeypatch):
+    from bench import run_ch11_engine_batch as module
+
+    def fake_request(_url, prompt, *_args):
+        return {"tokens": 128 if prompt == "first" else 127, "acceptance": 0.5}
+
+    monkeypatch.setattr(module, "_request_completion", fake_request)
+
+    with pytest.raises(ValueError, match="length"):
+        module._run_batch(
+            "http://127.0.0.1:8000", "model", "vllm", 1, 128, True, 300,
+            prompts=("first", "second"),
+        )
+
+
+def test_run_batch_uses_required_request_count_and_reproducible_prompts(monkeypatch):
+    from bench import run_ch11_engine_batch as module
+
+    calls = []
+
+    def fake_request(_url, prompt, *_args):
+        calls.append(prompt)
+        return {"tokens": 128, "acceptance": 0.5}
+
+    monkeypatch.setattr(module, "_request_completion", fake_request)
+    result = module._run_batch(
+        "http://127.0.0.1:8000", "model", "vllm", 16, 128, False, 300,
+    )
+
+    assert len(calls) == max(16, 4 * 16)
+    assert len(set(calls)) == len(calls)
+    assert set(calls) == set(module._prompts_for_batch(16))
+    assert result["length_match"] is True
+    assert module._prompts_for_batch(16) == module._prompts_for_batch(16, seed=0)
+    assert module._prompts_for_batch(16, seed=1) != calls
+
+
+def test_execute_alternates_configuration_order_across_rounds(monkeypatch, tmp_path):
+    from bench import run_ch11_engine_batch as module
+
+    parser = module._parser()
+    args = parser.parse_args([
+        "--engine", "vllm", "--gpu", "2", "--table-out", "batch.json",
+    ])
+    args.rounds = 3
+    plan = module._validate_args(args, parser)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    monkeypatch.setenv("F170_HF_CACHE_HOST", str(tmp_path))
+    monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
+    monkeypatch.setattr(module, "_gpu_metadata", lambda gpu: {"gpu_index": gpu})
+    events = []
+
+    def measure(_args, _plan, speculative, *_rest, batches=None):
+        selected = module.BATCHES if batches is None else batches
+        events.append((speculative, tuple(selected)))
+        return {
+            batch: {
+                "tps": 8.0 if speculative else 4.0,
+                "acceptance": 0.5 if speculative else None,
+                "length_match": True,
+            }
+            for batch in selected
+        }
+
+    monkeypatch.setattr(module, "_measure_mode", measure)
+
+    assert module._execute(args, parser, plan) == 0
+    assert events == [
+        (True, (1, 2, 4, 8, 16)), (False, (1, 2, 4, 8, 16)),
+        (False, (2, 4, 8, 16, 1)), (True, (2, 4, 8, 16, 1)),
+        (True, (4, 8, 16, 1, 2)), (False, (4, 8, 16, 1, 2)),
+    ]
+    meta = json.loads((tmp_path / "batch.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["rounds"] == 3
+    assert meta["round_order"] == [
+        ["spec", "base"], ["base", "spec"], ["spec", "base"],
+    ]
+    assert meta["batch_order"] == [
+        [1, 2, 4, 8, 16], [2, 4, 8, 16, 1], [4, 8, 16, 1, 2],
+    ]

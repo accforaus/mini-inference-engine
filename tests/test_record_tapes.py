@@ -11,6 +11,7 @@ tape 파싱은 recordings/meta.py의 parse_tape을 그대로 쓴다(Hide~Show �
 import argparse
 import importlib.util
 import shlex
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,3 +167,40 @@ def test_ch15_kv_policy_tape_uses_eviction_length():
         "uv run mie generate --threads 4 --kv-policy full,window,sink-window "
         "--window 16 --sinks 2 --max-new-tokens 63 --json"
     ) in commands
+
+
+def test_ch16_saturation_tape_matches_record_command_and_nine_columns():
+    tape_path = ROOT / "recordings" / "ch16-observe.tape"
+    commands = [
+        command for command in transcript(tape_path)
+        if "bench/run_ch16_saturation.py" in command
+        and "--table-out ch16_saturation.json" in command
+    ]
+    assert len(commands) == 1
+
+    # tape의 mkdir·환경 변수·uv run wrapper를 제거하고 runner 인수만 비교한다.
+    tape_tokens = shlex.split(commands[0])
+    python_index = tape_tokens.index("python")
+    assert tape_tokens[python_index + 1] == "bench/run_ch16_saturation.py"
+    tape_argv = tape_tokens[python_index:]
+
+    with (ROOT / "bench" / "records.toml").open("rb") as handle:
+        records = tomllib.load(handle)["record"]
+    record = next(
+        row for row in records
+        if row["id"] == "ch16-saturation-sweep-smollm2-135m-cpu"
+    )
+    official_argv = shlex.split(record["command"])
+
+    assert "--trials" in tape_argv, (
+        f"ch16 tape must use the official --trials 5 command: {commands[0]}"
+    )
+    assert tape_argv[tape_argv.index("--trials") + 1] == "5"
+    assert tape_argv == official_argv, (
+        f"tape runner {tape_argv!r} != official record {official_argv!r}"
+    )
+    assert record["columns"] == [
+        "rate", "n", "completed", "errors", "throughput_req_s",
+        "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads",
+    ]
+    assert len(record["columns"]) == 9

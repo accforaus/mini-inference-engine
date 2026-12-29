@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from mie.config import ModelConfig
+from mie.report import write_table
 from mie.rope_scaling import rope_angles, rope_wavelengths
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,9 +49,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="run_ch15_longctx.py")
     parser.add_argument("mode", choices=["rope"])
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     doc = rope_table(args.config)
+    if args.table_out:
+        try:
+            write_table(
+                args.table_out, doc["columns"][:2],
+                [[row["dimension"], row["wavelength"]] for row in doc["rows"]],
+                meta={
+                    "angles": doc["angles"],
+                    "head_dim": doc["head_dim"],
+                    "theta": doc["theta"],
+                },
+            )
+        except ValueError as e:
+            parser.error(str(e))
     if args.json:
         # 표 레코드 소비 도구가 rows와 columns를 그대로 읽는다.
         # stdout.value 계약(evidence.py 285-299): 주값은 첫 행의 wavelength(unit token).

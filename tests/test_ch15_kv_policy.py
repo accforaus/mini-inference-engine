@@ -3,6 +3,7 @@
 import importlib
 import json
 import math
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -365,7 +366,7 @@ def test_kv_record_command_crosses_window_and_measures_eviction():
     by_id = {record["id"]: record for record in records}
     assert by_id["ch15-kv-bytes-policy-smollm2-135m-cpu"]["command"] == (
         "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 "
-        "--max-new-tokens 63 --json"
+        "--max-new-tokens 63 --table-out kv_bytes_policy.json --json"
     )
 
 
@@ -651,3 +652,147 @@ def test_ch15_generate_policy_uses_common_thread_handling(monkeypatch, capsys):
     assert calls == [("pinned_threads", 4), ("thread_metadata", 4)]
     assert doc["threads"] == 4
     assert doc["meta"] == {"requested_threads": 4, "torch_threads": 4}
+
+
+def _decision7_records():
+    records = tomllib.loads((ROOT / "bench" / "records.toml").read_text(encoding="utf-8"))["record"]
+    return {record["id"]: record for record in records}
+
+
+def _assert_decision7_table(tmp_path, output_name, record_id, stdout_doc):
+    table = json.loads((tmp_path / output_name).read_text(encoding="utf-8"))
+    record = _decision7_records()[record_id]
+    assert set(table) == {"columns", "rows"}
+    assert [column["name"] for column in table["columns"]] == record["columns"]
+    assert table["rows"] == [
+        [row[column] for column in record["columns"]] for row in stdout_doc["rows"]
+    ]
+
+
+def test_decision7_all_ch15_records_request_table_output():
+    expected = {
+        "ch15-rope-wavelength-smollm2-135m-model": "rope_wavelength.json",
+        "ch15-passkey-smollm2-135m-cpu": "passkey.json",
+        "ch15-ppl-vs-length-smollm2-135m-cpu": "ppl_vs_length.json",
+        "ch15-kv-bytes-policy-smollm2-135m-cpu": "kv_bytes_policy.json",
+        "ch15-passkey-policy-smollm2-135m-cpu": "passkey_policy.json",
+    }
+    records = _decision7_records()
+    for record_id, output_name in expected.items():
+        argv = shlex.split(records[record_id]["command"])
+        assert "--table-out" in argv, record_id
+        assert argv[argv.index("--table-out") + 1] == output_name, record_id
+
+
+def test_decision7_ch15_notes_remove_missing_evidence_pointers():
+    records = _decision7_records()
+    for record_id in (
+        "ch15-rope-wavelength-smollm2-135m-model",
+        "ch15-passkey-smollm2-135m-cpu",
+        "ch15-ppl-vs-length-smollm2-135m-cpu",
+        "ch15-kv-bytes-policy-smollm2-135m-cpu",
+        "ch15-passkey-policy-smollm2-135m-cpu",
+    ):
+        note = records[record_id]["note"]
+        assert "kb-F154-fix1" not in note, record_id
+        assert "~/" not in note, record_id
+
+
+def test_decision7_passkey_tape_has_record_measurement_conditions():
+    tape = (ROOT / "recordings" / "ch15-longctx-passkey.tape").read_text(encoding="utf-8")
+    command = next(line for line in tape.splitlines() if "mie eval passkey" in line)
+    for condition in ("--kv-policy full", "--cases 2", "--original-context 32"):
+        assert condition in command
+
+
+def test_decision7_passkey_table_out_preserves_json_rows(monkeypatch, tmp_path, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    monkeypatch.setattr(
+        cli, "_synthetic_ids",
+        lambda _tokenizer, _length, case=0, **_kwargs: ([1, 2, 3, 4], 7351 + case),
+    )
+    monkeypatch.setattr(cli, "_make_policy_cache", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        "mie.generate.generate",
+        lambda *args, **kwargs: SimpleNamespace(new_ids=[7351]),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    rc = cli.main([
+        "eval", "passkey", "--lengths", "4", "--cases", "1", "--json",
+        "--table-out", "passkey.json",
+    ])
+
+    assert rc == 0
+    stdout_doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    _assert_decision7_table(
+        tmp_path, "passkey.json", "ch15-passkey-smollm2-135m-cpu", stdout_doc,
+    )
+
+
+def test_decision7_ppl_table_out_preserves_json_rows(monkeypatch, tmp_path, capsys):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    monkeypatch.setattr(
+        cli, "_synthetic_ids",
+        lambda _tokenizer, _length, case=0, **_kwargs: ([1, 2, 3, 4], 2),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    rc = cli.main([
+        "eval", "ppl", "--lengths", "4", "--kv-policy", "full", "--json",
+        "--table-out", "ppl_vs_length.json",
+    ])
+
+    assert rc == 0
+    stdout_doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    _assert_decision7_table(
+        tmp_path, "ppl_vs_length.json", "ch15-ppl-vs-length-smollm2-135m-cpu", stdout_doc,
+    )
+
+
+def test_decision7_generate_policy_table_out_preserves_json_rows(
+    monkeypatch, tmp_path, capsys,
+):
+    cfg = _cfg(layers=1)
+    model = _tiny_model(cfg)
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args: (model, cfg, _SyntheticTokenizer()),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+    rc = cli.main([
+        "generate", "--kv-policy", "full", "--max-new-tokens", "1",
+        "--prompt", "synthetic", "--json", "--table-out", "kv_bytes_policy.json",
+    ])
+
+    assert rc == 0
+    stdout_doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    _assert_decision7_table(
+        tmp_path, "kv_bytes_policy.json", "ch15-kv-bytes-policy-smollm2-135m-cpu", stdout_doc,
+    )
+
+
+def test_decision7_rope_table_out_preserves_json_rows(monkeypatch, tmp_path, capsys):
+    from bench import run_ch15_longctx as runner
+
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    rc = runner.main(["rope", "--json", "--table-out", "rope_wavelength.json"])
+
+    assert rc == 0
+    stdout_doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    table = json.loads((tmp_path / "rope_wavelength.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in table["columns"]] == ["dimension", "wavelength"]
+    assert table["rows"] == [
+        [row["dimension"], row["wavelength"]] for row in stdout_doc["rows"]
+    ]

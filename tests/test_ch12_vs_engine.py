@@ -33,26 +33,84 @@ def test_sglang_dry_run_preserves_comparison_contract(capsys):
     command = plan["external_command"]
     assert command[command.index("--model-path") + 1] == "Qwen/Qwen3-8B"
     assert command[command.index("--revision") + 1] == plan["model_revision"]
+    assert command[command.index("--max-running-requests") + 1] == "8"
+    assert command[command.index("--max-prefill-tokens") + 1] == "128"
+    assert "--chunked-prefill-size" in command
+    assert command[command.index("--chunked-prefill-size") + 1] == "128"
     assert not any(flag.startswith("--speculative-") for flag in command)
     assert run_ch12_vs_engine.COMPARISON_COLUMNS == run_ch12_vs_vllm.COMPARISON_COLUMNS
     assert run_ch12_vs_engine.replay is run_ch12_vs_vllm.replay
+    assert run_ch12_vs_engine._parser().parse_args([
+        "--engine", "sglang", "--gpu", "2",
+    ]).trials == 5
+    assert run_ch12_vs_vllm._parser().parse_args([
+        "--gpu", "2",
+    ]).trials == 5
 
 
-def test_comparison_table_has_mie_and_selected_engine_rows():
+def test_sglang_default_row_omits_options_and_configured_rows_set_budget():
+    from bench import run_ch12_vs_engine
+
+    parser = run_ch12_vs_engine._parser()
+    args = parser.parse_args([
+        "--engine", "sglang", "--gpu", "2",
+        "--model", "Qwen/Qwen3-8B", "--trace", "bench/traces/ch12-chat.jsonl",
+        "--token-budget", "64", "--max-num-batched-tokens", "96",
+    ])
+    _mie, external = run_ch12_vs_engine._server_commands(
+        args, "revision", 8000, 8001, batch=None, token_budget=None,
+    )
+    assert "--max-running-requests" not in external
+    assert "--max-prefill-tokens" not in external
+    assert "--chunked-prefill-size" not in external
+
+    for batch in (1, 8):
+        _mie, configured = run_ch12_vs_engine._server_commands(
+            args, "revision", 8000, 8001, batch=batch,
+            token_budget=args.max_num_batched_tokens,
+        )
+        assert configured[configured.index("--max-running-requests") + 1] == str(batch)
+        assert configured[configured.index("--max-prefill-tokens") + 1] == "96"
+        assert "--chunked-prefill-size" in configured
+        assert configured[configured.index("--chunked-prefill-size") + 1] == "96"
+
+
+def test_comparison_table_default_and_explicit_rows_use_decision4_contract():
     from bench import run_ch12_vs_engine
 
     summary = {
         "n": 1, "completed": 1, "errors": 0, "throughput_req_s": 2.0,
         "ttft_p50_s": 0.1, "ttft_p95_s": 0.1,
-        "tpot_p50_s": 0.01, "tpot_p95_s": 0.01, "max_concurrency": 1,
+        "tpot_p50_s": 0.01, "tpot_p95_s": 0.01,
+        "generated_tokens": 2, "client_max_inflight": 1,
     }
-    table = run_ch12_vs_engine.build_comparison_table(
-        {"mie": summary, "sglang": summary}, "sglang", {"gpu_index": 2},
-    )
+    configurations = run_ch12_vs_engine.comparison_rows("sglang")
+    summaries = {row["key"]: summary for row in configurations}
+    expected_labels = [
+        "lab(배치 8)", "서빙 엔진(배치 1)",
+        "서빙 엔진(배치 8)", "서빙 엔진(기본값)",
+    ]
+    expected_configuration = [(8, 128), (1, 128), (8, 128), ("기본값", "기본값")]
 
-    assert [row[0] for row in table["rows"]] == ["mie", "sglang"]
-    assert [column["name"] for column in table["columns"]] == run_ch12_vs_engine.COMPARISON_COLUMNS
-    assert table["meta"] == {"gpu_index": 2}
+    tables = [
+        run_ch12_vs_engine.build_comparison_table(
+            summaries, "sglang", {"gpu_index": 2},
+        ),
+        run_ch12_vs_engine.build_comparison_table(
+            summaries, "sglang", {"gpu_index": 2}, rows=configurations,
+        ),
+    ]
+    for table in tables:
+        names = [column["name"] for column in table["columns"]]
+        assert names == run_ch12_vs_engine.COMPARISON_COLUMNS
+        assert "budget_scope" in names
+        assert len(table["rows"]) == 4
+        assert [row[0] for row in table["rows"]] == expected_labels
+        assert [
+            (row[names.index("batch_limit")], row[names.index("token_budget")])
+            for row in table["rows"]
+        ] == expected_configuration
+        assert table["meta"] == {"gpu_index": 2}
 
 
 def test_unpinned_sglang_image_is_rejected(capsys):

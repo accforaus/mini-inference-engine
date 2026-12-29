@@ -46,6 +46,15 @@ class Tokenizer:
     def decode(self, ids: list[int]) -> str:
         return self._tok.decode(ids)
 
+    def new_decode_stream(self):
+        """special token을 건너뛰는 증분 디코더를 만든다."""
+        from tokenizers.decoders import DecodeStream
+
+        return DecodeStream(skip_special_tokens=True)
+
+    def step_decode_stream(self, stream, token_id: int):
+        return stream.step(self._tok, token_id)
+
     def decoded_token_texts(self) -> dict[int, str]:
         """token id → decode([id])가 내는 글자. ch14 제약 디코딩 FSM 입력에 쓴다.
 

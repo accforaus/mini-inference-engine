@@ -1,6 +1,7 @@
 """Regression tests for F178 review HIGH findings."""
 
 from contextlib import nullcontext
+import hashlib
 import json
 
 import pytest
@@ -24,6 +25,18 @@ def _stage_table(rows):
     return {
         "columns": [{"name": name} for name in STAGE_COLUMNS],
         "rows": [[row[name] for name in STAGE_COLUMNS] for row in rows],
+    }
+
+
+def _input_metadata(table):
+    payload = {"columns": table["columns"], "rows": table["rows"]}
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    return {
+        "command": (
+            "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+            "--table-out ch12_stage_time.json"
+        ),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
 
 
@@ -98,7 +111,8 @@ def test_amdahl_cli_merges_sidecar_and_preserves_trial_meta(monkeypatch, tmp_pat
     trials_meta = {"n": 2, "min": 0.0, "max": 30.0, "cells": []}
     sidecar = {
         "batch_size": 1,
-        "inputs": "DUMMY-stage",
+        "inputs": "DUMMY-input",
+        **_input_metadata(table),
         "repeats": 2,
         "trials": trials_meta,
         "measurements": {

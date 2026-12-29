@@ -1,8 +1,9 @@
 """KV 캐시 int8 양자화: 축별 대칭 RTN과 QuantizedKVCache.
 
 K는 채널 축(dim=2), V는 토큰 축(dim=3)을 기본으로 한다. 축을 바꾼 판은 시험 대조용이다.
-캐시는 append마다 새 K, V 청크를 int8 코드와 float32 스케일로만 저장하고,
-view(append 반환)에서 청크별로 역양자화해 compute dtype으로 돌려준다.
+K는 G 토큰마다 채널별 스케일 하나로 양자화하고, 완성되지 않은 묶음은 compute dtype
+잔여 버퍼에 둔다. V는 토큰별 스케일로 양자화한다. 저장 청크가 append 입력 청크에
+의존하지 않도록 K 묶음과 V 토큰을 정규 순서로 저장한다.
 """
 
 import torch
@@ -73,18 +74,23 @@ def dequantize_v(q: Tensor, scale: Tensor, *, axis: str = "token", dtype=torch.f
 
 
 class QuantizedKVCache:
-    """int8 코드와 스케일만 저장하고 view에서 역양자화하는 KV 캐시.
+    """묶음 양자화된 K와 토큰별 양자화된 V를 저장하는 KV 캐시.
 
-    impl="cat"과 impl="prealloc" 모두 append마다 새 청크를 int8로 저장한다.
-    prealloc은 max_seq 초과를 저장 전에 막는 검사만 하고 미리 할당하지 않는다.
+    K의 완성된 G-token 묶음은 int8 코드와 float32 스케일로 저장하고, 남은 토큰은
+    compute dtype 잔여 버퍼에 둔다. V는 입력 청크와 무관하게 토큰 하나씩 저장하므로
+    같은 토큰열을 다른 방식으로 append해도 코드·스케일과 view가 같다.
+    impl="prealloc"은 max_seq 초과를 저장 전에 막는 검사만 하고 미리 할당하지 않는다.
     """
 
     def __init__(self, cfg: ModelConfig, *, batch: int = 1, dtype: torch.dtype,
                  impl: str = "prealloc", max_seq: int | None = None,
                  device: str | torch.device = "cpu",
-                 k_axis: str = "channel", v_axis: str = "token"):
+                 k_axis: str = "channel", v_axis: str = "token",
+                 group_size: int = 32):
         _axis_dim(k_axis)
         _axis_dim(v_axis)
+        if type(group_size) is not int or group_size < 1:
+            raise ValueError(f"group_size는 1 이상의 정수여야 한다: {group_size!r}")
         if impl not in ("cat", "prealloc"):
             raise ValueError(f"impl은 cat 또는 prealloc이어야 한다: {impl!r}")
         if batch < 1:
@@ -93,6 +99,7 @@ class QuantizedKVCache:
         self.batch = batch
         self.dtype = dtype
         self.impl = impl
+        self.group_size = group_size
         dev = torch.device(device)
         if dev.type == "cuda" and dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
@@ -111,6 +118,9 @@ class QuantizedKVCache:
         self._v: list[list[tuple[Tensor, Tensor]]] = [
             [] for _ in range(cfg.num_hidden_layers)
         ]
+        self._k_residual: list[Tensor | None] = [
+            None for _ in range(cfg.num_hidden_layers)
+        ]
         self._len = 0
 
     @property
@@ -120,6 +130,44 @@ class QuantizedKVCache:
     @property
     def seq_len(self) -> int:
         return self._len
+
+    def _append_k(self, layer: int, k: Tensor, previous_len: int) -> None:
+        """이전 잔여 버퍼와 새 K를 G 단위로 나눠 저장한다."""
+        residual = self._k_residual[layer]
+        residual_len = 0 if residual is None else residual.shape[2]
+        if residual_len != previous_len % self.group_size:
+            raise ValueError(f"layer {layer}의 K 잔여 버퍼 길이가 토큰 위치와 다르다")
+        if residual is None or residual_len == 0:
+            combined = k
+        else:
+            combined = torch.cat([residual, k], dim=2)
+        old_groups = previous_len // self.group_size
+        new_groups = (previous_len + k.shape[2]) // self.group_size
+        combined_group_tokens = (new_groups - old_groups) * self.group_size
+        for start in range(0, combined_group_tokens, self.group_size):
+            group = combined[:, :, start:start + self.group_size]
+            q, scale = quantize_k(group, axis=self.k_axis)
+            self._k[layer].append((q, scale))
+        new_residual = combined[:, :, combined_group_tokens:].clone()
+        self._k_residual[layer] = (
+            new_residual if new_residual.shape[2] else None
+        )
+
+    def _append_v(self, layer: int, v: Tensor) -> None:
+        """V를 입력 청크가 아닌 토큰 단위 저장 형식으로 정규화한다."""
+        if v.shape[2] == 0:
+            return
+        if self.v_axis == "token":
+            q, scale = quantize_v(v, axis="token")
+            for index in range(v.shape[2]):
+                self._v[layer].append((
+                    q[:, :, index:index + 1].contiguous(),
+                    scale[:, :, index:index + 1].contiguous(),
+                ))
+            return
+        for index in range(v.shape[2]):
+            q, scale = quantize_v(v[:, :, index:index + 1], axis=self.v_axis)
+            self._v[layer].append((q, scale))
 
     def append(self, layer: int, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
         if not 0 <= layer < self.cfg.num_hidden_layers:
@@ -138,17 +186,17 @@ class QuantizedKVCache:
                 f"k·v device 불일치: {k.device}·{v.device} vs {self._device}")
         s_new = k.shape[2]
         if layer == 0:
-            end = self._len + s_new
+            previous_len = self._len
+            end = previous_len + s_new
             if self.impl == "prealloc" and end > self._max_seq:
                 raise ValueError(
                     f"prealloc 캐시 초과: 필요한 길이 {end} > max_seq {self._max_seq}")
         else:
-            if self._len - s_new < 0:
+            previous_len = self._len - s_new
+            if previous_len < 0:
                 raise ValueError("레이어 0보다 앞 레이어에 먼저 append했다")
-        qk, sk = quantize_k(k, axis=self.k_axis)
-        qv, sv = quantize_v(v, axis=self.v_axis)
-        self._k[layer].append((qk, sk))
-        self._v[layer].append((qv, sv))
+        self._append_k(layer, k, previous_len)
+        self._append_v(layer, v)
         if layer == 0:
             self._len = end
         return self.view(layer)
@@ -157,12 +205,15 @@ class QuantizedKVCache:
         if not 0 <= layer < self.cfg.num_hidden_layers:
             raise ValueError(f"layer가 범위를 벗어났다: {layer}")
         k_chunks, v_chunks = self._k[layer], self._v[layer]
-        if not k_chunks or not v_chunks:
+        residual = self._k_residual[layer]
+        if not v_chunks or (not k_chunks and residual is None):
             raise ValueError(f"layer {layer}에 아직 append하지 않았다")
         k_parts = [
             dequantize_k(q, scale, axis=self.k_axis, dtype=self.dtype)
             for q, scale in k_chunks
         ]
+        if residual is not None:
+            k_parts.append(residual)
         v_parts = [
             dequantize_v(q, scale, axis=self.v_axis, dtype=self.dtype)
             for q, scale in v_chunks
@@ -171,14 +222,21 @@ class QuantizedKVCache:
 
     @property
     def nbytes(self) -> int:
-        """실제 저장한 int8 코드와 float32 스케일 텐서 바이트 합."""
+        """실제 저장한 코드·스케일과 K compute dtype 잔여 버퍼의 바이트 합."""
         total = 0
-        for chunks in (*self._k, *self._v):
-            for q, scale in chunks:
+        for layer in range(self.cfg.num_hidden_layers):
+            for q, scale in self._k[layer]:
+                total += q.numel() * q.element_size()
+                total += scale.numel() * scale.element_size()
+            residual = self._k_residual[layer]
+            if residual is not None:
+                total += residual.numel() * residual.element_size()
+            for q, scale in self._v[layer]:
                 total += q.numel() * q.element_size()
                 total += scale.numel() * scale.element_size()
         return total
 
     @property
     def allocated_bytes(self) -> int:
+        """현재 구현은 잔여 버퍼를 미리 allocated하지 않으므로 nbytes와 같다."""
         return self.nbytes

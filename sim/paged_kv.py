@@ -7,6 +7,9 @@ internal을 따로 계산한다.
 
 from __future__ import annotations
 
+import math
+from numbers import Real
+
 from mie.kv.block_allocator import BlockAllocator
 from mie.kv.block_table import BlockTable
 
@@ -17,6 +20,8 @@ __all__ = [
     "free_sequence",
     "fork_sequence",
     "fragmentation_stats",
+    "current_fragmentation_stats",
+    "time_weighted_fragmentation_stats",
 ]
 
 
@@ -112,6 +117,64 @@ def fragmentation_stats(lengths, block_size: int, *, max_lengths=None,
         "internal": internal,
         "external": 0,
         "paged_internal": paged_internal,
+    }
+
+
+def current_fragmentation_stats(final_lengths, max_lengths, current_lengths, block_size: int) -> dict[str, int]:
+    """한 단계의 논리 현재 길이로 낭비 세 분류와 paged 내부 빈칸을 계산한다."""
+    if type(block_size) is not int or block_size < 1:
+        raise ValueError(f"block_size는 1 이상의 int여야 한다: {block_size!r}")
+    final = _length_list(final_lengths, "final_lengths")
+    maximum = _length_list(max_lengths, "max_lengths")
+    current = _length_list(current_lengths, "current_lengths")
+    if not (len(final) == len(maximum) == len(current)):
+        raise ValueError("final_lengths·max_lengths·current_lengths의 길이가 다르다")
+    if any(m < f for m, f in zip(maximum, final)):
+        raise ValueError("max_lengths는 final_lengths보다 작을 수 없다")
+    if any(c > f for c, f in zip(current, final)):
+        raise ValueError("current_lengths는 final_lengths보다 클 수 없다")
+    return {
+        "reserved": sum(f - c for f, c in zip(final, current)),
+        "internal": sum(m - f for m, f in zip(maximum, final)),
+        "external": 0,
+        "paged_internal": sum(
+            ((c + block_size - 1) // block_size) * block_size - c
+            for c in current
+        ),
+    }
+
+
+def time_weighted_fragmentation_stats(samples, block_size: int) -> dict[str, float | int]:
+    """각 단계의 합을 duration_s로 가중해 평균과 최댓값을 낸다."""
+    totals = {"reserved": 0.0, "internal": 0.0, "paged_internal": 0.0}
+    maxima = {"reserved": 0, "internal": 0, "paged_internal": 0}
+    total_duration = 0.0
+    count = 0
+    for sample in samples:
+        duration = sample["duration_s"]
+        if isinstance(duration, bool) or not isinstance(duration, Real) \
+                or not math.isfinite(float(duration)) or duration <= 0:
+            raise ValueError(f"duration_s는 양의 유한한 숫자여야 한다: {duration!r}")
+        step = current_fragmentation_stats(
+            sample["final_lengths"], sample["max_lengths"],
+            sample["current_lengths"], block_size,
+        )
+        weight = float(duration)
+        total_duration += weight
+        for key in totals:
+            totals[key] += step[key] * weight
+            maxima[key] = max(maxima[key], step[key])
+        count += 1
+    if count == 0:
+        raise ValueError("시간 가중 낭비 집계에 step sample이 없다")
+    return {
+        "reserved_avg": totals["reserved"] / total_duration,
+        "reserved_max": maxima["reserved"],
+        "internal_avg": totals["internal"] / total_duration,
+        "internal_max": maxima["internal"],
+        "paged_internal_avg": totals["paged_internal"] / total_duration,
+        "paged_internal_max": maxima["paged_internal"],
+        "external": 0,
     }
 
 

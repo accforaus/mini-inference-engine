@@ -54,10 +54,13 @@ class _Qwen2Block(nn.Module):
         )
 
     def forward(self, x: Tensor, cos: Tensor, sin: Tensor, *, cache=None,
-                layer: int = 0, start_pos: int = 0) -> Tensor:
+                layer: int = 0, start_pos: int = 0,
+                projection_inputs: list[Tensor] | None = None) -> Tensor:
         batch, seq, _ = x.shape
         cfg = self.cfg
         h = self.input_norm(x)
+        if projection_inputs is not None:
+            projection_inputs.append(h)
         q = F.linear(h, self.q_weight, self.q_bias).view(
             batch, seq, cfg.num_attention_heads, cfg.head_dim
         ).transpose(1, 2)
@@ -80,8 +83,13 @@ class _Qwen2Block(nn.Module):
         attn = attn.transpose(1, 2).reshape(
             batch, seq, cfg.num_attention_heads * cfg.head_dim
         )
+        if projection_inputs is not None:
+            projection_inputs.append(attn)
         x = x + F.linear(attn, self.o_weight)
-        return x + self.mlp(self.post_norm(x))
+        ffn_input = self.post_norm(x)
+        if projection_inputs is not None:
+            projection_inputs.append(ffn_input)
+        return x + self.mlp(ffn_input)
 
 
 class _Qwen2Transformer(Transformer):

@@ -279,13 +279,22 @@ def _serve_argv(*extra):
     return ["serve", "--offline", *extra]
 
 
-def test_serve_rejects_chunked_without_budget(tmp_path, monkeypatch):
+def test_serve_rejects_chunked_without_budget_for_round_robin(
+    tmp_path, monkeypatch, capsys,
+):
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer", _no_loader)
     trace = tmp_path / "t.jsonl"
     write_trace(_tiny_trace(tmp_path), trace)
+
     with pytest.raises(SystemExit) as exc:
-        cli.main(_serve_argv("--trace", str(trace), "--kv", "paged", "--chunked-prefill"))
+        cli.main(_serve_argv(
+            "--trace", str(trace), "--kv", "paged", "--chunked-prefill",
+        ))
+
     assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "--chunked-prefill" in error
+    assert "--token-budget" in error
 
 
 def test_serve_rejects_budget_without_chunked(tmp_path, monkeypatch):
@@ -417,3 +426,79 @@ def test_serve_offline_records_common_thread_metadata(tmp_path, monkeypatch, cap
     assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
     printed = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert printed == {"meta": {"requested_threads": 2, "torch_threads": 2}}
+
+
+@pytest.mark.parametrize("start,length", [(2, 6), (1, 5), (3, 1)])
+def test_paged_serve_append_block_segments_match_contiguous(start, length):
+    cfg = tiny_cfg()
+    total = start + length
+    contiguous = ContiguousKVCache(
+        cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=total,
+    )
+    paged = PagedKVCache(cfg, block_size=4, num_blocks=8, dtype=torch.float32)
+    paged.set_block_table([0, 1, 2])
+    generator = torch.Generator().manual_seed(2000 + start * 10 + length)
+    for pos in range(start):
+        for layer in range(cfg.num_hidden_layers):
+            k = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            v = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim,
+                            generator=generator)
+            contiguous.append(layer, k, v)
+            paged.append(layer, k, v)
+
+    for layer in range(cfg.num_hidden_layers):
+        k = torch.randn(1, cfg.num_key_value_heads, length, cfg.head_dim,
+                        generator=generator)
+        v = torch.randn(1, cfg.num_key_value_heads, length, cfg.head_dim,
+                        generator=generator)
+        kc, vc = contiguous.append(layer, k, v)
+        kp, vp = paged.append(layer, k, v)
+        assert torch.equal(kc, kp)
+        assert torch.equal(vc, vp)
+        assert torch.equal(kp[:, :, start:start + length], k)
+        assert torch.equal(vp[:, :, start:start + length], v)
+
+
+def test_paged_serve_append_rejects_v_dtype_mismatch():
+    cfg = tiny_cfg()
+    cache = PagedKVCache(cfg, block_size=4, num_blocks=8, dtype=torch.float32)
+    cache.set_block_table([0, 1])
+    k = torch.zeros(1, cfg.num_key_value_heads, 1, cfg.head_dim, dtype=torch.float32)
+    v = torch.zeros(1, cfg.num_key_value_heads, 1, cfg.head_dim, dtype=torch.float64)
+
+    with pytest.raises(ValueError, match="v dtype"):
+        cache.append(0, k, v)
+    assert cache.seq_len == 0
+
+
+def test_paged_serve_append_copy_count_is_per_affected_block(monkeypatch):
+    cfg = tiny_cfg()
+    cache = PagedKVCache(cfg, block_size=4, num_blocks=8, dtype=torch.float32)
+    cache.set_block_table([0, 1], start_len=2)
+    original_copy = torch.Tensor.copy_
+    copied_lengths = []
+
+    def counting_copy(self, source, *args, **kwargs):
+        copied_lengths.append(self.shape[0])
+        return original_copy(self, source, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "copy_", counting_copy)
+    for layer in range(cfg.num_hidden_layers):
+        k = torch.zeros(1, cfg.num_key_value_heads, 6, cfg.head_dim)
+        v = torch.zeros(1, cfg.num_key_value_heads, 6, cfg.head_dim)
+        cache.append(layer, k, v)
+
+    assert sorted(copied_lengths) == [2, 2, 2, 2, 4, 4, 4, 4]
+
+
+def test_diagnostic_callback_is_rejected_outside_round_robin():
+    cfg = tiny_cfg()
+    model = tiny_model()
+    trace = _tiny_trace(None)
+
+    with pytest.raises(ValueError, match="diagnostic"):
+        serve_offline(
+            model, cfg, trace, chunked_prefill=True, token_budget=4,
+            diagnostic=lambda event: None,
+        )

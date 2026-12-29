@@ -3,43 +3,43 @@
 
 [[command]]
 id = "ch12-trace-chat"
-command = "mie trace make --seed 12012 --n 4 --prompt-tokens 16 --output-len 4 --out bench/traces/ch12-chat.jsonl"
+command = "mie trace make --seed 12012 --n 32 --prompt-tokens 16 --output-len-min 16 --output-len-max 48 --out bench/traces/ch12-chat.jsonl"
 
 [[command]]
 id = "ch12-trace-sharedprefix"
-command = "mie trace make --seed 12013 --n 4 --prompt-tokens 32 --output-len 4 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
+command = "mie trace make --seed 12013 --n 32 --prompt-tokens 64 --output-len-min 16 --output-len-max 48 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
 
 [[command]]
 id = "ch12-trace-longdoc"
-command = "mie trace make --seed 12014 --n 4 --prompt-tokens 16 --output-len 4 --long-prompt-ratio 0.25 --long-prompt-len 128 --out bench/traces/ch12-longdoc.jsonl"
+command = "mie trace make --seed 12014 --n 32 --prompt-tokens 16 --output-len-min 16 --output-len-max 48 --long-prompt-ratio 0.25 --long-prompt-len 512 --out bench/traces/ch12-longdoc.jsonl"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-chat-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-longdoc-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-longdoc-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
 
 [[command]]
 id = "ch12-vs-vllm-qwen3-8b-gpu"
-command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --trials 5 --table-out ch12_vs_vllm.json"
+command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_vllm.json"
 
 [[command]]
 id = "ch12-flags-equivalence-smollm2-135m-cpu"
@@ -47,4 +47,4 @@ command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table
 
 [[command]]
 id = "ch12-vs-sglang-qwen3-8b-gpu"
-command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
+command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_sglang.json"

@@ -1,13 +1,14 @@
 """초안 모델의 γ 토큰 제안(ch11).
 
-propose_draft는 초안 모델 자체의 KV 캐시를 쓰며 γ개를 순서대로 제안하고,
-각 위치의 제안 분포 q_i를 함께 기록한다. 기록한 q는 검증 단계의
-수용-거절(min(1, p/q))에 그대로 쓴다.
+``propose_draft``는 라운드 시작에 아직 캐시에 넣지 않은 토큰을
+``initial_tokens``로 받는다. 첫 호출은 이 토큰들을 한 번에 순전파하고, 이후
+호출은 방금 제안한 토큰 하나를 넣는다. 따라서 γ번 호출 후 마지막 제안 토큰은
+아직 초안 캐시에 들어가지 않는다. 이 상태는 다음 라운드의 첫 초안 입력에
+사용한다.
 
-온도는 대상 모델과 같은 값을 쓴다. 분포 보존은 양쪽이 같은 온도의 분포를
-볼 때 성립하므로, 초안만 다른 온도를 쓰면 결과가 대상 분포가 아니게 된다.
-temperature가 0이면 greedy다: 제안 분포는 argmax의 점 질량이고
-제안 토큰은 항상 argmax다.
+각 위치의 제안 분포 q_i는 수용-거절(min(1, p/q))에 그대로 쓴다. 온도는 대상
+모델과 같다. temperature 0이면 argmax의 점 질량이 되어 greedy 특수 사례를
+같은 코드 경로로 처리한다.
 """
 
 from dataclasses import dataclass
@@ -50,30 +51,32 @@ def propose_draft(
     draft_cache,
     *,
     gamma: int,
-    pending_q: Tensor,
+    initial_tokens: list[int],
     temperature: float,
     rng: Mulberry32,
     device,
-) -> tuple[DraftProposal, Tensor]:
-    """pending_q(현재 위치의 초안 분포)에서 γ개를 제안한다.
+) -> DraftProposal:
+    """현재 입력 토큰에서 γ개를 제안하고 초안 캐시를 γ번 갱신한다.
 
-    매 단계: 제안 분포 q_i로 토큰을 뽑고, 그 토큰을 초안 캐시에 넣고
-    순전파해 다음 위치의 분포를 pending_q로 갱신한다. 제안이 끝난 뒤의
-    pending_q는 마지막 제안 토큰 다음 위치의 초안 분포다(다음 라운드의
-    검증·제사에 쓴다).
-
-    돌려준다: (DraftProposal, 다음 위치의 pending_q).
+    ``initial_tokens``는 라운드 시작에 캐시에 아직 없는 마지막 확정 토큰과,
+    전부 수용 직후라면 그 앞에 필요한 마지막 제안 토큰이다. 첫 모델
+    입력은 이 목록이고, 이후 입력은 직전 제안 토큰 하나다. 마지막으로
+    뽑은 토큰은 다음 호출이 아니면 캐시에 넣지 않는다.
     """
     if gamma < 1:
         raise ValueError(f"gamma는 1 이상이어야 하다: {gamma}")
+    if not initial_tokens:
+        raise ValueError("initial_tokens는 비어 있을 수 없다")
     tokens: list[int] = []
     q_rows: list[Tensor] = []
+    next_input = list(initial_tokens)
     for _ in range(gamma):
-        q_rows.append(pending_q)
-        token = sample_index(pending_q, rng.next_float())
-        tokens.append(token)
-        ids = torch.tensor([[token]], device=draft_cache.device)
+        ids = torch.tensor([next_input], device=device)
         with torch.no_grad():
             logits = draft_model(ids, cache=draft_cache, start_pos=draft_cache.seq_len)
-        pending_q = draft_probabilities(logits[0, -1], temperature)
-    return DraftProposal(tokens=tokens, q_rows=q_rows), pending_q
+        q = draft_probabilities(logits[0, -1], temperature)
+        q_rows.append(q)
+        token = sample_index(q, rng.next_float())
+        tokens.append(token)
+        next_input = [token]
+    return DraftProposal(tokens=tokens, q_rows=q_rows)

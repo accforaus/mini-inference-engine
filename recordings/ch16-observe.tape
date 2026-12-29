@@ -37,10 +37,10 @@ Type "uv run mie loadgen --trace bench/traces/ch08.jsonl --url http://localhost:
 Enter
 Sleep 90s
 
-# 3단계: 도착률 스윕. 대기열·KV 사용률·선점 열이 도착률이 늘며 채워진다.
-Type "mkdir -p /tmp/tables && EVIDENCE_TABLE_DIR=/tmp/tables uv run python bench/run_ch16_saturation.py --rates 1,2,4"
+# 3단계: 도착률 스윕. 9열 표에서 대기열·TTFT·errors를 읽는다.
+Type "mkdir -p /tmp/tables && EVIDENCE_TABLE_DIR=/tmp/tables uv run python bench/run_ch16_saturation.py --trials 5 --table-out ch16_saturation.json"
 Enter
-Sleep 300s
+Sleep 1100s
 
 # 4단계: ch16 시험. 모두 통과해야 한다.
 Type "uv run pytest tests/test_ch16_metrics.py tests/test_ch16_loadgen.py -q"

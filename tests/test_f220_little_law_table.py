@@ -1,6 +1,7 @@
-"""F220: 리틀의 법칙 표 셀을 증거 스키마가 받는 값으로 고정한다."""
+"""F220: 리틀의 법칙 표 셀을 공용 표 스키마가 받는 값으로 고정한다."""
 
-import math
+import importlib
+import importlib.util
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,14 @@ CLIPPED_NOTE = (
     "관측 구간의 시작·끝을 사용해 도착·완료 사건을 적분한다. "
     "clipped_observation=true. 끝 잔여 요청 ID: trailing_request_ids=[21]"
 )
+
+
+@pytest.fixture
+def table_schema():
+    assert importlib.util.find_spec("table_cell_schema") is not None, (
+        "공용 표 셀 스키마 모듈이 없습니다."
+    )
+    return importlib.import_module("table_cell_schema")
 
 
 def _record_spec():
@@ -92,33 +101,6 @@ def _cell(table, row_index, column_name):
     return table["rows"][row_index][names.index(column_name)]
 
 
-def _valid_cell(value):
-    if value is None or isinstance(value, str):
-        return True
-    if isinstance(value, bool) or isinstance(value, (list, dict)):
-        return False
-    if isinstance(value, int):
-        return abs(value) <= 2**53 - 1
-    if not isinstance(value, float) or not math.isfinite(value):
-        return False
-    return not value.is_integer() or abs(value) <= 2**53 - 1
-
-
-def _schema_errors(document):
-    return [
-        (record_index, row_index, column_index, value)
-        for record_index, record in enumerate(document["records"])
-        for row_index, row in enumerate(record["table"]["rows"])
-        for column_index, value in enumerate(row)
-        if not _valid_cell(value)
-    ]
-
-
-def test_workspace_module_is_loaded():
-    print(f"module.__file__={module.__file__}")
-    assert Path(module.__file__).resolve().is_relative_to("/workspace")
-
-
 def test_little_law_table_law_holds_values_for_holding_and_clipped_cases():
     holding = _table(_holding_rows())
     clipped = _table(_clipped_rows())
@@ -150,23 +132,34 @@ def test_little_law_table_string_cells_keep_their_meaning():
 
 
 @pytest.mark.parametrize("rows", [_holding_rows(), _clipped_rows()])
-def test_little_law_table_record_passes_local_cell_schema(rows):
+def test_little_law_table_record_passes_shared_cell_schema(rows, table_schema):
     document = _record_document(_table(rows))
 
-    assert _schema_errors(document) == []
-    assert not _valid_cell(10**1000)
-    assert _valid_cell(9007199254740991)
-    assert _valid_cell(-9007199254740991)
-    assert not _valid_cell(9007199254740992)
-    assert not _valid_cell(9007199254740992.0)
-    assert not _valid_cell(1e20)
-    assert _valid_cell(0.5)
-    assert _valid_cell(9007199254740991.0)
-    assert not _valid_cell(True)
-    assert not _valid_cell([])
-    assert not _valid_cell({})
-    assert not _valid_cell(float("inf"))
-    assert not _valid_cell(float("nan"))
+    assert table_schema.schema_errors(document) == []
+    assert not table_schema.valid_cell(10**1000)
+    assert table_schema.valid_cell(9007199254740991)
+    assert table_schema.valid_cell(-9007199254740991)
+    assert not table_schema.valid_cell(9007199254740992)
+    assert not table_schema.valid_cell(9007199254740992.0)
+    assert not table_schema.valid_cell(1e20)
+    assert table_schema.valid_cell(0.5)
+    assert table_schema.valid_cell(9007199254740991.0)
+    assert not table_schema.valid_cell(True)
+    assert not table_schema.valid_cell([])
+    assert not table_schema.valid_cell({})
+    assert not table_schema.valid_cell(float("inf"))
+    assert not table_schema.valid_cell(float("nan"))
+
+
+def test_little_law_table_record_rejects_extra_table_key(table_schema):
+    table = _table(_holding_rows())
+    table["meta"] = {}
+    table["rows"][0][1] = True
+    document = _record_document(table)
+
+    errors = table_schema.schema_errors(document)
+    assert any(error[:3] == (0, None, None) for error in errors)
+    assert (0, 0, 1, True) in errors
 
 
 def test_little_law_record_note_documents_numeric_law_holds():

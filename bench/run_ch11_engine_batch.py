@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -25,7 +26,12 @@ from mie import report
 
 ROOT = Path(__file__).resolve().parents[1]
 BATCHES = (1, 2, 4, 8, 16)
-COLUMNS = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
+LEGACY_COLUMNS = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
+COLUMNS = [
+    *LEGACY_COLUMNS,
+    "tps_spec_min", "tps_spec_max", "spec_rounds",
+    "tps_base_min", "tps_base_max", "base_rounds", "length_match",
+]
 _META_SIDECAR_TABLE_OUTS = frozenset({
     "ch11_speedup_vs_batch_vllm.json",
     "ch11_speedup_vs_batch_sglang.json",
@@ -61,6 +67,22 @@ PROMPTS = (
 _DONE = "[" + "DONE]"
 
 
+def _prompts_for_batch(batch: int, seed: int = 0) -> tuple[str, ...]:
+    """Return a deterministic prompt set with at least four requests per slot."""
+    count = max(16, 4 * batch)
+    if seed == 0:
+        prompts = list(PROMPTS)
+    else:
+        prompts = [f"{prompt} [seed {seed}]" for prompt in PROMPTS]
+    index = len(prompts)
+    while len(prompts) < count:
+        prompts.append(
+            f"Deterministic benchmark prompt {index} for batch {batch} with seed {seed}."
+        )
+        index += 1
+    return tuple(prompts[:count])
+
+
 def _positive(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -77,7 +99,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="Qwen/Qwen3-8B")
     parser.add_argument("--draft-model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--gamma", type=_positive, default=4)
-    parser.add_argument("--output-len", type=_positive, default=32)
+    parser.add_argument("--output-len", type=_positive, default=128)
     parser.add_argument("--gpu", type=int, required=True)
     parser.add_argument("--container-prefix", default="kb-f170")
     parser.add_argument("--device", choices=["cuda"], default="cuda")
@@ -88,6 +110,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--block-size", type=_positive, default=16)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--request-timeout", type=_positive, default=300)
+    parser.add_argument("--rounds", type=_positive, default=3)
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -132,7 +155,7 @@ def _engine_args(
         command = [
             args.model, "--host", "127.0.0.1", "--port", str(port),
             "--dtype", dtype, "--revision", revision,
-            "--enable-prefix-caching", "--enable-chunked-prefill",
+            "--disable-prefix-caching", "--enable-chunked-prefill",
             "--max-num-batched-tokens", str(args.max_num_batched_tokens),
             "--block-size", str(args.block_size),
             "--gpu-memory-utilization", str(args.gpu_memory_utilization),
@@ -154,6 +177,7 @@ def _engine_args(
         "/opt/sglang/bin/sglang", "serve", "--model-path", args.model,
         "--host", "127.0.0.1", "--port", str(port),
         "--dtype", dtype, "--revision", revision,
+        "--disable-radix-cache",
         "--chunked-prefill-size", str(args.max_num_batched_tokens),
         "--mem-fraction-static", str(args.gpu_memory_utilization),
     ]
@@ -172,6 +196,8 @@ def _engine_args(
 def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
     if args.gpu < 0:
         parser.error("--gpu must be a non-negative host GPU index")
+    if args.rounds < 3:
+        parser.error("--rounds must be at least 3")
     if not 0 < args.gpu_memory_utilization <= 1:
         parser.error("--gpu-memory-utilization must be greater than 0 and at most 1")
     image = args.engine_image or _default_image(args.engine)
@@ -192,13 +218,21 @@ def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
         "draft_model_revision": draft_revision,
         "gamma": args.gamma,
         "batches": list(BATCHES),
-        "prompts": list(PROMPTS),
+        "prompts": {
+            str(batch): list(_prompts_for_batch(batch)) for batch in BATCHES
+        },
+        "request_counts": {str(batch): max(16, 4 * batch) for batch in BATCHES},
         "output_len": args.output_len,
         "temperature": 0,
         "engine_version": version,
         "engine_image": image,
         "engine_image_digest": digest,
         "engine_commands": {"spec": spec, "base": base},
+        "prefix_cache_sources": {
+            "vllm": "https://docs.vllm.ai/en/v0.34.0/features/automatic_prefix_caching/",
+            "sglang": "https://docs.sglang.io/docs/advanced_features/server_arguments",
+        },
+        "prompt_seed": 0,
         "docker_gpu_args": _docker_gpu_args(args.gpu),
     }
 
@@ -293,6 +327,7 @@ def _request_completion(
         "prompt": prompt,
         "max_tokens": output_len,
         "temperature": 0,
+        "ignore_eos": True,
         "stream": True,
         "stream_options": {"include_usage": True},
     }
@@ -331,22 +366,26 @@ def _request_completion(
 
 def _run_batch(
     url: str, model: str, engine: str, batch: int, output_len: int,
-    speculative: bool, timeout: int,
+    speculative: bool, timeout: int, *, prompts=None,
 ) -> dict:
+    prompt_list = _prompts_for_batch(batch) if prompts is None else tuple(prompts)
     semaphore = threading.Semaphore(batch)
-    results: list[dict | None] = [None] * len(PROMPTS)
+    results: list[dict | None] = [None] * len(prompt_list)
 
     def fire(index: int) -> None:
         with semaphore:
             try:
                 results[index] = _request_completion(
-                    url, PROMPTS[index], model, engine, output_len, speculative, timeout,
+                    url, prompt_list[index], model, engine, output_len, speculative, timeout,
                 )
             except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
                 results[index] = {"error": str(exc)}
 
     started = time.monotonic()
-    threads = [threading.Thread(target=fire, args=(index,), daemon=True) for index in range(len(PROMPTS))]
+    threads = [
+        threading.Thread(target=fire, args=(index,), daemon=True)
+        for index in range(len(prompt_list))
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -356,6 +395,12 @@ def _run_batch(
     if errors or any(row is None for row in results):
         raise RuntimeError(f"batch {batch} request failed: {errors}")
     completed = [row for row in results if row is not None]
+    generated_lengths = [row["tokens"] for row in completed]
+    if any(length != output_len for length in generated_lengths):
+        raise ValueError(
+            f"batch {batch} generated length mismatch: expected {output_len}, "
+            f"got {generated_lengths}"
+        )
     tokens = sum(row["tokens"] for row in completed)
     rates = [row["acceptance"] for row in completed if row["acceptance"] is not None]
     return {
@@ -363,10 +408,13 @@ def _run_batch(
         "acceptance": sum(rates) / len(rates) if rates else None,
         "tokens": tokens,
         "elapsed_s": elapsed,
+        "generated_lengths": generated_lengths,
+        "expected_tokens": output_len,
+        "length_match": True,
     }
 
 
-def build_table(engine: str, gamma: int, samples: dict, meta: dict) -> dict:
+def _legacy_build_table(engine: str, gamma: int, samples: dict, meta: dict) -> dict:
     rows = []
     reasons = []
     for batch in BATCHES:
@@ -383,6 +431,72 @@ def build_table(engine: str, gamma: int, samples: dict, meta: dict) -> dict:
                 "reason": "speculative acceptance metrics were not present in the engine response",
             })
         rows.append([engine, batch, gamma, spec_tps, base_tps, speedup, acceptance])
+    table_meta = dict(meta)
+    table_meta["acceptance_reasons"] = reasons
+    table = {
+        "columns": [{"name": name} for name in LEGACY_COLUMNS],
+        "rows": rows,
+        "meta": table_meta,
+    }
+    json.dumps(table, ensure_ascii=False, allow_nan=False)
+    return table
+
+
+def _round_stats(rounds: list[dict]) -> tuple[float, float, float, int]:
+    if not rounds:
+        raise ValueError("each batch needs at least one measured round")
+    values = [row["tps"] for row in rounds]
+    return statistics.median(values), min(values), max(values), len(values)
+
+
+def _round_acceptance(rounds: list[dict]):
+    rates = [row.get("acceptance") for row in rounds if row.get("acceptance") is not None]
+    return statistics.median(rates) if rates else None
+
+
+def _round_length_match(round_groups: list[list[dict]]):
+    values = [row.get("length_match") for rounds in round_groups for row in rounds]
+    if not values or any(value is None for value in values):
+        return None
+    return all(values)
+
+
+def build_table(engine: str, gamma: int, samples: dict, meta: dict) -> dict:
+    legacy = all(
+        "spec_tps" in samples[batch] and "base_tps" in samples[batch]
+        for batch in BATCHES
+    )
+    if legacy:
+        return _legacy_build_table(engine, gamma, samples, meta)
+    if any(
+        "spec_tps" in samples[batch] or "base_tps" in samples[batch]
+        for batch in BATCHES
+    ):
+        raise ValueError("cannot mix legacy and round-based batch samples")
+
+    rows = []
+    reasons = []
+    for batch in BATCHES:
+        sample = samples[batch]
+        spec_rounds = sample["spec"]
+        base_rounds = sample["base"]
+        spec_median, spec_min, spec_max, spec_n = _round_stats(spec_rounds)
+        base_median, base_min, base_max, base_n = _round_stats(base_rounds)
+        speedup = spec_median / base_median if base_median > 0 else None
+        acceptance = _round_acceptance(spec_rounds)
+        length_match = _round_length_match([spec_rounds, base_rounds])
+        if acceptance is None:
+            reasons.append({
+                "engine": engine,
+                "batch": batch,
+                "gamma": gamma,
+                "reason": "speculative acceptance metrics were not present in the engine response",
+            })
+        rows.append([
+            engine, batch, gamma, spec_median, base_median, speedup, acceptance,
+            spec_min, spec_max, spec_n, base_min, base_max, base_n,
+            int(length_match) if length_match is not None else None,
+        ])
     table_meta = dict(meta)
     table_meta["acceptance_reasons"] = reasons
     table = {
@@ -471,18 +585,20 @@ def _start_container(
 
 def _measure_mode(
     args: argparse.Namespace, plan: dict, speculative: bool,
-    run_dir: Path, active: list[str], meta: dict,
+    run_dir: Path, active: list[str], meta: dict, *, batches=None,
 ) -> dict:
     port = _free_port()
     name = _start_container(args, plan, speculative, port, run_dir, active, meta)
     try:
         url = f"http://127.0.0.1:{port}"
-        _request_completion(
-            url, PROMPTS[0], args.model, args.engine, args.output_len,
-            speculative, args.request_timeout,
-        )
+        selected = BATCHES if batches is None else tuple(batches)
         samples = {}
-        for batch in BATCHES:
+        for batch in selected:
+            # Discard one warmup batch at the same concurrency as the measurement.
+            _run_batch(
+                url, args.model, args.engine, batch, args.output_len,
+                speculative, args.request_timeout,
+            )
             samples[batch] = _run_batch(
                 url, args.model, args.engine, batch, args.output_len,
                 speculative, args.request_timeout,
@@ -490,7 +606,8 @@ def _measure_mode(
         return samples
     finally:
         _stop_container(name)
-        active.remove(name)
+        if name in active:
+            active.remove(name)
 
 
 def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: dict) -> int:
@@ -506,17 +623,36 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
     try:
         _assert_gpu_empty(args.gpu)
         meta.update(_gpu_metadata(args.gpu))
-        spec = _measure_mode(args, plan, True, run_dir, active, meta)
-        base = _measure_mode(args, plan, False, run_dir, active, meta)
-        samples = {
-            batch: {
-                "spec_tps": spec[batch]["tps"],
-                "base_tps": base[batch]["tps"],
-                "acceptance": spec[batch]["acceptance"],
-            }
+        round_count = getattr(args, "rounds", 3)
+        if round_count < 3:
+            parser.error("--rounds must be at least 3")
+        round_samples = {
+            batch: {"spec": [], "base": []}
             for batch in BATCHES
         }
-        table = build_table(args.engine, args.gamma, samples, meta)
+        round_order = []
+        batch_order = []
+        meta["rounds"] = round_count
+        for round_index in range(round_count):
+            modes = (
+                (("spec", True), ("base", False))
+                if round_index % 2 == 0
+                else (("base", False), ("spec", True))
+            )
+            offset = round_index % len(BATCHES)
+            selected_batches = BATCHES[offset:] + BATCHES[:offset]
+            round_order.append([mode for mode, _spec in modes])
+            batch_order.append(list(selected_batches))
+            for mode, speculative in modes:
+                measured = _measure_mode(
+                    args, plan, speculative, run_dir, active, meta,
+                    batches=selected_batches,
+                )
+                for batch in selected_batches:
+                    round_samples[batch][mode].append(measured[batch])
+        meta["round_order"] = round_order
+        meta["batch_order"] = batch_order
+        table = build_table(args.engine, args.gamma, round_samples, meta)
         if args.table_out is not None:
             writer = (
                 report.write_table_with_meta_sidecar

@@ -25,14 +25,22 @@ from bench.run_ch11_engine_batch import (
     _stop_container,
     _wait_for_port as _wait_for_container_port,
 )
+from bench import trials
 from bench.run_ch12_vs_vllm import (
     COMPARISON_COLUMNS,
+    DEFAULT_NUM_BLOCKS,
+    DEFAULT_TOKEN_BUDGET,
+    DEFAULT_TRIALS,
     _UNITS,
     _record_mie_pid,
     _stop_mie,
     _wait_for_port,
+    build_comparison_table as _build_comparison_table,
+    comparison_rows,
     replay,
+    run_rotated_rounds,
     summarize_results,
+    warmup,
 )
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from mie import report
@@ -74,11 +82,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS)
-    parser.add_argument("--token-budget", type=_positive, default=256)
+    parser.add_argument("--token-budget", type=_positive, default=DEFAULT_TOKEN_BUDGET)
     parser.add_argument("--block-size", type=_positive, default=16)
-    parser.add_argument("--max-num-batched-tokens", type=_positive, default=256)
+    parser.add_argument("--num-blocks", type=_positive, default=DEFAULT_NUM_BLOCKS)
+    parser.add_argument("--max-num-batched-tokens", type=_positive, default=DEFAULT_TOKEN_BUDGET)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--dry-run", action="store_true")
+    trials.add_argument(parser)
+    parser.set_defaults(trials=DEFAULT_TRIALS)
     return parser
 
 
@@ -93,32 +104,50 @@ def _trace_name(path: Path) -> str:
         return path.name
 
 
-def _server_commands(args: argparse.Namespace, revision: str, mie_port: int, engine_port: int):
+def _server_commands(
+    args: argparse.Namespace, revision: str, mie_port: int, engine_port: int,
+    batch: int | None = 8, token_budget: int | None = DEFAULT_TOKEN_BUDGET,
+):
+    lab_budget = getattr(args, "token_budget", DEFAULT_TOKEN_BUDGET)
+    if lab_budget is None:
+        lab_budget = DEFAULT_TOKEN_BUDGET
     mie = [
         "-m", "mie.cli", "serve", "--http", "--host", "127.0.0.1",
         "--port", str(mie_port), "--model", args.model, "--device", args.device,
         "--dtype", args.dtype, "--kv", "paged", "--prefix-cache",
-        "--chunked-prefill", "--token-budget", str(args.token_budget),
-        "--block-size", str(args.block_size),
+        "--chunked-prefill", "--max-batch", "8",
+        "--num-blocks", str(getattr(args, "num_blocks", DEFAULT_NUM_BLOCKS)),
+        "--token-budget", str(lab_budget), "--block-size", str(args.block_size),
     ]
     if args.engine == "vllm":
         external = [
             args.model, "--host", "127.0.0.1", "--port", str(engine_port),
             "--dtype", "bfloat16" if args.dtype == "bf16" else "float32",
             "--revision", revision, "--enable-prefix-caching", "--enable-chunked-prefill",
-            "--max-num-batched-tokens", str(args.max_num_batched_tokens),
             "--block-size", str(args.block_size),
             "--gpu-memory-utilization", str(args.gpu_memory_utilization),
         ]
+        if batch is not None:
+            external_budget = DEFAULT_TOKEN_BUDGET if token_budget is None else token_budget
+            external.extend([
+                "--max-num-seqs", str(batch),
+                "--max-num-batched-tokens", str(external_budget),
+            ])
     else:
         external = [
             "/opt/sglang/bin/sglang", "serve", "--model-path", args.model,
             "--host", "127.0.0.1", "--port", str(engine_port),
             "--dtype", "bfloat16" if args.dtype == "bf16" else "float32",
             "--revision", revision,
-            "--chunked-prefill-size", str(args.max_num_batched_tokens),
             "--mem-fraction-static", str(args.gpu_memory_utilization),
         ]
+        if batch is not None:
+            external_budget = DEFAULT_TOKEN_BUDGET if token_budget is None else token_budget
+            external.extend([
+                "--max-running-requests", str(batch),
+                "--max-prefill-tokens", str(external_budget),
+                "--chunked-prefill-size", str(external_budget),
+            ])
     return mie, external
 
 
@@ -128,6 +157,7 @@ def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
     for option, value in (
         ("--token-budget", args.token_budget),
         ("--block-size", args.block_size),
+        ("--num-blocks", getattr(args, "num_blocks", DEFAULT_NUM_BLOCKS)),
         ("--max-num-batched-tokens", args.max_num_batched_tokens),
     ):
         if value < 1:
@@ -142,7 +172,10 @@ def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
         revision = _model_revision(args.model)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    mie, external = _server_commands(args, revision, 8000, 8001)
+    mie, external = _server_commands(
+        args, revision, 8000, 8001, batch=8,
+        token_budget=args.max_num_batched_tokens,
+    )
     return {
         "engine": args.engine,
         "gpu_index": args.gpu,
@@ -159,23 +192,16 @@ def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
         "docker_gpu_args": _docker_gpu_args(args.gpu),
         "token_budget": args.token_budget,
         "block_size": args.block_size,
+        "num_blocks": getattr(args, "num_blocks", DEFAULT_NUM_BLOCKS),
         "max_num_batched_tokens": args.max_num_batched_tokens,
         "gpu_memory_utilization": args.gpu_memory_utilization,
     }
 
 
-def build_comparison_table(summaries: dict, engine: str, meta: dict) -> dict:
-    columns = [
-        {"name": name, **({"unit": _UNITS[name]} if name in _UNITS else {})}
-        for name in COMPARISON_COLUMNS
-    ]
-    rows = [
-        [name] + [summaries[name].get(column) for column in COMPARISON_COLUMNS[1:]]
-        for name in ("mie", engine) if name in summaries
-    ]
-    table = {"columns": columns, "rows": rows, "meta": meta}
-    json.dumps(table, ensure_ascii=False, allow_nan=False)
-    return table
+def build_comparison_table(summaries: dict, engine: str, meta: dict, rows=None) -> dict:
+    if rows is None:
+        rows = comparison_rows(engine)
+    return _build_comparison_table(summaries, meta, rows=rows)
 
 
 def _container_name(args: argparse.Namespace) -> str:
@@ -225,15 +251,8 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
         parser.error("execution requires F170_HF_CACHE_HOST")
     run_dir = Path(os.environ["EVIDENCE_TABLE_DIR"])
     run_dir.mkdir(parents=True, exist_ok=True)
-    mie_port = _free_port()
-    engine_port = _free_port()
     revision = plan["model_revision"]
-    mie_args, external_args = _server_commands(args, revision, mie_port, engine_port)
     meta = dict(plan)
-    meta["mie_command"] = ["python", *mie_args]
-    meta["external_command"] = external_args
-    mie_process = None
-    mie_log = None
     active: list[str] = []
     try:
         _assert_gpu_empty(args.gpu)
@@ -241,36 +260,74 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
         from bench.loadgen import load_trace
 
         _header, requests = load_trace(args.trace)
-        with pinned_threads(args.threads):
-            mie_log = (run_dir / "mie.log").open("w", encoding="utf-8")
-            mie_process = subprocess.Popen(
-                [sys.executable, *mie_args], cwd=ROOT,
-                stdout=mie_log, stderr=subprocess.STDOUT,
-            )
-            meta.update(_record_mie_pid(run_dir, mie_process.pid))
-            _wait_for_port(mie_port, mie_process)
-            mie_results, mie_elapsed = replay(
-                requests, f"http://127.0.0.1:{mie_port}", args.model,
-            )
-            _stop_mie(mie_process)
-            mie_process = None
+        rows = comparison_rows(
+            args.engine,
+            token_budget=args.token_budget,
+            max_num_batched_tokens=args.max_num_batched_tokens,
+        )
 
-            name = _start_external(
-                args, plan, external_args, engine_port, run_dir, active, meta,
+        def measure(row):
+            mie_port = _free_port()
+            engine_port = _free_port()
+            mie_args, external_args = _server_commands(
+                args, revision, mie_port, engine_port,
+                batch=row["server_batch"], token_budget=row["server_token_budget"],
             )
+            meta.setdefault("row_commands", []).append({
+                "key": row["key"],
+                "mie_command": ["python", *mie_args],
+                "external_command": external_args,
+            })
+            if row["key"] == "lab":
+                with (run_dir / "mie.log").open("w", encoding="utf-8") as mie_log:
+                    mie_process = subprocess.Popen(
+                        [sys.executable, *mie_args], cwd=ROOT,
+                        stdout=mie_log, stderr=subprocess.STDOUT,
+                    )
+                    try:
+                        meta.update(_record_mie_pid(run_dir, mie_process.pid))
+                        _wait_for_port(mie_port, mie_process)
+                        url = f"http://127.0.0.1:{mie_port}"
+                        warmup(requests, url, args.model)
+                        results, elapsed = replay(requests, url, args.model)
+                        return summarize_results(results, elapsed)
+                    finally:
+                        _stop_mie(mie_process)
+
+            name = None
             try:
-                engine_results, engine_elapsed = replay(
-                    requests, f"http://127.0.0.1:{engine_port}", args.model,
+                name = _start_external(
+                    args, plan, external_args, engine_port, run_dir, active, meta,
                 )
+                url = f"http://127.0.0.1:{engine_port}"
+                warmup(requests, url, args.model)
+                results, elapsed = replay(requests, url, args.model)
+                return summarize_results(results, elapsed)
             finally:
-                _stop_container(name)
-                active.remove(name)
+                if name is not None:
+                    _stop_container(name)
+                    if name in active:
+                        active.remove(name)
+                else:
+                    # _start_external can fail after registering its container.
+                    for pending in reversed(active):
+                        _stop_container(pending)
+                    active.clear()
+
+        def build_table(current):
+            return build_comparison_table(current, args.engine, meta, rows=rows)
+
+        with pinned_threads(args.threads):
+            table, round_order, samples, failures = run_rotated_rounds(
+                rows, args.trials, measure, build_table,
+            )
             meta["threads"] = thread_metadata(args.threads)
-        summaries = {
-            "mie": summarize_results(mie_results, mie_elapsed),
-            args.engine: summarize_results(engine_results, engine_elapsed),
-        }
-        table = build_comparison_table(summaries, args.engine, meta)
+        table_meta = dict(table.get("meta") or {})
+        table_meta.update(meta)
+        table_meta.update({
+            "round_order": round_order, "samples": samples, "failures": failures,
+        })
+        table["meta"] = table_meta
         if args.table_out is not None:
             writer = (
                 report.write_table_with_meta_sidecar
@@ -279,14 +336,12 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser, plan: di
             )
             writer(args.table_out, table["columns"], table["rows"], table["meta"])
         print(json.dumps(table, ensure_ascii=False, allow_nan=False))
-        return 0 if all(row["errors"] == 0 for row in summaries.values()) else 1
+        error_index = [column["name"] for column in table["columns"]].index("errors")
+        failed = bool(failures) or any(row[error_index] for row in table["rows"])
+        return 1 if failed else 0
     finally:
-        if mie_process is not None:
-            _stop_mie(mie_process)
         for name in reversed(active):
             _stop_container(name)
-        if mie_log is not None:
-            mie_log.close()
 
 
 def main(argv: list[str] | None = None) -> int:

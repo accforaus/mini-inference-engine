@@ -1,10 +1,13 @@
 """Generate the ch12 flag-equivalence record.
 
-The comparison is the same greedy comparison as ``tests/test_ch12_flags.py``:
-every Boolean combination is run through ``Engine`` and compared with a direct
-full-sequence greedy decode.  The record has exactly three columns: combo,
-match, and tokens.  A failing combination is recorded as a mismatch instead of
-making the other combinations disappear from the record.
+Every Boolean flag combination is replayed through ``replay_offline`` with two
+requests that share a prefix and arrive at different times.  A fixed
+``step_cost_ns`` makes the virtual clock deterministic, block size 4 and token
+budget 4 make prefix hits and chunked prefill happen.  Both requests' outputs
+are compared with a direct full-sequence greedy decode made without a cache.
+The record has combo, match, tokens, prefix_hit_tokens, prefill_chunks, and
+effective columns.  A combination with ``kv_cache`` and ``prefix_cache`` on must
+record a positive prefix hit, otherwise the record fails.
 """
 
 import argparse
@@ -17,7 +20,12 @@ from mie.prompts import FIXED_PROMPT
 
 
 FLAG_NAMES = ("kv_cache", "continuous", "paged", "prefix_cache", "chunked_prefill")
-COLUMNS = ["combo", "match", "tokens"]
+COLUMNS = ["combo", "match", "tokens", "prefix_hit_tokens", "prefill_chunks", "effective"]
+BLOCK_SIZE = 4
+TOKEN_BUDGET = 4
+NUM_BLOCKS = 64
+STEP_COST_NS = 1_000_000
+MAX_BATCH = 2
 
 
 def combo_name(values) -> str:
@@ -74,51 +82,188 @@ def _direct_greedy(model, prompt_ids, output_len):
     return generated
 
 
+def _shared_prefix_prompts(prompt_ids, block_size: int):
+    prompt_ids = list(prompt_ids)
+    if len(prompt_ids) <= block_size:
+        raise ValueError(
+            f"프롬프트 토큰 수({len(prompt_ids)})가 블록 크기({block_size})보다 커야 한다"
+        )
+    prefix_len = ((len(prompt_ids) - 1) // block_size) * block_size
+    prefix_len = max(block_size, prefix_len)
+    if prefix_len >= len(prompt_ids):
+        prefix_len -= block_size
+    return prompt_ids[:prefix_len], prompt_ids
+
+
+def _arrival_gap(prefix_prompt, *, token_budget: int, step_cost_ns: int) -> float:
+    steps = max(1, (len(prefix_prompt) + token_budget - 1) // token_budget)
+    return (steps + 0.5) * step_cost_ns / 1e9
+
+
+def _replay_options(
+    flags, *, max_batch: int, block_size: int, token_budget: int,
+    num_blocks: int, step_cost_ns: int,
+):
+    from mie.engine.scheduler import ContinuousScheduler, StaticScheduler
+
+    kv_cache = flags["kv_cache"]
+    uses_paged = kv_cache and (
+        flags["paged"] or flags["prefix_cache"] or flags["chunked_prefill"]
+    )
+    kv = ("paged" if uses_paged else "contiguous") if kv_cache else "none"
+    scheduler_kv = "paged" if kv == "paged" else "contiguous"
+    scheduler_cls = ContinuousScheduler if flags["continuous"] else StaticScheduler
+    scheduler = scheduler_cls(max_batch, kv=scheduler_kv, block_size=block_size)
+    options = {
+        "step_cost_ns": step_cost_ns,
+        "kv": kv,
+        "block_size": block_size,
+        "num_blocks": num_blocks,
+        "prefix_cache": bool(kv_cache and flags["prefix_cache"]),
+        "token_budget": (
+            token_budget if kv_cache and flags["chunked_prefill"] else None
+        ),
+    }
+    return scheduler, options
+
+
+def _effective_config(scheduler, options) -> str:
+    """Return the dependency-resolved replay configuration as a JSON string."""
+    return json.dumps({
+        **options,
+        "max_batch": scheduler.max_batch,
+        "scheduler": type(scheduler).__name__,
+        "scheduler_kv": scheduler.kv,
+    }, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+def _prefix_hit_allows_no_split(
+    requests, hit_tokens_by_request, token_budget: int,
+) -> bool:
+    """Return whether every request has at most one remaining budget chunk."""
+    if not isinstance(hit_tokens_by_request, dict):
+        return False
+    if type(token_budget) is not int or token_budget < 0:
+        return False
+    request_ids = {request.id for request in requests}
+    if set(hit_tokens_by_request) != request_ids:
+        return False
+    for request in requests:
+        hit_tokens = hit_tokens_by_request[request.id]
+        prompt_tokens = len(request.prompt_ids)
+        if type(hit_tokens) is not int or not 0 <= hit_tokens <= prompt_tokens:
+            return False
+        remaining_tokens = prompt_tokens - hit_tokens
+        if not 0 <= remaining_tokens <= token_budget:
+            return False
+    return True
+
+
 def compare_flag_combinations(
     model,
     prompt_ids,
     output_len: int,
     *,
-    engine_cls=None,
-    config_factory=None,
+    request_cls=None,
+    replay_fn=None,
     direct_greedy_fn=None,
-    config_kwargs: dict | None = None,
+    block_size: int = BLOCK_SIZE,
+    token_budget: int = TOKEN_BUDGET,
+    num_blocks: int = NUM_BLOCKS,
+    step_cost_ns: int = STEP_COST_NS,
+    max_batch: int = MAX_BATCH,
     errors: list[str] | None = None,
 ) -> list[dict]:
-    """Run every flag combination and return ``combo``/``match``/``tokens`` rows.
+    """Replay every flag combination with two requests and compare outputs.
 
-    ``tokens`` is the number of reference tokens compared, not the number of
-    tokens returned by a possibly failing combination.  Dependency injection is
-    intentional: the record logic can be tested without downloading a model.
+    The two requests share a prefix and arrive at different virtual times.  A
+    combination that enables ``kv_cache`` and ``prefix_cache`` must report a
+    positive prefix hit, otherwise a ``RuntimeError`` is raised.  Dependency
+    injection is intentional so the record logic can be tested without a model.
     """
-    if engine_cls is None:
-        from mie.engine.engine import Engine
+    if request_cls is None:
+        from mie.engine.request import Request
 
-        engine_cls = Engine
-    if config_factory is None:
-        from mie.engine.engine import EngineConfig
+        request_cls = Request
+    if replay_fn is None:
+        from mie.engine.offline import replay_offline
 
-        config_factory = EngineConfig
+        replay_fn = replay_offline
     if direct_greedy_fn is None:
         direct_greedy_fn = _direct_greedy
-    config_kwargs = {} if config_kwargs is None else dict(config_kwargs)
-    expected = list(direct_greedy_fn(model, prompt_ids, output_len))
+
+    prompts = _shared_prefix_prompts(prompt_ids, block_size)
+    expected = [
+        list(direct_greedy_fn(model, prompt, output_len)) for prompt in prompts
+    ]
+    compared_tokens = sum(len(tokens) for tokens in expected)
+    prompt_tokens = sum(len(prompt) for prompt in prompts)
+    arrival_gap = _arrival_gap(
+        prompts[0], token_budget=token_budget, step_cost_ns=step_cost_ns,
+    )
     rows = []
     for combo, flags in flag_combinations():
+        scheduler, options = _replay_options(
+            flags, max_batch=max_batch, block_size=block_size,
+            token_budget=token_budget, num_blocks=num_blocks,
+            step_cost_ns=step_cost_ns,
+        )
+        requests = [
+            request_cls(0, 0.0, list(prompts[0]), output_len),
+            request_cls(1, arrival_gap, list(prompts[1]), output_len),
+        ]
+        hit_tokens_by_request = None
         try:
-            config = config_factory(**flags, **config_kwargs)
-            actual = list(engine_cls(model, config).generate(prompt_ids, output_len))
-            match = int(actual == expected)
+            result = replay_fn(model, requests, scheduler, **options)
+            summary = result.get("summary", {}) if isinstance(result, dict) else {}
+            hit_tokens_by_request = (
+                result.get("prefix_hit_tokens_by_request")
+                if isinstance(result, dict) else None
+            )
+            actual = [list(getattr(request, "generated", [])) for request in requests]
+            match = int(all(
+                got == want for got, want in zip(actual, expected)
+            ))
+            rate = summary.get("prefix_hit_rate")
+            hit_tokens = int(round(rate * prompt_tokens)) if rate is not None else 0
+            chunks = summary.get("prefill_chunks")
+            prefill_chunks = int(chunks) if chunks is not None else 0
         except Exception as exc:  # a record must retain failing combinations
             match = 0
+            hit_tokens = 0
+            prefill_chunks = 0
             if errors is not None:
                 errors.append(f"{combo}: {type(exc).__name__}: {exc}")
-        rows.append({"combo": combo, "match": match, "tokens": len(expected)})
+        if flags["kv_cache"] and flags["prefix_cache"] and hit_tokens <= 0:
+            detail = f" ({'; '.join(errors)})" if errors else ""
+            raise RuntimeError(
+                f"적중 조합 {combo}에서 prefix_hit_tokens가 0이다{detail}"
+            )
+        if (
+            options["token_budget"] is not None
+            and prefill_chunks <= len(requests)
+        ):
+            prefix_hit_exemption = options["prefix_cache"] and _prefix_hit_allows_no_split(
+                requests, hit_tokens_by_request, options["token_budget"],
+            )
+            if not prefix_hit_exemption:
+                raise RuntimeError(
+                    f"청크 prefill이 실제 켜진 조합 {combo}에서 prefill_chunks"
+                    f"({prefill_chunks})가 요청 수({len(requests)})보다 크지 않습니다"
+                )
+        rows.append({
+            "combo": combo,
+            "match": match,
+            "tokens": compared_tokens,
+            "prefix_hit_tokens": hit_tokens,
+            "prefill_chunks": prefill_chunks,
+            "effective": _effective_config(scheduler, options),
+        })
     return rows
 
 
 def flag_table(rows, meta: dict | None = None) -> dict:
-    """Wrap record rows without adding columns beyond the three fixed names."""
+    """Wrap record rows using the fixed record column names."""
     table = {
         "columns": [{"name": name} for name in COLUMNS],
         "rows": [[row[name] for name in COLUMNS] for row in rows],
@@ -136,9 +281,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dtype", choices=["fp32", "bf16"], default="fp32")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--threads", type=thread_count, default=DEFAULT_THREADS)
-    parser.add_argument("--token-budget", type=int, default=256)
-    parser.add_argument("--block-size", type=int, default=16)
-    parser.add_argument("--num-blocks", type=int, default=2048)
+    parser.add_argument("--token-budget", type=int, default=TOKEN_BUDGET)
+    parser.add_argument("--block-size", type=int, default=BLOCK_SIZE)
+    parser.add_argument("--num-blocks", type=int, default=NUM_BLOCKS)
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     return parser
 
@@ -177,11 +322,9 @@ def main(argv: list[str] | None = None) -> int:
                 model,
                 prompt_ids,
                 args.max_new_tokens,
-                config_kwargs={
-                    "token_budget": args.token_budget,
-                    "block_size": args.block_size,
-                    "num_blocks": args.num_blocks,
-                },
+                token_budget=args.token_budget,
+                block_size=args.block_size,
+                num_blocks=args.num_blocks,
                 errors=errors,
             )
             meta = thread_metadata(args.threads)

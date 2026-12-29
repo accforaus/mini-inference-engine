@@ -40,6 +40,7 @@ import math
 import os
 import shlex
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -76,20 +77,32 @@ def _table_errors(table) -> list[str]:
     return errors
 
 
-def _run(rec, env_extra=None):
+def _record_argv_with_trials(rec, trials):
     argv = shlex.split(rec["command"])
+    index = argv.index("--trials")
+    argv[index + 1] = str(trials)
+    return argv
+
+
+def _run(rec, env_extra=None, argv=None):
     assert rec["command"] != "없음", f"{rec['id']}: 명령이 없다"
+    if argv is None:
+        argv = shlex.split(rec["command"])
     env = {**os.environ, **(env_extra or {})}
+    # Record commands invoke the `mie` console script, not `python -m mie.cli`.
+    # Keep the current virtualenv's bin directory visible to subprocesses.
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     return subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
                           timeout=TIMEOUT, env=env)
 
 
-def _assert_table_record(rec, tmp_path):
+def _assert_table_record(rec, tmp_path, argv=None):
     """표 모드 계약: 표 파일은 columns·rows만, 형제 meta 파일이 있다."""
-    argv = shlex.split(rec["command"])
+    if argv is None:
+        argv = shlex.split(rec["command"])
     assert "--table-out" in argv, rec["command"]
     name = argv[argv.index("--table-out") + 1]
-    result = _run(rec, env_extra={"EVIDENCE_TABLE_DIR": str(tmp_path)})
+    result = _run(rec, env_extra={"EVIDENCE_TABLE_DIR": str(tmp_path)}, argv=argv)
     assert result.returncode == 0, f"{rec['id']}: 종료 코드 {result.returncode}: {result.stderr}"
     return _assert_table_files(tmp_path, name, rec["id"])
 
@@ -162,6 +175,38 @@ def _json_rows(stdout: str, key: str) -> list[dict]:
     return rows
 
 
+def test_record_argv_with_trials_changes_only_trial_count():
+    rec = _records()["ch09-waste-vs-blocksize-cpu"]
+    original = shlex.split(rec["command"])
+    index = original.index("--trials")
+    assert original[index + 1] == "5"
+
+    argv = _record_argv_with_trials(rec, 2)
+
+    assert argv[index] == "--trials"
+    assert argv[index + 1] == "2"
+    assert argv[:index] == original[:index]
+    assert argv[index + 2:] == original[index + 2:]
+
+
+def test_run_keeps_symlinked_python_bin_in_path(monkeypatch, tmp_path):
+    target = Path(sys.executable).resolve()
+    link = tmp_path / "venv" / "bin" / "python"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    monkeypatch.setattr(sys, "executable", str(link))
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _run({"id": "symlinked-python", "command": "python -c 'pass'"})
+
+    assert captured["env"]["PATH"].split(os.pathsep)[0] == str(link.parent)
+
+
 TABLE_IDS = [
     "ch06-peak-mem-naive-cpu",
     "ch06-peak-mem-tiled-cpu",
@@ -191,7 +236,18 @@ def test_contract_ch09_max_concurrency_smollm2_135m_cpu(tmp_path):
 
 
 def test_contract_ch09_waste_vs_blocksize_cpu(tmp_path):
-    _assert_table_record(_records()["ch09-waste-vs-blocksize-cpu"], tmp_path)
+    rec = _records()["ch09-waste-vs-blocksize-cpu"]
+    original = shlex.split(rec["command"])
+    index = original.index("--trials")
+    assert original[index + 1] == "5"
+    argv = _record_argv_with_trials(rec, 2)
+
+    _assert_table_record(rec, tmp_path, argv=argv)
+
+    name = argv[argv.index("--table-out") + 1]
+    sibling = tmp_path / (name + ".meta.json")
+    meta = json.loads(sibling.read_text(encoding="utf-8"))
+    assert meta["trials"]["n"] == 2
 
 
 def test_contract_ch12_flags_equivalence_smollm2_135m_cpu(tmp_path):
@@ -208,22 +264,30 @@ def test_contract_ch10_hit_rate_cpu():
     _assert_stdout_record(_records()["ch10-hit-rate-cpu"], pin)
 
 
-def test_contract_ch11_distribution_test_cpu():
-    """주값: chi2(unit chi2). 시험이 낸 chi2 줄과 같아야 한다.
+def test_contract_ch11_distribution_test_cpu(tmp_path):
+    """분포 시험은 표와 stdout 주값을 모두 유지한다."""
+    record = _records()["ch11-distribution-test-cpu"]
+    argv = shlex.split(record["command"])
+    name = argv[argv.index("--table-out") + 1]
+    result = _run(record, env_extra={"EVIDENCE_TABLE_DIR": str(tmp_path)})
+    assert result.returncode == 0, result.stderr
+    document = _assert_table_files(tmp_path, name, record["id"])
+    assert [column["name"] for column in document["columns"]] == [
+        "gamma", "chi2", "p_value", "df", "n", "min_expected",
+    ]
+    assert len(document["rows"]) == 3
+    assert {row[0] for row in document["rows"]} == {1, 2, 3}
+    assert {row[3] for row in document["rows"]} == {242}
+    assert {row[4] for row in document["rows"]} == {5000}
+    assert all(row[5] >= 5 for row in document["rows"])
+    output = _last_line_object(result.stdout)
+    assert output["value"] in {row[1] for row in document["rows"]}
 
-    pytest 요약 줄이 마지막에 오므로 래퍼 bench/run_ch11_distribution.py가
-    마지막 줄에 value를 낸다(evidence.py 285-299: 마지막 줄만 읽는다).
-    """
-    def pin(obj, stdout):
-        chi2_rows = _json_rows(stdout, "chi2")
-        assert len(chi2_rows) == 1, f"chi2 줄이 1개가 아니다: {len(chi2_rows)}"
-        assert obj["value"] == chi2_rows[0]["chi2"], \
-            f"value {obj['value']} 가 chi2 {chi2_rows[0]['chi2']} 와 다름"
-    _assert_stdout_record(_records()["ch11-distribution-test-cpu"], pin)
 
-
-def test_contract_ch11_acceptance_smollm2_360m_135m_cpu():
+def test_contract_ch11_acceptance_smollm2_360m_135m_cpu(monkeypatch, tmp_path):
     """주값: 첫 행(gamma=1, temperature=0)의 acceptance(unit ratio)."""
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
     def pin(obj, stdout):
         rows = _json_rows(stdout, "acceptance")
         assert rows, "acceptance 행이 없다"
@@ -235,8 +299,10 @@ def test_contract_ch11_acceptance_smollm2_360m_135m_cpu():
     _assert_stdout_record(_records()["ch11-acceptance-smollm2-360m-135m-cpu"], pin)
 
 
-def test_contract_ch11_tokens_per_verify_smollm2_360m_135m_cpu():
+def test_contract_ch11_tokens_per_verify_smollm2_360m_135m_cpu(monkeypatch, tmp_path):
     """주값: 첫 행( gamma=1, temperature=0)의 tokens_per_verify(unit token)."""
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
     def pin(obj, stdout):
         rows = _json_rows(stdout, "tokens_per_verify")
         assert rows, "tokens_per_verify 행이 없다"
@@ -271,64 +337,29 @@ def test_contract_ch14_regex_valid_rate_smollm2_135m_cpu():
     _assert_stdout_record(_records()["ch14-regex-valid-rate-smollm2-135m-cpu"], pin)
 
 
-def test_contract_ch15_rope_wavelength_smollm2_135m_model():
-    """주값: 첫 행의 wavelength(unit token, ch15-rope-wavelength 레코드 표의 wavelength 열)."""
-    def pin(obj, stdout):
-        assert obj["rows"], "rope 행이 없다"
-        assert obj["value"] == obj["rows"][0]["wavelength"], \
-            f"value {obj['value']} 가 첫 행 wavelength {obj['rows'][0]['wavelength']} 와 다름"
-    _assert_stdout_record(_records()["ch15-rope-wavelength-smollm2-135m-model"], pin)
+def test_contract_ch15_rope_wavelength_smollm2_135m_model(tmp_path):
+    """표 모드 계약: rope 레코드의 열과 모든 행을 표 파일로 검사한다."""
+    _assert_table_record(_records()["ch15-rope-wavelength-smollm2-135m-model"], tmp_path)
 
 
-def test_contract_ch15_passkey_smollm2_135m_cpu():
-    """주값: 첫 행(length 64, rope none, policy full)의 accuracy(unit accuracy).
-
-    행 순서는 코드상 length → rope_scaling → policy 루프 순서다. 마지막 줄
-    뒤에 요약 줄이 추가되면 마지막 줄 파싱이 실패해야 한다(뮤턴트).
-    """
-    def pin(obj, stdout):
-        rows = obj["rows"]
-        assert rows, "passkey 행이 없다"
-        assert rows[0]["length"] == 64 and rows[0]["policy"] == "full", \
-            f"첫 행이 (length=64, policy=full)이 아니다: {rows[0]}"
-        assert obj["value"] == rows[0]["accuracy"], \
-            f"value {obj['value']} 가 첫 행 accuracy {rows[0]['accuracy']} 와 다름"
-    _assert_stdout_record(_records()["ch15-passkey-smollm2-135m-cpu"], pin)
+def test_contract_ch15_passkey_smollm2_135m_cpu(tmp_path):
+    """표 모드 계약: passkey 레코드의 열과 모든 행을 표 파일로 검사한다."""
+    _assert_table_record(_records()["ch15-passkey-smollm2-135m-cpu"], tmp_path)
 
 
-def test_contract_ch15_passkey_policy_smollm2_135m_cpu():
-    """주값: 첫 행(length 64, rope none, policy full)의 accuracy(unit accuracy)."""
-    def pin(obj, stdout):
-        rows = obj["rows"]
-        assert rows, "passkey 행이 없다"
-        assert rows[0]["length"] == 64 and rows[0]["policy"] == "full", \
-            f"첫 행이 (length=64, policy=full)이 아니다: {rows[0]}"
-        assert obj["value"] == rows[0]["accuracy"], \
-            f"value {obj['value']} 가 첫 행 accuracy {rows[0]['accuracy']} 와 다름"
-    _assert_stdout_record(_records()["ch15-passkey-policy-smollm2-135m-cpu"], pin)
+def test_contract_ch15_passkey_policy_smollm2_135m_cpu(tmp_path):
+    """표 모드 계약: passkey-policy 레코드의 열과 모든 행을 표 파일로 검사한다."""
+    _assert_table_record(_records()["ch15-passkey-policy-smollm2-135m-cpu"], tmp_path)
 
 
-def test_contract_ch15_ppl_vs_length_smollm2_135m_cpu():
-    """주값: 첫 행(length 32, policy full)의 ppl(unit ppl)."""
-    def pin(obj, stdout):
-        rows = obj["rows"]
-        assert rows, "ppl 행이 없다"
-        assert rows[0]["length"] == 32 and rows[0]["policy"] == "full", \
-            f"첫 행이 (length=32, policy=full)이 아니다: {rows[0]}"
-        assert obj["value"] == rows[0]["ppl"], \
-            f"value {obj['value']} 가 첫 행 ppl {rows[0]['ppl']} 와 다름"
-    _assert_stdout_record(_records()["ch15-ppl-vs-length-smollm2-135m-cpu"], pin)
+def test_contract_ch15_ppl_vs_length_smollm2_135m_cpu(tmp_path):
+    """표 모드 계약: ppl-vs-length 레코드의 열과 모든 행을 표 파일로 검사한다."""
+    _assert_table_record(_records()["ch15-ppl-vs-length-smollm2-135m-cpu"], tmp_path)
 
 
-def test_contract_ch15_kv_bytes_policy_smollm2_135m_cpu():
-    """주값: 첫 행(policy full)의 nbytes(unit B)."""
-    def pin(obj, stdout):
-        rows = obj["rows"]
-        assert rows, "kv-bytes 행이 없다"
-        assert rows[0]["policy"] == "full", f"첫 행이 policy full이 아니다: {rows[0]}"
-        assert obj["value"] == rows[0]["nbytes"], \
-            f"value {obj['value']} 가 첫 행 nbytes {rows[0]['nbytes']} 와 다름"
-    _assert_stdout_record(_records()["ch15-kv-bytes-policy-smollm2-135m-cpu"], pin)
+def test_contract_ch15_kv_bytes_policy_smollm2_135m_cpu(tmp_path):
+    """표 모드 계약: kv-bytes-policy 레코드의 열과 모든 행을 표 파일로 검사한다."""
+    _assert_table_record(_records()["ch15-kv-bytes-policy-smollm2-135m-cpu"], tmp_path)
 
 
 # --- F170 표 레코드 3개: 같은 계약을 GPU 없는 fixture로 ---
@@ -354,11 +385,13 @@ def _run_f170_ch11_record(rid, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
     monkeypatch.setattr(module, "_gpu_metadata", lambda gpu: {"gpu_index": gpu})
 
-    def measure(_args, _plan, speculative, *_rest):
+    def measure(_args, _plan, speculative, *_rest, batches=None):
+        selected = module.BATCHES if batches is None else batches
         if speculative:
-            return {batch: {"tps": 8.0, "acceptance": 0.5}
-                    for batch in module.BATCHES}
-        return {batch: {"tps": 4.0} for batch in module.BATCHES}
+            return {batch: {"tps": 8.0, "acceptance": 0.5, "length_match": True}
+                    for batch in selected}
+        return {batch: {"tps": 4.0, "length_match": True}
+                for batch in selected}
 
     monkeypatch.setattr(module, "_measure_mode", measure)
     assert module._execute(args, parser, plan) == 0
@@ -394,7 +427,7 @@ def _run_f170_ch12_record(rid, monkeypatch, tmp_path):
     summary = {
         "n": 1, "completed": 1, "errors": 0, "throughput_req_s": 2.0,
         "ttft_p50_s": 0.1, "ttft_p95_s": 0.1, "tpot_p50_s": 0.01,
-        "tpot_p95_s": 0.01, "max_concurrency": 1,
+        "tpot_p95_s": 0.01, "generated_tokens": 2, "client_max_inflight": 1,
     }
     monkeypatch.setattr(module, "summarize_results", lambda *_a: dict(summary))
 

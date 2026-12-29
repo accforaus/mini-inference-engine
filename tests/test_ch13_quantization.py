@@ -502,6 +502,9 @@ def _kv_cache_storage_tensors(cache):
         for q, scale in chunks:
             yield q
             yield scale
+    for residual in cache._k_residual:
+        if residual is not None:
+            yield residual
 
 
 def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
@@ -519,9 +522,9 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     cache.append(1, k, v)
     assert out_k.shape == k.shape and out_v.shape == v.shape
     assert cache.seq_len == 3
-    qk, sk = quantize_k(k, axis="channel")
     qv, sv = quantize_v(v, axis="token")
-    torch.testing.assert_close(out_k, dequantize_k(qk, sk, axis="channel", dtype=torch.float32))
+    # 3토큰은 아직 G=32 묶음을 채우지 못하므로 K는 compute dtype 잔여 버퍼다.
+    torch.testing.assert_close(out_k, k)
     torch.testing.assert_close(out_v, dequantize_v(qv, sv, axis="token", dtype=torch.float32))
 
     k2 = torch.randn(1, cfg.num_key_value_heads, 1, cfg.head_dim)
@@ -529,12 +532,11 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     out_k2, out_v2 = cache.append(0, k2, v2)
     cache.append(1, k2, v2)
     assert cache.seq_len == 4
-    # 스트리밍 청크마다 양자화한다: 이전 토큰 청크는 그대로고 새 토큰은 새 청크 양자화와 같다.
-    torch.testing.assert_close(out_k2[:, :, :3], out_k)
+    # append를 나누어 call해도 K 잔여 버퍼는 같은 토큰열을 유지하고 V만 토큰별로 양자화한다.
+    torch.testing.assert_close(out_k2[:, :, :3], k)
+    torch.testing.assert_close(out_k2[:, :, 3:], k2)
     torch.testing.assert_close(out_v2[:, :, :3], out_v)
-    qk2, sk2 = quantize_k(k2, axis="channel")
     qv2, sv2 = quantize_v(v2, axis="token")
-    torch.testing.assert_close(out_k2[:, :, 3:], dequantize_k(qk2, sk2, axis="channel", dtype=torch.float32))
     torch.testing.assert_close(out_v2[:, :, 3:], dequantize_v(qv2, sv2, axis="token", dtype=torch.float32))
 
     stored = list(_kv_cache_storage_tensors(cache))
@@ -542,10 +544,10 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     assert all(t.dtype in (torch.int8, torch.float32) for t in stored)
     assert sum(t.dtype == torch.int8 for t in stored) == 2 * cfg.num_hidden_layers * 2
     total = sum(t.numel() * t.element_size() for t in stored)
-    assert cache.nbytes == cache.allocated_bytes == total == 320
+    assert cache.nbytes == cache.allocated_bytes == total == 384
     formula = kv_bytes_for(cfg, seq=4, batch=1, dtype="int8")
-    assert formula == 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * 4
-    assert formula == 128 and cache.nbytes > formula
+    assert formula == 384
+    assert cache.nbytes == formula
     assert not hasattr(cache, "_inner")
 
     cat = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="cat")
@@ -553,8 +555,8 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
     cat.append(1, k, v)
     assert cat.impl == "cat" and cat.seq_len == 3
     cat_total = sum(t.numel() * t.element_size() for t in _kv_cache_storage_tensors(cat))
-    assert cat.nbytes == cat.allocated_bytes == cat_total == 208
-    assert cat_total > kv_bytes_for(cfg, seq=3, batch=1, dtype="int8")
+    assert cat.nbytes == cat.allocated_bytes == cat_total == 288
+    assert cat_total == kv_bytes_for(cfg, seq=3, batch=1, dtype="int8")
 
     over = QuantizedKVCache(cfg, batch=1, dtype=torch.float32, impl="prealloc", max_seq=3)
     over.append(0, k, v)
@@ -569,10 +571,15 @@ def test_quantized_kv_cache_stores_int8_and_reports_actual_bytes():
         QuantizedKVCache(cfg, dtype=torch.float32, impl="prealloc", max_seq=4, v_axis="bad")
 
     # 축을 바꾼 캐시 대조(시험 전용): 같은 입력에서 뷰가 달라진다.
+    # 묶음 크기를 1로 고정해야 잔여 버퍼가 축 비교를 가리지 않는다.
     swap = QuantizedKVCache(cfg, dtype=torch.float32, impl="prealloc", max_seq=10,
-                            k_axis="token", v_axis="channel")
-    swap_k, _ = swap.append(0, k, v)
-    assert not torch.equal(out_k, swap_k)
+                            k_axis="token", v_axis="channel", group_size=1)
+    channel = QuantizedKVCache(cfg, dtype=torch.float32, impl="prealloc", max_seq=10,
+                               k_axis="channel", v_axis="token", group_size=1)
+    swap_k, swap_v = swap.append(0, k, v)
+    channel_k, channel_v = channel.append(0, k, v)
+    assert not torch.equal(channel_k, swap_k)
+    assert not torch.equal(channel_v, swap_v)
 
 
 # --- mie/eval.py ---
@@ -585,8 +592,8 @@ def test_eval_perplexity_hand_and_kv_dtype():
     tok = FakeTokenizer([1, 3, 4, 5, 6])
     ppl_full = perplexity(model, tok)
     assert isinstance(ppl_full, float) and math.isfinite(ppl_full) and ppl_full > 0
-    assert perplexity(model, tok, kv_dtype="full") == ppl_full
-    ppl_int8 = perplexity(model, tok, kv_dtype="int8")
+    assert perplexity(model, tok, kv_dtype="full") == pytest.approx(ppl_full, rel=2e-3, abs=2e-3)
+    ppl_int8 = perplexity(model, tok, kv_dtype="int8", group_size=2)
     assert isinstance(ppl_int8, float) and math.isfinite(ppl_int8) and ppl_int8 > 0
     # 손계산: 전체 문맥 로짓의 cross entropy(위치 0..S-2 대 next token 1..S-1)
     ids = [1, 3, 4, 5, 6]
@@ -602,6 +609,89 @@ def test_eval_perplexity_hand_and_kv_dtype():
         perplexity(model, tok, kv_dtype="int4")
     with pytest.raises(ValueError):
         perplexity(model, fake_empty_tokenizer())
+
+
+def test_eval_int8_perplexity_uses_decode_steps_and_matches_whole_cache(monkeypatch):
+    from mie.eval import perplexity
+    from mie.kv_quant import QuantizedKVCache
+    import torch.nn.functional as F
+
+    model = tiny_model()
+    tok = FakeTokenizer([1, 3, 4, 5, 6])
+    ids = tok.encode("fixed")
+    original_forward = model.forward
+    cached_lengths = []
+
+    def recording_forward(ids_t, **kwargs):
+        if kwargs.get("cache") is not None:
+            cached_lengths.append(ids_t.shape[1])
+        return original_forward(ids_t, **kwargs)
+
+    monkeypatch.setattr(model, "forward", recording_forward)
+    actual = perplexity(model, tok, kv_dtype="int8", group_size=2)
+    assert cached_lengths == [1] * len(ids)
+
+    cache = QuantizedKVCache(
+        model.cfg, batch=1, dtype=model.dtype, impl="prealloc",
+        max_seq=len(ids), group_size=2,
+    )
+    with torch.no_grad():
+        logits = original_forward(torch.tensor([ids]), cache=cache, start_pos=0)
+    loss = F.cross_entropy(logits[0, :-1].float(), torch.tensor(ids[1:]))
+    expected = float(torch.exp(loss).item())
+    # 전체 청크와 1토큰 청크의 GEMM 축소 순서 차이가 int8 스케일에 증폭된다.
+    assert actual == pytest.approx(expected, rel=2e-3, abs=2e-3)
+
+
+def test_eval_text_resource_has_512_smolm2_tokens():
+    from importlib.resources import files
+
+    from mie.eval import EVAL_TEXT
+    from mie.models import snapshot
+    from mie.tokenizer import Tokenizer
+
+    resource = files("mie").joinpath("data/eval.txt")
+    assert resource.is_file(), "패키지 평가 문장 파일이 없다"
+    text = resource.read_text(encoding="utf-8").strip()
+    assert text == EVAL_TEXT
+    tokenizer = Tokenizer.from_pretrained(snapshot("smollm2-135m"))
+    assert len(tokenizer.encode(text)) >= 512
+
+
+def test_eval_full_perplexity_uses_decode_steps(monkeypatch):
+    from mie.eval import perplexity
+
+    model = tiny_model()
+    tok = FakeTokenizer([1, 3, 4, 5, 6])
+    ids = tok.encode("fixed")
+    original_forward = model.forward
+    cached_lengths = []
+
+    def recording_forward(ids_t, **kwargs):
+        if kwargs.get("cache") is not None:
+            cached_lengths.append(ids_t.shape[1])
+        return original_forward(ids_t, **kwargs)
+
+    monkeypatch.setattr(model, "forward", recording_forward)
+    perplexity(model, tok, kv_dtype="full")
+    assert cached_lengths == [1] * len(ids)
+
+
+def test_eval_perplexity_details_counts_and_zero_groups():
+    import mie.eval as eval_module
+
+    details_fn = getattr(eval_module, "perplexity_details", None)
+    assert callable(details_fn), "perplexity_details가 아직 없다"
+    model = tiny_model()
+    tok = FakeTokenizer([1, 3, 4, 5, 6])
+    details = details_fn(model, tok, kv_dtype="int8", group_size=2)
+    assert details["n_tokens"] == 5
+    assert details["k_quantized_tokens"] == 4
+    assert details["ppl"] == eval_module.perplexity(
+        model, tok, kv_dtype="int8", group_size=2,
+    )
+    with pytest.raises(ValueError, match="완성된 K 묶음"):
+        details_fn(model, tok, kv_dtype="int8", group_size=8)
 
 
 def fake_empty_tokenizer():
@@ -644,10 +734,14 @@ def test_eval_kv_logits_maxabs_and_teacher_forcing_matches():
     expected = teacher_forced_logits(model, ids, prompt_len=prompt_len, mode="prealloc")
     torch.testing.assert_close(got, expected, rtol=0, atol=0)
 
-    value = kv_logits_maxabs(model, ids, prompt_len=prompt_len)
+    value = kv_logits_maxabs(model, ids, prompt_len=prompt_len, group_size=2)
     assert isinstance(value, float) and math.isfinite(value) and value >= 0
-    swapped = kv_logits_maxabs(model, ids, prompt_len=prompt_len, k_axis="token", v_axis="channel")
+    swapped = kv_logits_maxabs(
+        model, ids, prompt_len=prompt_len, k_axis="token", v_axis="channel", group_size=2,
+    )
     assert isinstance(swapped, float) and swapped >= 0
+    with pytest.raises(ValueError, match="완성된 K 묶음"):
+        kv_logits_maxabs(model, ids, prompt_len=prompt_len, group_size=32)
     with pytest.raises(ValueError):
         kv_logits_maxabs(model, ids, prompt_len=prompt_len, kv_dtype="fp8")
     with pytest.raises(ValueError):
@@ -656,6 +750,34 @@ def test_eval_kv_logits_maxabs_and_teacher_forcing_matches():
         kv_logits_maxabs(model, ids, prompt_len=len(ids))
     with pytest.raises(ValueError):
         kv_logits_maxabs(model, [], prompt_len=1)
+
+
+def test_eval_kv_logits_group_size_decode_matches_whole_cache():
+    from mie.eval import kv_logits_maxabs
+    from mie.kv.contiguous import ContiguousKVCache
+    from mie.kv_quant import QuantizedKVCache
+
+    model = tiny_model()
+    ids = [1, 3, 4, 5, 6, 7, 8]
+    prompt_len = 4
+    full_cache = ContiguousKVCache(
+        model.cfg, batch=1, dtype=model.dtype, impl="prealloc", max_seq=len(ids),
+    )
+    quant_cache = QuantizedKVCache(
+        model.cfg, batch=1, dtype=model.dtype, impl="prealloc",
+        max_seq=len(ids), group_size=2,
+    )
+    ids_t = torch.tensor([ids])
+    with torch.no_grad():
+        full_logits = model(ids_t, cache=full_cache, start_pos=0)[0, prompt_len - 1:-1]
+        quant_logits = model(ids_t, cache=quant_cache, start_pos=0)[0, prompt_len - 1:-1]
+    expected = float((full_logits.float() - quant_logits.float()).abs().max().item())
+
+    actual = kv_logits_maxabs(
+        model, ids, prompt_len=prompt_len, group_size=2,
+    )
+    # 전체 청크와 1토큰 청크의 GEMM 축소 순서 차이가 int8 스케일에 증폭된다.
+    assert actual == pytest.approx(expected, rel=2e-3, abs=2e-3)
 
 
 # --- mie quantize CLI ---
@@ -740,16 +862,20 @@ def test_cli_eval_ppl_table_and_loader(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "_load_weight_engine_and_tokenizer", fake_loader)
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     rc = cli.main(["eval", "ppl", "--weights", "fp32,bf16,int8", "--kv-dtype", "int8",
-                   "--table-out", "ppl.json"])
+                   "--kv-group-size", "2", "--table-out", "ppl.json"])
     assert rc == 0
     assert loads == ["fp32", "bf16", "int8"]
     doc = json.loads((tmp_path / "ppl.json").read_text(encoding="utf-8"))
-    assert [c["name"] for c in doc["columns"]] == ["weights", "kv_dtype", "ppl"]
+    assert [c["name"] for c in doc["columns"]] == [
+        "weights", "kv_dtype", "ppl", "n_tokens", "k_quantized_tokens",
+    ]
     assert len(doc["rows"]) == 6
     for weight in ("fp32", "bf16", "int8"):
         group = [row for row in doc["rows"] if row[0] == weight]
         assert [row[1] for row in group] == ["full", "int8"]
         assert all(isinstance(row[2], float) and row[2] > 0 for row in group)
+        assert [row[3] for row in group] == [5, 5]
+        assert [row[4] for row in group] == [0, 4]
     out = capsys.readouterr().out
     assert "weights" in out and "ppl" in out
 
@@ -763,8 +889,10 @@ def test_cli_eval_ppl_default_single_full_row(monkeypatch, tmp_path):
     rc = cli.main(["eval", "ppl", "--table-out", "ppl.json"])
     assert rc == 0
     doc = json.loads((tmp_path / "ppl.json").read_text(encoding="utf-8"))
+    assert [c["name"] for c in doc["columns"]] == ["weights", "kv_dtype", "ppl", "n_tokens"]
     assert len(doc["rows"]) == 1
     assert doc["rows"][0][0] == "fp32" and doc["rows"][0][1] == "full"
+    assert doc["rows"][0][3] == 5
 
 
 @pytest.mark.parametrize("args", [
@@ -859,7 +987,7 @@ def test_cli_generate_kv_dtype_report_kv_int8(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "_load_engine_and_tokenizer",
                         lambda name, dtype, device="cpu": (model, cfg, FakeTokenizer([1, 2, 3, 4, 5])))
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
-    rc = cli.main(["generate", "--kv-dtype", "int8", "--max-new-tokens", "8",
+    rc = cli.main(["generate", "--kv-dtype", "int8", "--kv-group-size", "4", "--max-new-tokens", "8",
                    "--report-kv", "--seq-list", "6,7", "--table-out", "kv_int8.json"])
     assert rc == 0
     out = capsys.readouterr().out.splitlines()
@@ -867,19 +995,21 @@ def test_cli_generate_kv_dtype_report_kv_int8(monkeypatch, tmp_path, capsys):
     nbytes = [line for line in out if line.startswith("nbytes ")]
     assert len(formula) == len(nbytes) == 2
     def actual_bytes(seq):
-        # prefill 5토큰이 한 청크, 그 뒤 디코드 1토큰마다 새 청크다.
-        chunks = 1 + (seq - 5)
-        q_bytes = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * seq * cfg.head_dim
-        k_scale = cfg.num_hidden_layers * cfg.num_key_value_heads * chunks * cfg.head_dim * 4
+        groups, residual = divmod(seq, 4)
+        base = cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim
+        k_code = base * groups * 4
+        k_scale = cfg.num_hidden_layers * cfg.num_key_value_heads * groups * cfg.head_dim * 4
+        k_residual = base * residual * 4
+        v_code = base * seq
         v_scale = cfg.num_hidden_layers * cfg.num_key_value_heads * seq * 4
-        return q_bytes + k_scale + v_scale
+        return k_code + k_scale + k_residual + v_code + v_scale
 
     for seq, f_line, n_line in zip((6, 7), formula, nbytes):
-        formula_bytes = kv_bytes_for(cfg, seq=seq, batch=1, dtype="int8")
+        formula_bytes = kv_bytes_for(cfg, seq=seq, batch=1, dtype="int8", group_size=4)
         expected = actual_bytes(seq)
-        assert f_line == f"formula seq={seq} bytes={formula_bytes}"
+        assert formula_bytes == expected
+        assert f_line == f"formula seq={seq} bytes={expected}"
         assert n_line == f"nbytes seq={seq} bytes={expected}"
-        assert expected > formula_bytes
     assert "kv_axis k=channel v=token" in out
     logit_lines = [line for line in out if line.startswith("logits_maxabs ")]
     assert len(logit_lines) == 1

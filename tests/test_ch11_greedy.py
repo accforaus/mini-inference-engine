@@ -83,22 +83,26 @@ def test_greedy_spec_matches_target_only():
     assert len(result.new_ids) == MAX_NEW_TOKENS
 
 
-def test_greedy_spec_matches_target_only_across_gammas():
-    # γ가 달라도 greedy 출력은 대상 단독 greedy와 같다.
+@pytest.mark.parametrize("gamma,length", [
+    (gamma, length)
+    for gamma in (1, 2, 4, 8)
+    for length in sorted({1, 2, gamma, gamma + 1, gamma + 2, 2 * gamma + 1})
+])
+def test_greedy_spec_matches_target_only_across_gammas_and_lengths(gamma, length):
+    # γ와 남은 길이 경계를 포함한 모든 greedy 출력은 대상 단독 greedy와 같다.
     target, draft = _models()
     with torch.no_grad():
-        for gamma in (1, 2, 8):
-            baseline_cache = _cache()
-            baseline = generate(
-                target.forward, PROMPT_IDS, max_new_tokens=MAX_NEW_TOKENS,
-                sampling=SamplingConfig(temperature=0.0),
-                mode="prealloc", cache=baseline_cache, device="cpu",
-            )
-            result = spec_generate(
-                target, _cache(), draft, _cache(), PROMPT_IDS,
-                gamma=gamma, temperature=0.0, seed=0, max_new_tokens=MAX_NEW_TOKENS, device="cpu",
-            )
-            assert result.new_ids == baseline.new_ids, gamma
+        baseline_cache = _cache()
+        baseline = generate(
+            target.forward, PROMPT_IDS, max_new_tokens=length,
+            sampling=SamplingConfig(temperature=0.0),
+            mode="prealloc", cache=baseline_cache, device="cpu",
+        )
+        result = spec_generate(
+            target, _cache(), draft, _cache(), PROMPT_IDS,
+            gamma=gamma, temperature=0.0, seed=0, max_new_tokens=length, device="cpu",
+        )
+        assert result.new_ids == baseline.new_ids, (gamma, length)
 
 
 def test_same_model_draft_accepts_everything():
@@ -111,10 +115,28 @@ def test_same_model_draft_accepts_everything():
         )
     assert result.acceptance == 1.0
     assert result.proposed == result.accepted
-    # 12토큰 = 라운드 3개(4+bonus, 4+bonus, 4). 마지막 라운드는 max_new_tokens에
-    # 딱 도달해 bonus를 뽑지 않는다: 검증당 토큰 수 = 12/3 = 4.0.
+    # prefill 1토큰과 두 완전 라운드(각 4+bonus), 마지막 대상-only 1토큰이다.
+    # 첫 토큰을 제외한 검증당 토큰 수 = (12-1)/3 = 11/3이다.
     assert result.rounds == 3
-    assert result.tokens_per_verify == pytest.approx(4.0)
+    assert result.tokens_per_verify == pytest.approx(11 / 3)
+
+
+def test_all_accepted_gamma_one_tokens_per_verify_matches_complete():
+    target, _ = _models()
+    with torch.no_grad():
+        result = spec_generate(
+            target, _cache(), target, _cache(), PROMPT_IDS,
+            gamma=1, temperature=0.0, seed=0, max_new_tokens=3, device="cpu",
+        )
+
+    assert result.acceptance == 1.0
+    assert result.rounds == 1
+    assert result.complete_rounds == 1
+    assert result.complete_tokens == 2
+    # prefill 첫 토큰 다음에 추측 1개와 bonus 1개가 한 라운드에서 나왔다.
+    # 따라서 tokens_per_verify와 complete_tokens_per_verify는 모두 2/1=2.0이다.
+    assert result.tokens_per_verify == pytest.approx(2.0)
+    assert result.complete_tokens_per_verify == pytest.approx(2.0)
 
 
 def test_sampling_run_produces_valid_stats():
@@ -177,8 +199,11 @@ def test_partial_acceptance_rewinds_cache_to_confirmed_prefix():
             gamma=4, temperature=0.0, seed=0, max_new_tokens=MAX_NEW_TOKENS, device="cpu",
         )
     assert 0 < result.accepted < result.proposed
-    assert target_cache.seq_len == len(PROMPT_IDS) + len(result.new_ids)
-    assert draft_cache.seq_len == len(PROMPT_IDS) + len(result.new_ids)
+    # 마지막 확정 토큰은 다음 입력을 위해 캐시에 넣지 않는다. 전부 수용된
+    # 직후 초안 캐시는 마지막 추측 하나가 빠져 있고, 마지막 0-추측 라운드가
+    # 이어지면 그 차이가 두 토큰까지 될 수 있다.
+    assert target_cache.seq_len == len(PROMPT_IDS) + len(result.new_ids) - 1
+    assert 0 <= target_cache.seq_len - draft_cache.seq_len <= 2
     # 부분 수용이 있어도 greedy 출력은 대상 단독 greedy와 같다.
     baseline_cache = _cache()
     with torch.no_grad():

@@ -60,16 +60,36 @@ def test_abbreviated_long_options_are_rejected(argv):
 
 
 def test_readme_option_tokens_are_not_abbreviations():
-    """README의 옵션 토큰 중 mie 옵션의 접두사(축약)는 없다. 모두 정확히 존재해야 한다.
+    """README의 mie 명령에서 옵션 토큰의 접두사(축약)가 없다.
 
-    docker·pytest 등 mie 옵션과 접두 관계가 아닌 토큰은 무시한다.
+    bench나 pytest처럼 mie 명령이 아닌 구간의 옵션은 검사하지 않는다.
     """
     options = _mie_option_strings()
-    for token in re.findall(r"--[A-Za-z][A-Za-z0-9-]*", _readme()):
-        if token in options:
+    spans = re.findall(r"`([^`\n]+)`", _readme())
+    spans += [
+        ln.strip()
+        for ln in _readme().splitlines()
+        if re.match(r"^\s*(uv run )?mie\b", ln)
+    ]
+    for span in spans:
+        tokens = span.split()
+        if "mie" not in tokens:
             continue
-        prefixed = [o for o in sorted(options) if o.startswith(token)]
-        assert not prefixed, f"README의 {token}은(는) mie 옵션의 축약이다: {prefixed}"
+        command = " ".join(tokens[tokens.index("mie") + 1:])
+        for token in re.findall(r"--[A-Za-z][A-Za-z0-9-]*", command):
+            if token in options:
+                continue
+            prefixed = [o for o in sorted(options) if o.startswith(token)]
+            assert not prefixed, f"README의 {token}은(는) mie 옵션의 축약이다: {prefixed}"
+
+
+def test_readme_option_check_ignores_non_mie_bench_command(monkeypatch):
+    monkeypatch.setitem(
+        globals(),
+        "_readme",
+        lambda: "`python bench/run_ch10_chunked.py --mode budget-combined`",
+    )
+    test_readme_option_tokens_are_not_abbreviations()
 
 
 def _resolve_subparser(parser, tokens):

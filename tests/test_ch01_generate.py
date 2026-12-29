@@ -94,6 +94,59 @@ def test_step_ns_length():
     assert len(r2.step_ns) == len(r2.new_ids) - 1
 
 
+@pytest.mark.parametrize("mode", ["none", "prealloc"])
+def test_prefill_includes_first_token_selection(monkeypatch, mode):
+    import mie.generate as generate_module
+
+    class FakeClock:
+        def __init__(self):
+            self.now = 0
+
+        def __call__(self):
+            return self.now
+
+        def advance(self, nanoseconds):
+            self.now += nanoseconds
+
+    class TimingCache:
+        batch = 1
+        device = "cpu"
+
+        def __init__(self):
+            self.seq_len = 0
+
+    class TimedForward(FakeForward):
+        def __init__(self, clock):
+            super().__init__([2, 3])
+            self.clock = clock
+
+        def __call__(self, ids, cache=None, start_pos=0):
+            self.clock.advance(100)
+            if cache is not None:
+                cache.seq_len = start_pos + ids.shape[1]
+            return super().__call__(ids)
+
+    clock = FakeClock()
+    monkeypatch.setattr(generate_module.time, "perf_counter_ns", clock)
+
+    def fake_sample(logits, sampling, rng):
+        clock.advance(30)
+        return int(torch.argmax(logits))
+
+    monkeypatch.setattr(generate_module, "sample", fake_sample)
+    cache = TimingCache() if mode == "prealloc" else None
+
+    result = generate_module.generate(
+        TimedForward(clock), [7, 8], max_new_tokens=2,
+        sampling=SamplingConfig(temperature=0.0), mode=mode, cache=cache,
+        device="cpu",
+    )
+
+    assert result.new_ids == [2, 3]
+    assert result.prefill_ns == 130
+    assert result.step_ns == [100]
+
+
 def test_temperature0_is_deterministic():
     torch.set_num_threads(CPU_THREADS)
     cfg = SamplingConfig(temperature=0.0)

@@ -10,6 +10,7 @@ ch10은 ``mie-trace-v1`` header와 ``rows``를 쓰고, ch08은 ``generator``·
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from sim.batching import generate_workload
@@ -26,10 +27,12 @@ __all__ = [
     "GENERATOR",
     "VERSION",
     "make_trace",
+    "make_ch09_burst_trace",
     "trace_to_text",
     "load_trace",
     "write_trace",
     "trace_from_header",
+    "poisson_arrivals",
 ]
 
 
@@ -45,7 +48,8 @@ def _parse_line(line: str, where: str) -> dict:
 
 def _check_common(*, seed: int, n: int, prompt_tokens: int, output_len: int,
                   shared_prefix_ratio: float, long_prompt_ratio: float,
-                  long_prompt_len: int, vocab_limit: int) -> None:
+                  long_prompt_len: int, long_shared_prefix_tokens: int,
+                  vocab_limit: int) -> None:
     if n < 1:
         raise ValueError(f"n은 1 이상이어야 한다: {n!r}")
     if prompt_tokens < 1:
@@ -60,6 +64,15 @@ def _check_common(*, seed: int, n: int, prompt_tokens: int, output_len: int,
         raise ValueError("shared_prefix_ratio와 long_prompt_ratio의 합은 1을 넘을 수 없다")
     if long_prompt_len < 1:
         raise ValueError(f"long_prompt_len은 1 이상이어야 한다: {long_prompt_len!r}")
+    if long_shared_prefix_tokens < 0:
+        raise ValueError(
+            f"long_shared_prefix_tokens는 0 이상이어야 한다: {long_shared_prefix_tokens!r}"
+        )
+    if long_shared_prefix_tokens > long_prompt_len:
+        raise ValueError(
+            "long_shared_prefix_tokens는 long_prompt_len을 넘을 수 없다: "
+            f"{long_shared_prefix_tokens!r} > {long_prompt_len!r}"
+        )
     if vocab_limit < 1:
         raise ValueError(f"vocab_limit는 1 이상이어야 한다: {vocab_limit!r}")
 
@@ -79,15 +92,54 @@ def _make_ch08_trace(seed: int, rate: float, length_dist: str, *, n: int = 64,
     return {"header": header, "requests": requests}
 
 
+def poisson_arrivals(seed: int, n: int, mean_interval: float = 1.0) -> list[float]:
+    """시드 고정 포아송 과정의 도착 오프셋을 만든다."""
+    if n < 1:
+        raise ValueError(f"n은 1 이상이어야 한다: {n!r}")
+    if not math.isfinite(mean_interval) or mean_interval <= 0:
+        raise ValueError(f"arrival_mean_interval은 양의 유한한 수여야 한다: {mean_interval!r}")
+    rng = Mulberry32(seed)
+    arrivals = [0.0]
+    for _ in range(n - 1):
+        uniform = rng.next_float()
+        interval = -math.log(max(1e-15, 1.0 - uniform)) * mean_interval
+        if not math.isfinite(interval):
+            raise ValueError(f"도착 간격이 유한하지 않다: {interval!r}")
+        arrival = arrivals[-1] + interval
+        if not math.isfinite(arrival):
+            raise ValueError(f"도착 시각이 유한하지 않다: {arrival!r}")
+        arrivals.append(arrival)
+    return arrivals
+
+
 def _make_ch10_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
                      output_len: int = 32, shared_prefix_ratio: float = 0.0,
                      long_prompt_ratio: float = 0.0, long_prompt_len: int = 2048,
-                     vocab_limit: int = 4096) -> dict:
+                     long_shared_prefix_tokens: int = 0, vocab_limit: int = 4096,
+                     arrival_mean_interval: float | None = None,
+                     output_len_min: int | None = None,
+                     output_len_max: int | None = None) -> dict:
     """의사 난수(Mulberry32)로 ch10 트레이스 한 뭉치를 만든다."""
     _check_common(seed=seed, n=n, prompt_tokens=prompt_tokens, output_len=output_len,
                   shared_prefix_ratio=shared_prefix_ratio,
                   long_prompt_ratio=long_prompt_ratio,
-                  long_prompt_len=long_prompt_len, vocab_limit=vocab_limit)
+                  long_prompt_len=long_prompt_len,
+                  long_shared_prefix_tokens=long_shared_prefix_tokens,
+                  vocab_limit=vocab_limit)
+    if (output_len_min is None) != (output_len_max is None):
+        raise ValueError("output_len_min과 output_len_max는 함께 지정해야 한다")
+    if output_len_min is not None:
+        if type(output_len_min) is not int or output_len_min < 1:
+            raise ValueError(f"output_len_min은 1 이상의 int여야 한다: {output_len_min!r}")
+        if type(output_len_max) is not int or output_len_max < 1:
+            raise ValueError(f"output_len_max은 1 이상의 int여야 한다: {output_len_max!r}")
+        if output_len_min > output_len_max:
+            raise ValueError("output_len_min은 output_len_max보다 클 수 없다")
+    if arrival_mean_interval is not None \
+            and (not math.isfinite(arrival_mean_interval) or arrival_mean_interval <= 0):
+        raise ValueError(
+            f"arrival_mean_interval은 양의 유한한 수여야 한다: {arrival_mean_interval!r}"
+        )
 
     rng = Mulberry32(seed)
 
@@ -99,10 +151,17 @@ def _make_ch10_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
     long_period = max(1, round(1.0 / long_prompt_ratio)) if long_prompt_ratio > 0.0 else None
 
     rows = []
+    long_shared_prefix = None
     for i in range(n):
         is_long = long_period is not None and i % long_period == 0
         if is_long:
-            prompt_ids = rand_ids(long_prompt_len)
+            generated = rand_ids(long_prompt_len)
+            if long_shared_prefix_tokens:
+                if long_shared_prefix is None:
+                    long_shared_prefix = generated[:long_shared_prefix_tokens]
+                prompt_ids = long_shared_prefix + generated[long_shared_prefix_tokens:]
+            else:
+                prompt_ids = generated
         else:
             rest = rand_ids(prompt_tokens - shared_len)
             prompt_ids = list(shared_prefix) + rest
@@ -114,15 +173,87 @@ def _make_ch10_trace(*, seed: int = 0, n: int = 64, prompt_tokens: int = 128,
             "long": is_long,
         })
 
+    if arrival_mean_interval is not None:
+        arrivals = poisson_arrivals(seed, n, float(arrival_mean_interval))
+        for row, arrival in zip(rows, arrivals):
+            row["arrival"] = arrival
+
+    nominal_output_len = output_len
+    if output_len_min is not None:
+        # 짝을 맞춰 뽑아 평균이 (최솟값+최댓값)/2가 되게 한다.
+        for index in range(0, n - 1, 2):
+            drawn = output_len_min + rng.next_u32() % (
+                output_len_max - output_len_min + 1
+            )
+            rows[index]["output_len"] = drawn
+            rows[index + 1]["output_len"] = output_len_min + output_len_max - drawn
+        if n % 2:
+            rows[-1]["output_len"] = (output_len_min + output_len_max) // 2
+        nominal_output_len = (output_len_min + output_len_max) // 2
+
     header = {
         "format": TRACE_FORMAT,
         "seed": seed,
         "n": n,
         "prompt_tokens": prompt_tokens,
-        "output_len": output_len,
+        "output_len": nominal_output_len,
         "shared_prefix_ratio": shared_prefix_ratio,
         "long_prompt_ratio": long_prompt_ratio,
         "long_prompt_len": long_prompt_len,
+        "vocab_limit": vocab_limit,
+    }
+    if long_shared_prefix_tokens:
+        header["long_shared_prefix_tokens"] = long_shared_prefix_tokens
+    if arrival_mean_interval is not None:
+        header["arrival_mean_interval"] = float(arrival_mean_interval)
+    if output_len_min is not None:
+        header["output_len_min"] = output_len_min
+        header["output_len_max"] = output_len_max
+    return {"header": header, "rows": rows}
+
+
+def make_ch09_burst_trace(*, seed: int = 0, n: int = 32, vocab_limit: int = 4096,
+                          prompt_len_min: int = 16, prompt_len_max: int = 256,
+                          output_len_min: int = 16, output_len_max: int = 128) -> dict:
+    """ch09 비교에 쓰는 모든 요청이 동시에 도착하는 고정 길이 분포를 만든다."""
+    if type(n) is not int or n < 1:
+        raise ValueError(f"n은 1 이상의 int여야 한다: {n!r}")
+    if type(vocab_limit) is not int or vocab_limit < 1:
+        raise ValueError(f"vocab_limit은 1 이상의 int여야 한다: {vocab_limit!r}")
+    ranges = (
+        ("prompt_len_min", prompt_len_min), ("prompt_len_max", prompt_len_max),
+        ("output_len_min", output_len_min), ("output_len_max", output_len_max),
+    )
+    for name, value in ranges:
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name}은 1 이상의 int여야 한다: {value!r}")
+    if prompt_len_min > prompt_len_max:
+        raise ValueError("prompt_len_min은 prompt_len_max보다 클 수 없다")
+    if output_len_min > output_len_max:
+        raise ValueError("output_len_min은 output_len_max보다 클 수 없다")
+
+    rng = Mulberry32(seed)
+    prompt_lengths = [prompt_len_min + rng.next_u32() % (prompt_len_max - prompt_len_min + 1)
+                      for _ in range(n)]
+    output_lengths = [output_len_min + rng.next_u32() % (output_len_max - output_len_min + 1)
+                      for _ in range(n)]
+    rows = []
+    for index, (prompt_len, output_len) in enumerate(zip(prompt_lengths, output_lengths)):
+        prompt_ids = [rng.next_u32() % vocab_limit for _ in range(prompt_len)]
+        rows.append({
+            "id": index, "arrival": 0.0, "prompt_ids": prompt_ids,
+            "output_len": output_len, "long": False,
+        })
+    header = {
+        "format": TRACE_FORMAT,
+        "trace_kind": "ch09-burst",
+        "seed": seed,
+        "n": n,
+        "arrival": 0.0,
+        "prompt_len_min": prompt_len_min,
+        "prompt_len_max": prompt_len_max,
+        "output_len_min": output_len_min,
+        "output_len_max": output_len_max,
         "vocab_limit": vocab_limit,
     }
     return {"header": header, "rows": rows}
@@ -132,9 +263,14 @@ def make_trace(seed: int = 0, rate: float | None = None, length_dist: str | None
                *, n: int = 64, prompt_len: int = 8, prompt_tokens: int | None = None,
                output_len: int = 32, shared_prefix_ratio: float = 0.0,
                long_prompt_ratio: float = 0.0, long_prompt_len: int = 2048,
-               vocab_limit: int = 4096) -> dict:
+               long_shared_prefix_tokens: int = 0, vocab_limit: int = 4096,
+               arrival_mean_interval: float | None = None,
+               output_len_min: int | None = None,
+               output_len_max: int | None = None) -> dict:
     """ch08의 위치 인자와 ch10의 키워드 인자를 모두 받아 트레이스를 만든다."""
     if rate is not None or length_dist is not None:
+        if output_len_min is not None or output_len_max is not None:
+            raise ValueError("출력 길이 범위는 ch10 트레이스에만 쓸 수 있다")
         if rate is None or length_dist is None:
             raise ValueError("ch08 트레이스에는 rate와 length_dist가 모두 필요하다")
         if prompt_tokens is not None:
@@ -148,7 +284,11 @@ def make_trace(seed: int = 0, rate: float | None = None, length_dist: str | None
         shared_prefix_ratio=shared_prefix_ratio,
         long_prompt_ratio=long_prompt_ratio,
         long_prompt_len=long_prompt_len,
+        long_shared_prefix_tokens=long_shared_prefix_tokens,
         vocab_limit=vocab_limit,
+        arrival_mean_interval=arrival_mean_interval,
+        output_len_min=output_len_min,
+        output_len_max=output_len_max,
     )
 
 
@@ -162,8 +302,8 @@ def trace_to_text(trace: dict) -> str:
         rows = trace["requests"]
     else:
         raise ValueError("trace 문서에 rows 또는 requests가 필요하다")
-    lines = [json.dumps(trace["header"], ensure_ascii=False)]
-    lines.extend(json.dumps(row, ensure_ascii=False) for row in rows)
+    lines = [json.dumps(trace["header"], ensure_ascii=False, allow_nan=False)]
+    lines.extend(json.dumps(row, ensure_ascii=False, allow_nan=False) for row in rows)
     return "\n".join(lines) + "\n"
 
 
@@ -265,7 +405,24 @@ def write_trace(first=None, second=None, **kwargs) -> None:
 
 
 def trace_from_header(header: dict) -> dict:
-    """header에 적힌 생성 인자로 같은 ch08·ch10 트레이스를 다시 만든다."""
+    """header에 적힌 생성 인자로 같은 ch08·ch09·ch10 트레이스를 다시 만든다."""
+    if header.get("trace_kind") == "ch09-burst":
+        required = (
+            "format", "trace_kind", "seed", "n", "arrival", "prompt_len_min",
+            "prompt_len_max", "output_len_min", "output_len_max", "vocab_limit",
+        )
+        missing = [key for key in required if key not in header]
+        if missing:
+            raise ValueError(f"ch09 트레이스 머리말에 키가 없다: {missing}")
+        if header["format"] != TRACE_FORMAT:
+            raise ValueError(f"ch09 트레이스 형식이 다르다: {header['format']!r}")
+        if header["arrival"] != 0.0:
+            raise ValueError("ch09-burst 트레이스의 arrival은 0.0이어야 한다")
+        return make_ch09_burst_trace(
+            seed=header["seed"], n=header["n"], vocab_limit=header["vocab_limit"],
+            prompt_len_min=header["prompt_len_min"], prompt_len_max=header["prompt_len_max"],
+            output_len_min=header["output_len_min"], output_len_max=header["output_len_max"],
+        )
     if "format" in header or "prompt_tokens" in header:
         return _make_ch10_trace(
             seed=int(header.get("seed", 0)),
@@ -275,7 +432,14 @@ def trace_from_header(header: dict) -> dict:
             shared_prefix_ratio=float(header.get("shared_prefix_ratio", 0.0)),
             long_prompt_ratio=float(header.get("long_prompt_ratio", 0.0)),
             long_prompt_len=int(header.get("long_prompt_len", 2048)),
+            long_shared_prefix_tokens=int(header.get("long_shared_prefix_tokens", 0)),
             vocab_limit=int(header.get("vocab_limit", 4096)),
+            arrival_mean_interval=(
+                float(header["arrival_mean_interval"])
+                if "arrival_mean_interval" in header else None
+            ),
+            output_len_min=header.get("output_len_min"),
+            output_len_max=header.get("output_len_max"),
         )
     missing = [key for key in HEADER_KEYS if key not in header]
     if missing:

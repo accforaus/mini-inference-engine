@@ -20,10 +20,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BATCH_COLUMNS = [
     "engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance",
+    "tps_spec_min", "tps_spec_max", "spec_rounds",
+    "tps_base_min", "tps_base_max", "base_rounds", "length_match",
 ]
 COMPARISON_COLUMNS = [
-    "engine", "n", "completed", "errors", "throughput_req_s",
-    "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency",
+    "engine", "batch_limit", "token_budget", "budget_scope", "n", "completed", "errors",
+    "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s",
+    "generated_tokens", "client_max_inflight",
 ]
 
 
@@ -58,6 +61,9 @@ def test_f170_records_have_exact_columns_and_executable_commands():
         assert "--gpu" in argv
         assert argv[argv.index("--gpu") + 1] == "2"
         assert "--table-out" in argv
+        if rid.startswith("ch11-speedup-vs-batch-"):
+            assert "--rounds" in argv
+            assert int(argv[argv.index("--rounds") + 1]) >= 3
 
 
 def test_ch12_command_and_record_tables_keep_matching_strings():
@@ -102,13 +108,17 @@ def test_f170_ch11_table_and_meta_sidecar_contract(rid, monkeypatch, tmp_path, c
     monkeypatch.setattr(module, "_assert_gpu_empty", lambda _gpu: None)
     monkeypatch.setattr(module, "_gpu_metadata", lambda gpu: {"gpu_index": gpu})
 
-    def measure(_args, _plan, speculative, *_rest):
+    def measure(_args, _plan, speculative, *_rest, batches=None):
+        selected = module.BATCHES if batches is None else batches
         if speculative:
             return {
-                batch: {"tps": 8.0, "acceptance": 0.5}
-                for batch in module.BATCHES
+                batch: {"tps": 8.0, "acceptance": 0.5, "length_match": True}
+                for batch in selected
             }
-        return {batch: {"tps": 4.0} for batch in module.BATCHES}
+        return {
+            batch: {"tps": 4.0, "length_match": True}
+            for batch in selected
+        }
 
     monkeypatch.setattr(module, "_measure_mode", measure)
     assert module._execute(args, parser, plan) == 0
@@ -148,7 +158,8 @@ def test_f170_ch12_table_and_meta_sidecar_contract(monkeypatch, tmp_path, capsys
         "ttft_p95_s": 0.1,
         "tpot_p50_s": 0.01,
         "tpot_p95_s": 0.01,
-        "max_concurrency": 1,
+        "generated_tokens": 2,
+        "client_max_inflight": 1,
     }
     monkeypatch.setattr(module, "summarize_results", lambda *_args: dict(summary))
 

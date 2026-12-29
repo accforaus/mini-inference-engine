@@ -330,7 +330,10 @@ class PagedKVCache:
         raise TypeError("write는 (layer, block_id, offset, k, v) 또는 (layer, position, k, v) 형식을 쓴다")
 
     def append(self, layer: int, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
-        """k, v를 붙이고 현재 길이까지 gather한 K, V 뷰를 돌려준다."""
+        """k, v를 붙이고 현재 길이까지 gather한 K, V 뷰를 돌려준다.
+
+        입력은 대상 풀과 겹치지 않아야 한다.
+        """
         if not 0 <= layer < self.cfg.num_hidden_layers:
             raise ValueError(f"layer가 범위를 벗어났다: {layer}")
         if k.shape != v.shape:
@@ -352,13 +355,25 @@ class PagedKVCache:
                 raise ValueError("레이어 0보다 앞 레이어에 먼저 append했다")
         end = start + s_new
         self._ensure_capacity((end + self.block_size - 1) // self.block_size)
-        for pos in range(start, end):
-            index = pos // self.block_size
-            self._cow_if_needed(index)
-            bid = self._table[index]
-            offset = pos % self.block_size
-            self._k[layer][bid, offset] = k[0, :, pos - start]
-            self._v[layer][bid, offset] = v[0, :, pos - start]
+        if end > start:
+            first_block = start // self.block_size
+            last_block = (end - 1) // self.block_size
+            for index in range(first_block, last_block + 1):
+                self._cow_if_needed(index)
+                bid = self._table[index]
+                block_start = index * self.block_size
+                segment_start = max(start, block_start)
+                segment_end = min(end, block_start + self.block_size)
+                offset = segment_start - block_start
+                length = segment_end - segment_start
+                source_start = segment_start - start
+                source_end = source_start + length
+                self._k[layer][bid, offset:offset + length].copy_(
+                    k[0, :, source_start:source_end].transpose(0, 1)
+                )
+                self._v[layer][bid, offset:offset + length].copy_(
+                    v[0, :, source_start:source_end].transpose(0, 1)
+                )
         if layer == 0:
             self._len = end
         return self.view(layer)

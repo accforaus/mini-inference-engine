@@ -107,6 +107,18 @@ def test_recording_scripts_exist_and_match_their_chapter():
             assert (ROOT / tape).is_file(), tape
 
 
+def test_ch11_recording_uses_current_measurement_and_distribution_commands():
+    tape = (ROOT / "recordings" / "ch11-spec-decode.tape").read_text()
+    assert (
+        "python bench/run_ch11_spec.py --gammas 2,4,8 --temps 1 --trials 2 "
+        "--max-new-tokens 16 --json --main acceptance --table-out ch11_acceptance.json"
+    ) in tape
+    assert (
+        "uv run pytest tests/test_ch11_distribution.py "
+        "tests/test_ch11_engine_distribution.py tests/test_ch11_greedy.py -q"
+    ) in tape
+
+
 def _commands(cell):
     return re.findall(r"`([^`]+)`", cell)
 
@@ -123,14 +135,14 @@ DESIGN_STEP_COUNTS = {
     "ch06": 4,
     "ch07": 4,
     "ch08": 4,
-    "ch09": 4,
-    "ch10": 5,
+    "ch09": 5,
+    "ch10": 6,
     "ch11": 4,
     "ch12": 4,
     "ch13": 7,
     "ch14": 5,
     "ch15": 4,
-    "ch16": 7,
+    "ch16": 11,
 }
 
 
@@ -255,22 +267,23 @@ README_ROW_COMMANDS = {
     ],
     "ch10": [
         "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
-        "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
-        "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
-        "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
-        "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch08_traces.py",
+        "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --replay-max-batch 1 --prefix-cache",
+        "python bench/run_ch10_chunked.py --mode budget-combined --table-kind itl --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_itl_budget.json",
+        "python bench/run_ch10_chunked.py --mode budget-combined --table-kind ttft --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_ttft_long.json",
+        "python bench/run_ch10_chunked.py --mode prefix-chunked --trials 5 --trace bench/traces/ch10-long-shared.jsonl --utilization 0.6 --table-out ch10_prefix_chunked.json",
+        "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch10_scheduling_metrics.py tests/test_ch08_traces.py",
     ],
     "ch11": [
         "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
         "mie generate ... --temperature 1 --seed 0 --gamma 2,4,8 --stats",
-        "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1",
-        "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
+        "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main speedup --trials 5 --table-out ch11_speedup.json",
+        "pytest tests/test_ch11_distribution.py tests/test_ch11_engine_distribution.py tests/test_ch11_greedy.py",
     ],
     "ch12": [
         'mkdir -p "$HOME/.cache/huggingface" bench/traces',
         "docker run --rm --init -p 8000:8000 <2.5절의 사용자·환경·마운트 옵션> mie:ch12 uv run mie serve --http --host 0.0.0.0 --port 8000 --kv paged --prefix-cache --chunked-prefill",
         "curl -N http://localhost:8000/v1/generate -d '{\"prompt\": \"...\", \"max_tokens\": 32, \"stream\": true}'",
-        "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,continuous,paged,prefix,chunked",
+        "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked",
         "uv run pytest tests/test_ch12_flags.py tests/test_ch12_http_smoke.py",
     ],
     "ch13": [
@@ -299,6 +312,10 @@ README_ROW_COMMANDS = {
         "docker compose -f observe/compose.yml up --detach",
         "docker compose -f observe/compose.yml down",
         "pytest tests/test_ch16_loadgen.py",
+        "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl --trials 5 --table-out ch16_overhead.json",
+        "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json",
+        "python bench/run_ch16_saturation.py --trials 5 --table-out ch16_saturation.json",
+        "python bench/run_ch16_kv_pressure.py --trace bench/traces/ch08.jsonl --rates 1,2,4 --kv-budget 16MiB --trials 5 --table-out ch16_kv_pressure.json",
     ],
     "ch15": [
         "mie eval passkey --lengths ... --rope-scaling none\\|linear\\|yarn",
@@ -309,6 +326,7 @@ README_ROW_COMMANDS = {
     "ch09": [
         "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB",
         "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB",
+        "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv paged --block-size 4 --block-size 8 --block-size 16 --kv-budget 256MiB --step-latency --warmup 1 --repeat 3 --trials 5 --table-out ch09_step_latency.json",
         "mie kv-sim --scenario fork --samples 4",
         "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
     ],
@@ -408,20 +426,21 @@ README_ONLY = [
     'mkdir -p "$HOME/.cache/huggingface" bench/traces',
     "docker run --rm --init -p 8000:8000 <2.5절의 사용자·환경·마운트 옵션> mie:ch12 uv run mie serve --http --host 0.0.0.0 --port 8000 --kv paged --prefix-cache --chunked-prefill",
     "curl -N http://localhost:8000/v1/generate -d '{\"prompt\": \"...\", \"max_tokens\": 32, \"stream\": true}'",
-    "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,continuous,paged,prefix,chunked",
+    "uv run mie bench ablation --trace bench/traces/ch08.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked",
     "uv run pytest tests/test_ch12_flags.py tests/test_ch12_http_smoke.py",
     # ch10 표 행은 CI 4단계에 아직 넣지 않는다. 트레이스 파일을 쓰려면 bench/traces 마운트가
     # 필요하고 모델 재생은 태그 단계에서 따로 돌린다(CI 2단계 pytest가 두 시험 파일을 이미 돌린다).
     "mie trace make --seed 0 --shared-prefix-ratio 0.8 --n 64 --out bench/traces/ch10-prefix.jsonl",
-    "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --prefix-cache",
-    "mie trace make --seed 0 --long-prompt-ratio 0.1 --long-prompt-len 2048 --n 64 --out bench/traces/ch10-long.jsonl",
-    "mie serve --offline --trace bench/traces/ch10-long.jsonl --kv paged --chunked-prefill --token-budget 256",
-    "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch08_traces.py",
-    # ch11은 연재 원문 모델 키·실험 스크립트·시험 범위를 그대로 README에 둔다.
+    "mie serve --offline --trace bench/traces/ch10-prefix.jsonl --kv paged --replay-max-batch 1 --prefix-cache",
+    "python bench/run_ch10_chunked.py --mode budget-combined --table-kind itl --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_itl_budget.json",
+    "python bench/run_ch10_chunked.py --mode budget-combined --table-kind ttft --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_ttft_long.json",
+    "python bench/run_ch10_chunked.py --mode prefix-chunked --trials 5 --trace bench/traces/ch10-long-shared.jsonl --utilization 0.6 --table-out ch10_prefix_chunked.json",
+    "pytest tests/test_ch10_prefix.py tests/test_ch10_chunked.py tests/test_ch10_scheduling_metrics.py tests/test_ch08_traces.py",
+    # ch11은 CI와 다른 README 전용 측정·시험 명령을 둔다.
     "mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --temperature 0 --stats",
     "mie generate ... --temperature 1 --seed 0 --gamma 2,4,8 --stats",
-    "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1",
-    "pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py",
+    "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main speedup --trials 5 --table-out ch11_speedup.json",
+    "pytest tests/test_ch11_distribution.py tests/test_ch11_engine_distribution.py tests/test_ch11_greedy.py",
     # ch13은 CI 4단계에 아직 들어가지 않았다(실측 명령이 길고 CPU 시간이 크다).
     "mie quantize --scheme int8-rtn --group-size 128",
     "mie generate --weights int8 --timing",
@@ -452,8 +471,14 @@ README_ONLY = [
     "docker compose -f observe/compose.yml up --detach",
     "docker compose -f observe/compose.yml down",
     "pytest tests/test_ch16_loadgen.py",
+    "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl --trials 5 --table-out ch16_overhead.json",
+    "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json",
+    "python bench/run_ch16_saturation.py --trials 5 --table-out ch16_saturation.json",
+    "python bench/run_ch16_kv_pressure.py --trace bench/traces/ch08.jsonl --rates 1,2,4 --kv-budget 16MiB --trials 5 --table-out ch16_kv_pressure.json",
     # ch09 pytest는 CI 2단계 전체 pytest가 이미 돌린다.
     "pytest tests/test_ch09_allocator.py tests/test_ch09_paged_equivalence.py",
+    # ch09 단계 지연은 전체 CPU 재생이 길어 CI 4단계의 짧은 실습과 분리한다.
+    "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv paged --block-size 4 --block-size 8 --block-size 16 --kv-budget 256MiB --step-latency --warmup 1 --repeat 3 --trials 5 --table-out ch09_step_latency.json",
 ]
 CI_ONLY = [
     # README가 연재 원문 명령으로 바뀐 뒤에도 실제 ci.yml에 남은 기존 변형이다.
@@ -555,6 +580,18 @@ def test_readme_row_commands_are_pinned():
     """README 표 행별 실습 명령 목록(개수와 순서)이 기준과 같다. 한 줄의 삭제·추가도 잡는다(F81 R7)."""
     got = {ch: _commands(cells[2]) for ch, cells in _chapter_rows().items()}
     assert got == README_ROW_COMMANDS
+
+
+def test_ch10_recording_uses_combined_record_commands():
+    tape = (ROOT / "recordings" / "ch10-chunked-prefill.tape").read_text()
+
+    assert "--mode budget-combined --table-kind itl" in tape
+    assert "--mode budget-combined --table-kind ttft" in tape
+    assert "--mode prefix-chunked" in tape
+    assert "ch10-long-mixed.jsonl" in tape
+    assert "ch10-long-shared.jsonl" in tape
+    assert "ch10-long.jsonl" not in tape
+    assert "EVIDENCE_TABLE_DIR=recordings/out" in tape
 
 
 def test_ci_step4_commands_are_pinned():

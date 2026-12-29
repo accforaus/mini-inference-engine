@@ -2,6 +2,7 @@
 
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -452,3 +453,33 @@ def test_cli_serve_offline_prints_logs_and_summary(monkeypatch, capsys, tmp_path
     # 마지막 줄은 요약 JSON이다.
     last = json.loads([ln for ln in out.splitlines() if ln.strip()][-1])
     assert last["n"] == 2
+
+
+def test_little_law_table_uses_scalar_cells():
+    from bench import run_ch08_serving as module
+
+    def make_table(rows):
+        results = {
+            scheduler: {"requests": [dict(row) for row in rows]}
+            for scheduler in ("static", "continuous")
+        }
+        args = SimpleNamespace(observation_start=0.0, observation_end=4.0)
+        return module._little_law_table(results, args)
+
+    holding = make_table([
+        {"id": 10, "arrival": 0.0, "finish": 2.0},
+        {"id": 11, "arrival": 1.0, "finish": 3.0},
+    ])
+    clipped = make_table([
+        {"id": 20, "arrival": 0.0, "finish": 2.0},
+        {"id": 21, "arrival": 1.0, "finish": None},
+    ])
+    names = [column["name"] for column in holding["columns"]]
+
+    for table, expected_holds, expected_ids in (
+        (holding, [1, 1], ["[]", "[]"]),
+        (clipped, [0, 0], ["[21]", "[21]"]),
+    ):
+        assert [row[names.index("law_holds")] for row in table["rows"]] == expected_holds
+        assert all(type(row[names.index("law_holds")]) is int for row in table["rows"])
+        assert [row[names.index("trailing_request_ids")] for row in table["rows"]] == expected_ids

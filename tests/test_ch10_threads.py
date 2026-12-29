@@ -52,7 +52,7 @@ def _prefix_args():
 
 
 def _prefix_result():
-    return SimpleNamespace(hit_blocks=1, prompt_len=16, ttft_s=0.1)
+    return SimpleNamespace(hit_blocks=1, prompt_len=16, ttft_s=0.1, prefill_s=0.1)
 
 
 @pytest.mark.parametrize("function_name", ["_hit_rate", "_ttft_sweep"])
@@ -80,8 +80,12 @@ def _chunked_args():
 
 def _chunked_results():
     return [
-        SimpleNamespace(long=True, ttft_s=0.1, itl_s=[]),
-        SimpleNamespace(long=False, ttft_s=0.2, itl_s=[0.01]),
+        SimpleNamespace(
+            long=True, ttft_s=0.1, itl_s=[], prefill_tokens_between=[],
+        ),
+        SimpleNamespace(
+            long=False, ttft_s=0.2, itl_s=[0.01], prefill_tokens_between=[1],
+        ),
     ]
 
 
@@ -89,14 +93,13 @@ def _chunked_results():
     "function_name", ["_itl_budget_sweep", "_ttft_long_compare", "_compare"]
 )
 def test_chunked_measurements_use_common_thread_handling(
-        function_name, monkeypatch, capsys):
+        function_name, monkeypatch):
     calls = _thread_fakes(monkeypatch, chunked)
     monkeypatch.setattr(chunked, "_load_model", lambda args: (object(), object(), "fp32"))
-    monkeypatch.setattr(chunked, "_long_trace", lambda: object())
+    monkeypatch.setattr(chunked, "_long_trace", lambda *args, **kwargs: object())
     monkeypatch.setattr(paged, "serve_offline", lambda *args, **kwargs: _chunked_results())
 
-    assert getattr(chunked, function_name)(_chunked_args()) == 0
+    table = getattr(chunked, function_name)(_chunked_args())
 
-    printed = json.loads(capsys.readouterr().out)
     assert calls == [("pinned_threads", 2), ("thread_metadata", 2)]
-    assert printed["meta"] == {"requested_threads": 2, "torch_threads": 2}
+    assert table["meta"] == {"requested_threads": 2, "torch_threads": 2}

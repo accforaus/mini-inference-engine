@@ -50,7 +50,7 @@ def _done():
     return (_DATA + _DONE + "\n\n").encode()
 
 
-def _run(monkeypatch, chunks, *, end=10.0, arrival=0.0):
+def _run(monkeypatch, chunks, *, end=10.0, arrival=0.0, output_len=3):
     clock = _Clock()
     monkeypatch.setattr(compare.time, "monotonic", clock)
     monkeypatch.setattr(
@@ -58,7 +58,7 @@ def _run(monkeypatch, chunks, *, end=10.0, arrival=0.0):
         lambda *args, **kwargs: _Stream(chunks, clock, end),
     )
     return compare._request_completion(
-        "http://127.0.0.1", {"prompt_ids": [1], "output_len": 3},
+        "http://127.0.0.1", {"prompt_ids": [1], "output_len": output_len},
         "model", arrival,
     )
 
@@ -158,7 +158,7 @@ def test_single_token_with_later_choices_chunk_tpot_is_none(monkeypatch):
         (2.0, _event("A")),
         (5.0, _event("", "length", {"completion_tokens": 1})),
         (5.5, _done()),
-    ], end=6.0)
+    ], end=6.0, output_len=1)
 
     assert result["ttft_s"] == 2.0
     assert result["tpot_s"] is None

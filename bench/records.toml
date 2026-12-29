@@ -558,43 +558,52 @@ note = "계산. 공통 앞부분 비율별 기대 적중률 floor(shared/k)·k/p
 
 [[record]]
 id = "ch10-hit-rate-cpu"
-kind = "measured"
+kind = "computed"
 command = "python bench/run_ch10_prefix.py --mode hit-rate"
 unit = "ratio"
 columns = []
-note = "실측(CPU). prefix cache를 켠 서빙에서 요청별 적중 블록 수로 잰 실제 적중률(스칼라)."
+note = "계산(CPU). 요청별 적중 블록 수와 프롬프트 토큰 수로 계산한다. 첫 요청의 빗나감을 포함하며, 같은 프롬프트 n개가 순차적으로 처리되고 이후 요청의 적중률이 r이면 (n−1)/n · r와 같다. 측정 시간은 값에 사용하지 않는다."
 
 [[record]]
 id = "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch10_prefix.py --mode ttft-sweep --trials 5 --table-out ch10_ttft_vs_prefix.json"
 unit = "s"
-columns = ["shared_prefix_ratio", "ttft_p50_s", "ttft_p95_s"]
-note = "실측(CPU). 공통 앞부분 비율을 바꿔 가며 TTFT 분위수를 낸다(prefix cache 켬)."
+columns = ["shared_prefix_ratio", "prefix_cache", "ttft_p50_s", "ttft_p95_s", "prefill_p50_s", "prefill_p95_s", "hit_token_ratio"]
+note = "실측(CPU). 같은 트레이스에서 prefix cache 끔/켬 행을 각 공통 앞부분 비율에 더한다. 두 조건 모두 max_batch=1의 같은 엔진 경로와 도착 순서를 쓰고 캐시 사용 여부만 바꾼다. prefill은 해시·조회 전 첫 실행 시작부터 첫 토큰까지이며 prefill_s가 없으면 TTFT로 대체하지 않는다. 요청별 prefill p50·p95와 적중 토큰 비율을 출력하고, 준비 실행 1회를 버리며 회차마다 조건 순서를 바꾼다."
 
 [[record]]
 id = "ch10-itl-p95-chunked-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch10_chunked.py --mode itl-budget-sweep --budgets 128,256,512 --table-out ch10_itl_budget.json"
+command = "python bench/run_ch10_chunked.py --mode budget-combined --table-kind itl --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_itl_budget.json"
 unit = "s"
-columns = ["token_budget", "itl_p95_s"]
-note = "실측(CPU). 토큰 예산별 다른 요청의 p95 ITL을 낸다(긴 프롬프트가 섞인 트레이스)."
+columns = ["token_budget", "itl_p50_s", "itl_p95_s", "itl_p99_s", "itl_max_s", "prefill_tokens_between_p50", "prefill_tokens_between_p95", "prefill_tokens_between_max", "n_long", "n_itl"]
+note = "실측(CPU). budget-combined에서 무제한과 예산 512·256·64 행의 ITL p50·p95·p99·최댓값과 ITL 사이 prefill 토큰을 같은 재생 결과에서 만든다. 고정 입력은 n=64, long_prompt_ratio=0.5이며 실제 긴 프롬프트 32행이고 긴 프롬프트는 1024토큰이다. 기본 포아송 도착 평균 간격은 1이고 --utilization 0.6으로 첫 보정 한 번만 한다. 도착 배율과 도착 평균 간격을 meta에 남긴다. 회차마다 시작 조건을 한 칸씩 회전하고 준비 실행 1회를 버리며 실제 순서를 meta round_order에 남긴다. SmolLM2-135M 문맥 8192토큰과 Qwen3-8B 문맥 40960토큰 안에 1024+32토큰 입력이 들어간다. 예산 512·256·64는 각각 2·4·16 조각이 되어 prefill 분할 비교에 사용한다. n_long과 n_itl은 표본 수이다."
 
 [[record]]
 id = "ch10-ttft-long-chunked-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch10_chunked.py --mode ttft-long-compare --token-budget 256 --table-out ch10_ttft_long.json"
+command = "python bench/run_ch10_chunked.py --mode budget-combined --table-kind ttft --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_ttft_long.json"
 unit = "s"
-columns = ["chunked_prefill", "ttft_long_p50_s", "ttft_long_p95_s", "itl_p95_other_s"]
-note = "실측(CPU). chunked prefill 켜기·끄기로 긴 프롬프트 TTFT와 다른 요청 p95 ITL을 비교한다."
+columns = ["token_budget", "ttft_long_p50_s", "ttft_long_p95_s", "wait_long_p50_s", "wait_long_p95_s", "prefill_long_p50_s", "prefill_long_p95_s", "itl_p95_other_s", "prefill_tokens_between_p50", "prefill_tokens_between_p95", "prefill_tokens_between_max", "n_long", "n_itl"]
+note = "실측(CPU). budget-combined에서 무제한과 예산 512·256·64 행의 긴 프롬프트 TTFT, 대기·prefill 시간, 다른 요청 ITL을 같은 재생 결과에서 만든다. 고정 입력은 실제 긴 프롬프트 32행이며 긴 프롬프트는 1024토큰이다. 기본 포아송 도착 평균 간격은 1이고 --utilization 0.6으로 첫 보정 한 번만 한다. 도착 배율과 도착 평균 간격을 meta에 남긴다. 회차마다 시작 조건을 한 칸씩 회전하고 준비 실행 1회를 버리며 실제 순서를 meta round_order에 남긴다. SmolLM2-135M 문맥 8192토큰과 Qwen3-8B 문맥 40960토큰 안에 1024+32토큰 입력이 들어간다. 예산 512·256·64는 각각 2·4·16 조각이 되어 prefill 분할 비교에 사용한다. n_long과 n_itl은 표본 수이다."
 
 [[record]]
 id = "ch10-serving-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch10_chunked.py --mode compare --model qwen3-8b --dtype bf16 --device cuda --table-out ch10_gpu.json"
+command = "python bench/run_ch10_chunked.py --mode budget-combined --table-kind ttft --model qwen3-8b --dtype bf16 --device cuda --budgets 512,256,64 --trials 5 --trace bench/traces/ch10-long-mixed.jsonl --utilization 0.6 --table-out ch10_gpu.json"
 unit = "s"
-columns = ["config", "itl_p95_s", "ttft_long_p50_s", "ttft_long_p95_s"]
-note = "실측(GPU). 같은 실험을 GPU에서 chunked prefill 켜기·끄기로 비교한다."
+columns = ["token_budget", "ttft_long_p50_s", "ttft_long_p95_s", "wait_long_p50_s", "wait_long_p95_s", "prefill_long_p50_s", "prefill_long_p95_s", "itl_p95_other_s", "prefill_tokens_between_p50", "prefill_tokens_between_p95", "prefill_tokens_between_max", "n_long", "n_itl"]
+note = "실측(GPU). CPU ch10-ttft-long-chunked-smollm2-135m-cpu와 같은 열 계약을 사용한다. budget-combined에서 무제한과 예산 512·256·64 행의 긴 프롬프트 TTFT, 대기·prefill 시간, 다른 요청 ITL을 같은 재생 결과에서 만든다. 고정 입력은 실제 긴 프롬프트 32행이며 긴 프롬프트는 1024토큰이다. 기본 포아송 도착 평균 간격은 1이고 --utilization 0.6으로 첫 보정 한 번만 한다. 도착 배율과 도착 평균 간격을 meta에 남긴다. 회차마다 시작 조건을 한 칸씩 회전하고 준비 실행 1회를 버리며 실제 순서를 meta round_order에 남긴다. SmolLM2-135M 문맥 8192토큰과 Qwen3-8B 문맥 40960토큰 안에 1024+32토큰 입력이 들어간다. 예산 512·256·64는 각각 2·4·16 조각이 되어 prefill 분할 비교에 사용한다. n_long과 n_itl은 표본 수이다."
+
+[[record]]
+id = "ch10-prefix-chunked-combined-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch10_chunked.py --mode prefix-chunked --trials 5 --trace bench/traces/ch10-long-shared.jsonl --utilization 0.6 --table-out ch10_prefix_chunked.json"
+unit = "s"
+columns = ["config", "itl_p50_s", "itl_p95_s", "itl_p99_s", "itl_max_s", "ttft_long_p50_s", "ttft_long_p95_s", "hit_rate"]
+note = "실측(CPU). ch10-long-shared.jsonl에서 prefix cache 끔, prefix cache만, chunked만, 둘 다 네 조건을 비교한다. 현재 트레이스는 n=64, long_prompt_ratio=0.5, 긴 프롬프트 1024토큰, long_shared_prefix_tokens=512이며 긴 프롬프트의 앞 512토큰을 공유한다. 재생성 명령: `mie trace make --seed 0 --n 64 --prompt-tokens 128 --output-len 32 --shared-prefix-ratio 0.0 --long-prompt-ratio 0.5 --long-prompt-len 1024 --long-shared-prefix-tokens 512 --vocab-limit 4096 --arrival-mean-interval 1.0 --out bench/traces/ch10-long-shared.jsonl`. chunked 조건은 token_budget=256을 사용하고 다른 조건은 token_budget=None으로 둔다. 짧은 요청 ITL p50·p95·p99·최댓값, 긴 요청 TTFT p50·p95와 적중률을 출력한다. 도착은 무제한 재생으로 한 번 보정한다. 회차마다 시작 조건을 한 칸씩 회전하고 준비 실행 1회를 버리며 표 행 순서는 유지하고 실제 순서는 meta round_order에 남긴다."
+
 # --- ch11 (시리즈 문서 ch11 레코드 표, 티켓 F146) ---
 # 측정값 자체는 kb 글 티켓에서 채운다. 여기서는 명령이 돌고 결과 JSON이 나오는 것까지.
 # CPU 레코드는 스크립트 안에서 torch.set_num_threads(4)로 스레드 수를 고정한다.
@@ -602,50 +611,66 @@ note = "실측(GPU). 같은 실험을 GPU에서 chunked prefill 켜기·끄기�
 [[record]]
 id = "ch11-distribution-test-cpu"
 kind = "measured"
-command = "python bench/run_ch11_distribution.py"
+command = "python bench/run_ch11_distribution.py --table-out ch11_distribution_test_cpu.json"
 unit = "chi2"
-columns = ["chi2", "p_value"]
-note = "시험 기반 진입점. 수용-거절 결과 분포 = 대상 분포 카이제곱 검정(자유도 3, seed 고정). bench/run_ch11_distribution.py 래퍼가 pytest -s 실행을 감싸고 시험의 chi2 줄을 stdout 마지막 줄에 value로 낸다."
+columns = ["gamma", "chi2", "p_value", "df", "n", "min_expected"]
+note = "시험 기반 표 레코드. 엔진 전체 온도 1 결합 분포를 대상 분포와 카이제곱으로 비교한다(어휘 3, 출력 5토큰, 243 범주, df 242, γ 1,2,3 각 5,000회, seed 고정). 표 columns는 gamma, chi2, p_value, df, n, min_expected이며 min_expected는 범주별 최소 기대 횟수이고 5 이상을 단언한다. 래퍼가 pytest -s 출력을 전달하고 stdout 마지막 줄에 기존 value=chi2를 유지한다. 생성 길이 cap을 적용한다."
 
 [[record]]
 id = "ch11-acceptance-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main acceptance"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main acceptance --trials 5 --table-out ch11_acceptance.json"
 unit = "ratio"
-columns = ["gamma", "temperature", "acceptance"]
-note = "실측. γ·온도별 수용률(수용 토큰/제안 토큰). 초안 SmolLM2-135M, 대상 SmolLM2-360M."
+columns = ["gamma", "temperature", "acceptance", "acceptance_min", "acceptance_max", "tokens_per_verify", "tokens_per_verify_min", "tokens_per_verify_max", "tokens_per_s", "speedup", "speedup_min", "speedup_max", "decode_speedup", "decode_speedup_min", "decode_speedup_max", "expected_iid", "first_diff", "complete_tokens_per_verify", "p_hat", "complete_p_hat", "complete_rounds", "complete_tokens", "truncated_rounds", "eos_rounds", "reviewed_pos_1", "accepted_pos_1", "complete_reviewed_pos_1", "complete_accepted_pos_1", "reviewed_pos_2", "accepted_pos_2", "complete_reviewed_pos_2", "complete_accepted_pos_2", "reviewed_pos_3", "accepted_pos_3", "complete_reviewed_pos_3", "complete_accepted_pos_3", "reviewed_pos_4", "accepted_pos_4", "complete_reviewed_pos_4", "complete_accepted_pos_4", "reviewed_pos_5", "accepted_pos_5", "complete_reviewed_pos_5", "complete_accepted_pos_5", "reviewed_pos_6", "accepted_pos_6", "complete_reviewed_pos_6", "complete_accepted_pos_6", "reviewed_pos_7", "accepted_pos_7", "complete_reviewed_pos_7", "complete_accepted_pos_7", "reviewed_pos_8", "accepted_pos_8", "complete_reviewed_pos_8", "complete_accepted_pos_8", "base_tokens", "spec_tokens"]
+note = "실측. γ·온도별 acceptance = accepted / proposed(수용 토큰/제안 토큰)을 회차를 합친 개수로 구하고 acceptance_min/max를 남긴다. 온도 1은 회차 seed=회차 번호, 온도 0은 같은 seed를 반복한다. 위치별 reviewed/accepted 횟수와 조건부 p_j = accepted/reviewed도 표에 남긴다. EOS 를 무시하고 고정 길이로 생성한다. 초안 SmolLM2-135M, 대상 SmolLM2-360M."
 
 [[record]]
 id = "ch11-tokens-per-verify-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main tokens_per_verify"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main tokens_per_verify --trials 5 --table-out ch11_tokens_per_verify.json"
 unit = "token"
-columns = ["gamma", "temperature", "tokens_per_verify"]
-note = "실측. 검증당 생성 토큰 수. ch11-expected-tokens-model의 기대값과 대조한다(H2)."
+columns = ["gamma", "temperature", "acceptance", "acceptance_min", "acceptance_max", "tokens_per_verify", "tokens_per_verify_min", "tokens_per_verify_max", "tokens_per_s", "speedup", "speedup_min", "speedup_max", "decode_speedup", "decode_speedup_min", "decode_speedup_max", "expected_iid", "first_diff", "complete_tokens_per_verify", "p_hat", "complete_p_hat", "complete_rounds", "complete_tokens", "truncated_rounds", "eos_rounds", "reviewed_pos_1", "accepted_pos_1", "complete_reviewed_pos_1", "complete_accepted_pos_1", "reviewed_pos_2", "accepted_pos_2", "complete_reviewed_pos_2", "complete_accepted_pos_2", "reviewed_pos_3", "accepted_pos_3", "complete_reviewed_pos_3", "complete_accepted_pos_3", "reviewed_pos_4", "accepted_pos_4", "complete_reviewed_pos_4", "complete_accepted_pos_4", "reviewed_pos_5", "accepted_pos_5", "complete_reviewed_pos_5", "complete_accepted_pos_5", "reviewed_pos_6", "accepted_pos_6", "complete_reviewed_pos_6", "complete_accepted_pos_6", "reviewed_pos_7", "accepted_pos_7", "complete_reviewed_pos_7", "complete_accepted_pos_7", "reviewed_pos_8", "accepted_pos_8", "complete_reviewed_pos_8", "complete_accepted_pos_8", "base_tokens", "spec_tokens"]
+note = "실측. 검증당 생성 토큰 수는 prefill 첫 토큰을 뺀 N-1개를 라운드 수로 나누고, 추측이 0개인 마지막 라운드도 분모에 포함한다. 회차를 합친 개수를 사용하며 tokens_per_verify_min/max를 남긴다. complete_rounds와 그 complete_tokens_per_verify를 비교한다. expected_iid는 완결 라운드의 complete_p_hat을 i.i.d. 식에 넣은 예측이다. 완결·잘림은 라운드 시작 시점의 남은 길이가 γ+1 이상인지로 정한다. EOS 종료 라운드는 eos_rounds로 따로 세고 예측·비교에서 제외하며, EOS를 켠 실행의 예측 비교는 치우칠 수 있다. truncated_rounds도 제외한다. EOS 를 무시하고 고정 길이로 생성한다."
 
 [[record]]
 id = "ch11-expected-tokens-model"
 kind = "computed"
-command = "python bench/run_ch11_spec.py --expected --alpha 0.75 --gamma 4"
+command = "python bench/run_ch11_spec.py --expected --p-hat 0.75 --gamma 4"
 unit = "token"
 columns = []
-note = "계산. (1-α^(γ+1))/(1-α). command의 고정 --alpha 0.75 --gamma 4를 기준으로 하며, alpha 0.75는 예시 값이다(수용률 레코드의 측정값을 넣으면 그 값 기준). α=1이면 극한값 γ+1."
+note = "계산. (1-p_hat^(γ+1))/(1-p_hat). command의 고정 p_hat=0.75 --gamma 4를 기준으로 하며, p_hat=0.75는 예시 값이다(수용률 레코드의 전체 심사 대비 측정값을 넣으면 그 값 기준). p_hat=1이면 극한값 γ+1."
 
 [[record]]
 id = "ch11-speedup-smollm2-360m-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main speedup --trials 5"
+command = "python bench/run_ch11_spec.py --gammas 1,2,4,8 --temps 0,1 --json --main speedup --trials 5 --table-out ch11_speedup.json"
 unit = "ratio"
-columns = ["gamma", "temperature", "speedup"]
-note = "실측. tokens/s 비(투기적/대상 단독 기준선). CPU에서는 초안 비용 비 c가 커서 이득이 없거나 손해일 수 있다."
+columns = ["gamma", "temperature", "acceptance", "acceptance_min", "acceptance_max", "tokens_per_verify", "tokens_per_verify_min", "tokens_per_verify_max", "tokens_per_s", "speedup", "speedup_min", "speedup_max", "decode_speedup", "decode_speedup_min", "decode_speedup_max", "expected_iid", "first_diff", "complete_tokens_per_verify", "p_hat", "complete_p_hat", "complete_rounds", "complete_tokens", "truncated_rounds", "eos_rounds", "reviewed_pos_1", "accepted_pos_1", "complete_reviewed_pos_1", "complete_accepted_pos_1", "reviewed_pos_2", "accepted_pos_2", "complete_reviewed_pos_2", "complete_accepted_pos_2", "reviewed_pos_3", "accepted_pos_3", "complete_reviewed_pos_3", "complete_accepted_pos_3", "reviewed_pos_4", "accepted_pos_4", "complete_reviewed_pos_4", "complete_accepted_pos_4", "reviewed_pos_5", "accepted_pos_5", "complete_reviewed_pos_5", "complete_accepted_pos_5", "reviewed_pos_6", "accepted_pos_6", "complete_reviewed_pos_6", "complete_accepted_pos_6", "reviewed_pos_7", "accepted_pos_7", "complete_reviewed_pos_7", "complete_accepted_pos_7", "reviewed_pos_8", "accepted_pos_8", "complete_reviewed_pos_8", "complete_accepted_pos_8", "base_tokens", "spec_tokens"]
+note = "실측. speedup은 (prompt, trial)로 짝지은 tokens/s 비의 중앙값이고 speedup_min/max를 함께 남긴다. decode_speedup은 (prompt, trial) 짝의 decode tokens/s 비의 중앙값이고 decode_speedup_min/max를 함께 남기며 acceptance_min/max·tokens_per_verify_min/max도 표에 둔다. γ·온도 조합마다 첫 프롬프트·첫 회차에 준비 실행 1쌍(기준·투기적 디코딩 각 1회)을 버리고, warmup 표본은 측정 표에 포함하지 않으며, 기준·투기적 디코딩을 프롬프트와 회차에 따라 교대(order=alternating_by_prompt_trial)한다. prefill 경계는 모델 prefill 순전파와 첫 토큰 고르기까지이며, 투기 쪽에는 초안 모델 prefill도 포함한다. 온도 0의 first_diff는 대상 단독 토큰열과의 0부터 시작하는 첫 차이이고 같은 열이면 null이며 bf16 차이를 오류로 처리하지 않는다. EOS 를 무시하고 고정 길이로 생성한다. 기준과 투기 모두 첫 토큰을 뺀 N-1개다. CPU에서는 초안 비용 비 c가 커서 이득이 없거나 손해일 수 있다."
 
 [[record]]
 id = "ch11-speedup-vs-batch-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch11_spec.py --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --device cuda --dtype bf16 --gammas 4 --temps 0 --json --trials 5 --main speedup"
+command = "python bench/run_ch11_spec.py --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --device cuda --dtype bf16 --gammas 4 --temps 0 --json --trials 5 --main speedup --table-out ch11_speedup_batch1.json"
 unit = "ratio"
-columns = ["gamma", "temperature", "speedup"]
-note = "실측(GPU). 배치 1의 속도 향상. 배치별 비교(H3)는 배치 투기적 디코딩이 필요해 lab 범위 밖이다(보고서 질문 참조)."
+columns = ["gamma", "temperature", "acceptance", "acceptance_min", "acceptance_max", "tokens_per_verify", "tokens_per_verify_min", "tokens_per_verify_max", "tokens_per_s", "speedup", "speedup_min", "speedup_max", "decode_speedup", "decode_speedup_min", "decode_speedup_max", "expected_iid", "first_diff", "complete_tokens_per_verify", "p_hat", "complete_p_hat", "complete_rounds", "complete_tokens", "truncated_rounds", "eos_rounds", "reviewed_pos_1", "accepted_pos_1", "complete_reviewed_pos_1", "complete_accepted_pos_1", "reviewed_pos_2", "accepted_pos_2", "complete_reviewed_pos_2", "complete_accepted_pos_2", "reviewed_pos_3", "accepted_pos_3", "complete_reviewed_pos_3", "complete_accepted_pos_3", "reviewed_pos_4", "accepted_pos_4", "complete_reviewed_pos_4", "complete_accepted_pos_4", "base_tokens", "spec_tokens"]
+note = "실측(GPU). 배치 1의 speedup과 decode_speedup이다. decode_speedup은 (prompt, trial) 짝의 decode tokens/s 비의 중앙값이고 decode_speedup_min/max를 남긴다. 배치별 H3은 외부 엔진 레코드로 재측정할 값이며, lab 배치 투기적 디코딩은 범위 밖이다. EOS 를 무시하고 고정 길이로 생성한다. 기준과 투기 모두 첫 토큰을 뺀 N-1개다. 온도 0의 first_diff는 대상 단독 토큰열과의 0부터 시작하는 첫 차이이며 같은 열이면 null이고 bf16 차이를 오류로 처리하지 않는다. 값은 재측정 때 채운다."
+
+[[record]]
+id = "ch11-cost-ratio-smollm2-360m-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch11_cost.py --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --gamma 4 --device cpu --dtype fp32 --repeat 10 --json --table-out ch11_cost_ratio_smollm2_360m_135m_cpu.json"
+unit = "ns"
+columns = ["context", "target", "tokens", "median_ns", "n", "ratio"]
+note = "실측(CPU). 문맥 길이 32와 256의 cache-full(캐시가 찬 상태)에서 1토큰 decode와 verify(γ+1토큰 한 번)를 대상으로 draft_decode/target_decode 및 verify/target_decode 비를 잰다. median_ns는 ns, ratio는 무차원이다. 회차마다 target_decode·draft_decode·verify 순서를 순환(rotate)하고 context 열을 추가한다. warmup 1회를 실행하지만 표에는 포함하지 않는다."
+
+[[record]]
+id = "ch11-cost-ratio-qwen3-8b-06b-gpu"
+kind = "measured"
+command = "python bench/run_ch11_cost.py --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --device cuda --dtype bf16 --repeat 10 --json --table-out ch11_cost_ratio_qwen3_8b_06b_gpu.json"
+unit = "ns"
+columns = ["context", "target", "tokens", "median_ns", "n", "ratio"]
+note = "실측(GPU). 문맥 길이 32와 256의 cache-full(캐시가 찬 상태)에서 1토큰 decode와 verify(γ+1토큰 한 번)를 대상으로 draft_decode/target_decode 및 verify/target_decode 비를 잰다. median_ns는 ns, ratio는 무차원이다. 회차마다 target_decode·draft_decode·verify 순서를 순환(rotate)하고 context 열을 추가한다. warmup 1회를 실행하지만 표에는 포함하지 않는다."
 
 # --- ch13 (양자화) ---
 
@@ -662,8 +687,8 @@ id = "ch13-ppl-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch13_quant.py --mode ppl --weights fp32,bf16,int8 --table-out ppl.json"
 unit = "ppl"
-columns = ["weights", "kv_dtype", "ppl"]
-note = "실측. 고정 평가 문장의 퍼플렉서티. kv_dtype은 full이다. CPU 스레드 4."
+columns = ["weights", "kv_dtype", "ppl", "n_tokens"]
+note = "실측. mie/data/eval.txt의 고정 평가 문장의 퍼플렉서티. kv_dtype은 full이며 첫 토큰 prefill 후 나머지 토큰을 decode_step으로 처리한다. CPU 스레드 4."
 
 [[record]]
 id = "ch13-greedy-agree-int8-smollm2-135m-cpu"
@@ -674,107 +699,123 @@ columns = []
 note = "실측. 스칼라(무차원). fp32 기준 판과 int8 판의 greedy 토큰 일치율. CPU 스레드 4."
 
 [[record]]
+id = "ch13-activation-outliers-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch13_quant.py --mode activation-outliers --weights fp32 --table-out activation_outliers.json"
+unit = "activation"
+columns = ["layer", "max_abs", "median_abs", "outlier_feature_dims", "n_tokens"]
+note = "실측. ppl과 같은 고정 평가 문장 mie/data/eval.txt(EVAL_TEXT)를 fp32 가중치로 한 번 순전파한다. LLM.int8() PDF 6~7쪽 §4.1의 α≥6.0, 같은 특징 차원이 25% 이상 층과 6% 이상 토큰에 나타나는 조건을 적용한다. 층별로 q/k/v 입력·output projection 입력·FFN expansion 입력을 합쳐 분석하며 attention function과 FFN contraction 입력은 제외한다. 이상치 특징이 없어도 최댓값·중앙값과 개수가 0인 행을 남긴다. CPU 스레드 4."
+
+[[record]]
 id = "ch13-decode-step-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch13_quant.py --mode decode-step --weights fp32,bf16,int8 --max-new-tokens 64 --warmup 3 --repeat 10 --trials 5 --table-out decode_step.json"
 unit = "ms"
-columns = ["position", "mode", "n", "median", "p95"]
-note = "실측. 가중치 방식별 캐시 없는 생성 단계 지연. mode는 가중치 방식이다. CPU 스레드 4."
+columns = ["position", "mode", "n", "median", "trial_min", "trial_max"]
+note = "실측. 가중치 방식별 캐시 없는 생성 단계 지연. mode는 가중치 방식이다. 5회 차를 한 프로세스에서 차례로 실행하고, 회차당 10회 반복해 회차별 중앙값의 중앙값과 최소·최댓값을 낸다. 가중치 방식의 측정 순서는 회차마다 바꾼다. CPU 스레드 4."
 
 [[record]]
 id = "ch13-kv-bytes-int8-smollm2-135m-model"
 kind = "computed"
-command = "mie kv-bytes --config tests/fixtures/configs/smollm2-135m/config.json --seq-list \"16,32,48,64\" --batch 1 --dtype int8 --table-out kv_bytes_int8.json"
+command = "mie kv-bytes --config tests/fixtures/configs/smollm2-135m/config.json --seq-list \"16,32,48,64\" --batch 1 --dtype int8 --kv-group-size 32 --table-out kv_bytes_int8.json"
 unit = "B"
-columns = ["seq", "bytes"]
-note = "KV dtype별 캐시 바이트 공식. int8은 원소당 1바이트다."
+columns = ["seq", "k_code_bytes", "k_scale_bytes", "k_residual_bytes", "v_code_bytes", "v_scale_bytes", "bytes", "bf16_bytes", "per_element_bytes"]
+note = "G=32로 완료한 K 묶음은 채널별 스케일 하나를 쓰고, 잔여 K 토큰은 compute dtype(fp32) 버퍼에 둔다. V는 토큰별 스케일이다. 코드·스케일·잔여 버퍼·합계와 같은 길이의 bf16 및 원소당 1바이트 비교값을 낸다."
 
 [[record]]
 id = "ch13-kv-int8-logits-maxabs-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch13_quant.py --mode logits-maxabs-kv --weights fp32 --kv-dtype int8 --max-new-tokens 64 --json"
+command = "python bench/run_ch13_quant.py --mode logits-maxabs-kv --weights fp32 --kv-dtype int8 --kv-group-size 32 --max-new-tokens 64 --json"
 unit = "logit"
 columns = []
-note = "실측. 스칼라. full KV와 KV int8의 teacher forcing 로짓 최대 절대 오차. K는 채널 축, V는 토큰 축. CPU 스레드 4."
+note = "실측. 스칼라. full KV와 KV int8의 teacher forcing 로짓 최대 절대 오차. 프롬프트는 prefill하고 생성 토큰은 하나씩 decode_step으로 넣는다. K는 G=32 토큰 묶음의 채널별 스케일, V는 토큰별 스케일이다. CPU 스레드 4."
 
 [[record]]
 id = "ch13-ppl-kv-int8-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch13_quant.py --mode ppl --weights fp32 --kv-dtype int8 --table-out ppl_kv_int8.json"
+command = "python bench/run_ch13_quant.py --mode ppl --weights fp32 --kv-dtype int8 --kv-group-size 32 --table-out ppl_kv_int8.json"
 unit = "ppl"
-columns = ["weights", "kv_dtype", "ppl"]
-note = "실측. KV dtype별 퍼플렉서티(full과 int8 행). CPU 스레드 4."
+columns = ["weights", "kv_dtype", "ppl", "n_tokens", "k_quantized_tokens"]
+note = "실측. KV dtype별 퍼플렉서티(full과 int8 행). 두 행 모두 첫 토큰을 prefill한 뒤 나머지 토큰을 하나씩 decode_step으로 넣는다. int8은 K가 G=32 토큰 묶음의 채널별 스케일이고 잔여 토큰은 fp32 버퍼에 둔다. 완성된 K 묶음이 0개이면 측정을 오류로 끝낸다. CPU 스레드 4."
 
 [[record]]
 id = "ch13-plan-kv-int8-qwen3-8b-24gib-model"
 kind = "computed"
-command = "mie plan --config tests/fixtures/configs/qwen3-8b/config.json --budget 24GiB --util 0.9 --dtype bf16 --kv-dtype int8 --config-only --table-out plan.json"
+command = "mie plan --config tests/fixtures/configs/qwen3-8b/config.json --budget 24GiB --util 0.9 --dtype bf16 --kv-dtype int8 --kv-group-size 32 --compute-dtype bf16 --config-only --table-out plan.json"
 unit = "token"
-columns = ["kv_dtype", "weights_dtype", "budget_gib", "util", "weight_bytes", "activation_assumed", "overhead_assumed", "available_bytes", "per_token_bytes", "max_context", "max_concurrent_requests"]
-note = "24 GiB 예산에서 가중치·활성값·런타임 오버헤드 512 MiB(가정값)를 뺀 나머지로 문맥과 동시 요청 수를 계산한다. 활성값과 오버헤드는 가정값이며 실제 GPU 측정이 아니다."
+columns = ["kv_dtype", "weights_dtype", "budget_gib", "util", "weight_bytes", "activation_assumed", "overhead_assumed", "available_bytes", "per_token_bytes", "max_context", "kv_bytes_at_max_context", "bf16_bytes_at_max_context", "per_element_bytes_at_max_context", "max_concurrent_requests"]
+note = "24 GiB 예산에서 가중치·활성값·런타임 오버헤드 512 MiB(가정값)를 뺀 나머지로 G=32 실제 저장 식의 최대 문맥을 정수 탐색한다. K 잔여 버퍼는 --compute-dtype bf16을 사용하고 생성 경로의 bf16 캐시와 같은 dtype이다. 동시 요청 수는 최대 문맥 길이의 별도 캐시 기준이다. per_token_bytes와 per_element_bytes_at_max_context는 원소당 1바이트 비교값이다. 활성값과 오버헤드는 가정값이며 실제 GPU 측정이 아니다."
 
 # --- ch14 (시리즈 문서 ch14 레코드 표) ---
 
 [[record]]
 id = "ch14-regex-valid-rate-smollm2-135m-cpu"
 kind = "measured"
-command = "python bench/run_ch14_structured.py --valid-rate --regex \"[0-9]+\" --samples 8 --json"
+command = "python bench/run_ch14_structured.py --valid-rate --regex \"[0-9]+\" --prompts 8 --seeds 5 --json"
 unit = "ratio"
-columns = ["constraint", "valid_rate", "n_samples"]
-note = "정규식 제약 유무별 형식 일치율(H1). 형식 검증은 FSM으로 데코드된 글자열을 글자 단위로 옮겨 수락 여부로 판정한다(re 모듈을 쓰지 않는다). 스레드 4 고정, seed 0, temperature 0."
+columns = ["pattern", "constraint", "n_prompts", "n_seeds", "n_samples", "n_matched_eos", "n_matched_at_limit", "valid_rate", "n_length_limited"]
+note = "정규식 제약 유무별 형식 일치율(H1). 서로 다른 숫자 요청 프롬프트 8개 × 시드 5개(표본 40개)를 temperature 1.0과 최대 64 토큰으로 뽑고, 같은 (프롬프트, 시드) 쌍을 제약 유무 양쪽에 같은 순서로 적용한다. 형식 검증은 EOS 앞의 데코드된 글자열을 앞뒤 공백을 지우지 않고 FSM으로 옮겨 판정한다. valid_rate는 n_matched_eos/n_samples이며, 길이 한도 일치는 n_matched_at_limit로 따로 센다. 스레드 4 고정."
 
 [[record]]
 id = "ch14-index-build-time-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch14_structured.py --index-build --json --main build_ms --trials 5"
 unit = "ms"
-columns = ["pattern", "n_states", "build_ms"]
-note = "패턴별 어휘 색인 구축 시간(H2). 구축은 전체 어휘(모델 토크나이저의 모든 토큰)에 대해 한 번이다. 기본 패턴: [0-9]+, [a-zA-Z_][a-zA-Z0-9_]*, (ab|cd)+."
+columns = ["pattern", "n_states", "vocab_size", "build_ms", "build_min_ms", "build_max_ms"]
+note = "패턴별 어휘 색인 구축 시간(H2). 구축은 전체 어휘(모델 토크나이저의 모든 토큰)에 대해 한 번이고, 패턴마다 내부 회차(기본 3) 동안 재어 표에 회차 중앙값·최솟값·최댓값을 낸다(F199 결정 3). build_ms는 회차 중앙값이고 등록 계약(--main build_ms)을 유지한다. n_states는 색인에 들어간 DFA 상태 수, vocab_size는 전체 디코드 어휘 크기다. 외부 반복은 등록 명령의 --trials 5가 맡는다. 기본 패턴: [0-9]+, [a-zA-Z_][a-zA-Z0-9_]*, (ab|cd)+."
 
 [[record]]
 id = "ch14-json-valid-rate-smollm2-135m-cpu"
 kind = "measured"
-command = "없음"
+command = "python bench/run_ch14_structured.py --json-valid-rate --prompts 8 --seeds 5 --json"
 unit = "ratio"
-columns = []
-note = "명령 없음. JSON 스키마 부분 집합을 정규식으로 바꾸는 변환 규칙의 출처를 확인한 뒤 측정한다(시리즈 문서 ch14 「확인하지 못한 것」)."
+columns = ["schema", "constraint", "n_prompts", "n_seeds", "n_samples", "n_matched_eos", "n_matched_at_limit", "valid_rate", "n_length_limited"]
+note = "JSON 스키마 요청별 유효율(F199 결정 6). 각 스키마는 제약 유무별 두 행으로 서로 다른 JSON 요청 프롬프트 8개 × 시드 5개 × temperature 1.0·최대 64 토큰 표본을 사용한다. 일치 판정은 EOS 앞의 텍스트에 대해 json.loads와 mie.schema.validate_instance를 차례로 통과한 경우만 센다. valid_rate는 n_matched_eos/n_samples이며 길이 한도 일치는 n_matched_at_limit로 따로 센다. stdout value는 모든 행의 n_matched_eos 합을 n_samples 합으로 나눈 값이다. 스레드 4 고정."
 
 [[record]]
 id = "ch14-tpot-overhead-smollm2-135m-cpu"
 kind = "measured"
-command = "mie bench structured --threads 4 --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --trials 5 --table-out structured_tpot.json"
+command = "mie bench structured --threads 4 --trace bench/traces/ch08.jsonl --limit 4 --max-new-tokens 32 --rounds 3 --trials 5 --table-out structured_tpot.json"
 unit = "ms"
-columns = ["constraint", "tpot_ms", "n_steps"]
-note = "제약 유무별 TPOT(H3). 트레이스 파일은 저장소 안 bench/traces/ch08.jsonl을 사용한다. 캐시 없는 생성, eos로 멈추지 않고 항상 max_new_tokens개, 단계 수는 limit × (max_new_tokens - 1). 중앙값은 표본이 최소 10개일 때만 유효하다."
+columns = ["constraint", "tpot_median_ms", "tpot_min_ms", "tpot_max_ms", "mask_median_ms", "mask_min_ms", "mask_max_ms", "n_steps"]
+note = "제약 유무별 TPOT(H3). 측정법(F199 결정 2): 요청마다 EOS를 제외한 제약 생성(그리디, 측정 밖)으로 고정 길이 참조 토큰열 하나를 만들고, 내부 회차(기본 3)마다 같은 토큰열을 양쪽에 강제 재생하며 회차마다 제약 유무 순서를 바꾼다(짝 회차는 unconstrained 먼저). tpot 열은 회차별 전 단계 시간의 중앙값을 회차에 대해 중앙값·최솟값·최댓값으로 내고, mask 열은 상태의 마스크 조회와 masked_fill 적용 구간만 잰다. 다음 상태로 옮기는 index.next_state 조회는 mask 열에 포함하지 않으며, 모델 forward는 tpot 열에만 포함한다. 차이의 부호를 미리 정하지 않는다. 무제약 측에는 마스크 단계가 없어 mask 열은 정의상 0.0이다. 트레이스 파일은 저장소 안 bench/traces/ch08.jsonl을 사용한다. 캐시 없는 고정 길이 재생이며 단계 수는 limit × (max_new_tokens - 1)이다. 중앙값은 표본이 최소 10개일 때만 유효하다."
 [[record]]
 id = "ch16-metrics-vs-log-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json"
 unit = "ms"
-columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads"]
-note = "실측. 히스토그램 보간으로 추정한 p95 TTFT(p95_ttft_ms_hist)와 오프라인 로그 p95(p95_ttft_ms_log)를 도착률 행마다 나란히 놓는다. 표는 단위가 섞여 있어 unit 열은 분위 열(ms)을 따른다."
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads"]
+note = "실측. 히스토그램 보간으로 추정한 p95 TTFT(p95_ttft_ms_hist)와 오프라인 로그 p95(p95_ttft_ms_log)를 도착률 행마다 나란히 놓는다. 도착률에 따라 볼 신호는 `queue_length_max`와 TTFT입니다. `errors`가 실패 요청 수이며 두 p95 열은 실패한 요청을 뺀 성공 요청만으로 계산합니다. 표는 단위가 섞여 있어 unit 열은 분위 열(ms)을 따른다."
 
 [[record]]
 id = "ch16-metrics-overhead-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl --trials 5 --table-out ch16_overhead.json"
 unit = "req/s"
-columns = ["n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms", "threads"]
-note = "실측. 명령이 로컬 서버를 --metrics 끔·킴 순서로 두 번 띄우고 같은 트레이스를 각각 재생한다. 각 서버는 자기 PID로 정리하며 외부·운영 주소를 쓰지 않는다. thread_env는 표 셀 대신 sidecar meta에 기록한다."
+columns = ["metrics", "round", "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms", "threads", "delta_metric", "delta_pct_median", "delta_pct_min", "delta_pct_max", "sign_flipped"]
+note = "실측. 조건별 준비 실행 1회와 쌍별 off→on/on→off 회전을 사용한다. 각 쌍의 on−off 차이로 지표별 통계를 계산하고 14열 표를 만든다. 원 표본 results, warmups, pair_deltas, round_order와 server_load는 sidecar meta에 남긴다. 표는 단위가 섞여 있어 unit 열은 처리량(req/s)을 따른다."
 
 [[record]]
 id = "ch16-saturation-sweep-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch16_saturation.py --trials 5 --table-out ch16_saturation.json"
 unit = "ms"
-columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "kv_cache_usage_max", "num_preemptions", "queue_length_max", "threads"]
-note = "실측. 도착률 스윕의 포화 신호 열(kv_cache_usage_max, num_preemptions, queue_length_max)이 도착률에 따라 어떻게 변하는지 본다. 임계값은 이 표의 결과로만 말한다."
+columns = ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads"]
+note = "실측. 도착률 스윕에서 대기열과 TTFT를 본다. 도착률에 따라 볼 신호는 `queue_length_max`와 TTFT입니다. `errors`가 실패 요청 수이며 두 p95 열은 실패한 요청을 뺀 성공 요청만으로 계산합니다. 임계값은 이 표의 결과로만 말한다. 표는 단위가 섞여 있어 unit 열은 분위 열(ms)을 따른다."
+
+[[record]]
+id = "ch16-kv-pressure-smollm2-135m-cpu"
+kind = "measured"
+command = "python bench/run_ch16_kv_pressure.py --trace bench/traces/ch08.jsonl --rates 1,2,4 --kv-budget 16MiB --trials 5 --table-out ch16_kv_pressure.json"
+unit = "ms"
+columns = ["rate", "kv_budget", "n", "completed", "errors", "block_usage_max", "queue_length_max", "preemptions", "recomputed_tokens", "p95_ttft_ms", "threads"]
+note = "실측. 모든 도착률 행에 같은 kv_budget을 적용한다. block_usage_max는 관찰 시점마다 len(usage())/num_blocks를 계산한 최댓값이며 공유 블록을 refcount로 합산하지 않는다. --trials 5의 회차 중앙값을 내고 sidecar meta에 회차별 원 값과 p95 null 사유를 남긴다. 표는 단위가 섞여 있어 unit 열은 p95 TTFT(ms)을 따른다."
 # --- ch15 (긴 문맥) ---
 
 [[record]]
 id = "ch15-rope-wavelength-smollm2-135m-model"
 kind = "computed"
-command = "python bench/run_ch15_longctx.py rope --json"
+command = "python bench/run_ch15_longctx.py rope --json --table-out rope_wavelength.json"
 unit = "token"
 columns = ["dimension", "wavelength"]
 note = "차원별 회전 한 주기를 계산한다. SmolLM2 fixture config의 head_dim과 rope_theta를 사용한다."
@@ -782,15 +823,15 @@ note = "차원별 회전 한 주기를 계산한다. SmolLM2 fixture config의 h
 [[record]]
 id = "ch15-passkey-smollm2-135m-cpu"
 kind = "measured"
-command = "mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --json"
+command = "mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none,linear,yarn --kv-policy full --cases 2 --original-context 32 --table-out passkey.json --json"
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
-note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 full/none은 length 64·128·256 모두 accuracy=1.0(2/2)이고, full/linear과 full/yarn은 length 64·128 모두 accuracy=0.0(0/2)이다. 64·128 재측정은 cases=2, original-context=32로 했고, length 256 full/none은 별도 명령으로 같은 값을 확인했다. yarn은 전체 YaRN 알고리즘을 재현하지 않는 개관용 제곱근 스케일이다. 증거는 ~/tmp/kb-F154-fix1/passkey-record.json과 passkey-256.json이다."
+note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 full/none은 length 64·128·256 모두 accuracy=1.0(2/2)이고, full/linear과 full/yarn은 length 64·128 모두 accuracy=0.0(0/2)이다. 64·128 재측정은 cases=2, original-context=32로 했고, length 256 full/none은 별도 명령으로 같은 값을 확인했다. yarn은 전체 YaRN 알고리즘을 재현하지 않는 개관용 제곱근 스케일이다."
 
 [[record]]
 id = "ch15-ppl-vs-length-smollm2-135m-cpu"
 kind = "measured"
-command = "mie eval ppl --threads 4 --lengths 32,64 --kv-policy full,window,sink-window --window 16 --sinks 2 --json"
+command = "mie eval ppl --threads 4 --lengths 32,64 --kv-policy full,window,sink-window --window 16 --sinks 2 --table-out ppl_vs_length.json --json"
 unit = "ppl"
 columns = ["length", "policy", "ppl"]
 note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책별로 실측한다."
@@ -798,7 +839,7 @@ note = "새로 작성한 합성 토큰열의 teacher-forced perplexity를 정책
 [[record]]
 id = "ch15-kv-bytes-policy-smollm2-135m-cpu"
 kind = "measured"
-command = "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --json"
+command = "mie generate --threads 4 --kv-policy full,window,sink-window --window 16 --sinks 2 --max-new-tokens 63 --table-out kv_bytes_policy.json --json"
 unit = "B"
 columns = ["policy", "seq_len", "remaining_tokens", "remaining_blocks", "nbytes"]
 note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실측한다. seq_len=64가 window=16보다 커서 축출을 확인한다."
@@ -806,68 +847,76 @@ note = "정책별 생성 후 캐시에 남은 토큰·블록·바이트를 실�
 [[record]]
 id = "ch15-passkey-policy-smollm2-135m-cpu"
 kind = "measured"
-command = "mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none --kv-policy full,window,sink-window --window 16 --sinks 2 --cases 2 --original-context 32 --json"
+command = "mie eval passkey --threads 4 --lengths 64,128 --rope-scaling none --kv-policy full,window,sink-window --window 16 --sinks 2 --cases 2 --original-context 32 --table-out passkey_policy.json --json"
 unit = "accuracy"
 columns = ["length", "rope_scaling", "policy", "accuracy", "correct", "total"]
-note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 length 64·128에서 full/none은 accuracy=1.0(2/2)이고 window·sink-window는 accuracy=0.0(0/2)이다. 재측정 조건은 cases=2, original-context=32, window=16, sinks=2다. 길이 256의 window·sink-window accuracy는 측정하지 않았다. 증거는 ~/tmp/kb-F154-fix1/passkey-policy-record.json이다."
+note = "생성된 첫 100토큰에서 첫 정수를 정답과 비교한다. Figure 3a 형식으로 다시 측정한 결과 length 64·128에서 full/none은 accuracy=1.0(2/2)이고 window·sink-window는 accuracy=0.0(0/2)이다. 재측정 조건은 cases=2, original-context=32, window=16, sinks=2다. 길이 256의 window·sink-window accuracy는 측정하지 않았다."
 
 # --- ch09 (series 01 문서 ch09 레코드 표) ---
 
 [[record]]
 id = "ch09-waste-contig-vs-paged-model"
 kind = "computed"
-command = "mie kv-sim --scenario waste --samples 4 --lengths 4,8,12 --max-length 16 --current-length 4 --block-size 4 --table-out ch09_waste_model.json"
+command = "mie kv-sim --scenario waste --samples 1 --lengths 6,9,5 --max-length 16 --current-length 4 --block-size 4 --block-size 8 --block-size 16 --table-out ch09_waste_model.json"
 unit = "token"
-columns = ["samples", "length", "max_length", "current_length", "reserved", "internal", "external", "paged_internal"]
-note = "계산. --lengths로 길이 분포를 나누어 각 길이에 samples개를 반복한 reserved·internal·external과 paged 마지막 블록 내부 빈칸을 낸다. 각 행은 그 길이의 집계값이다."
+columns = ["block_size", "samples", "length", "max_length", "current_length", "reserved", "internal", "external", "paged_internal", "n"]
+note = "계산. 길이 6·9·5를 samples 1회씩, 블록 크기 4·8·16으로 계산한다. 각 길이의 n=1이며 reserved·internal·external과 paged 마지막 블록 내부 빈칸을 낸다. 다중 블록 크기 행은 block_size와 n을 추가하고 기존 10열 형식을 유지한다."
 
 [[record]]
 id = "ch09-max-concurrency-smollm2-135m-cpu"
 kind = "measured"
-command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv-budget 256MiB --step-cost-ns 1000000 --trials 5 --table-out ch09_max_concurrency.json"
+command = "mie serve --offline --trace bench/traces/ch09-burst.jsonl --kv contiguous --kv paged --slot-tokens 384 --block-size 16 --kv-budget 70778880B --max-batch 32 --admission final --dtype fp32 --device cpu --step-cost-ns 1000000 --trials 5 --table-out ch09_max_concurrency.json"
 unit = "request"
-columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
-note = "실측(CPU) 진입점. 연속 할당에서 같은 KV 예산의 최대 동시 요청 수를 요약 표로 낸다. paged 비교는 README의 paged 명령으로 같은 예산에서 반복한다."
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch", "preemptions", "recomputed_tokens", "reserved_avg", "reserved_max", "internal_avg", "internal_max", "external", "paged_internal_avg", "paged_internal_max", "kv"]
+note = "CPU에서 ch09-burst 트레이스 32개를 같은 KV 예산 70778880B와 max_batch 32로 재생한다. 연속 행은 slot_tokens 384, paged 행은 block_size 16과 admission final을 쓰고 반복 --kv로 한 표에 비교한다. max_concurrency, blocked_by_budget, blocked_by_batch, preemptions, recomputed_tokens와 시간 가중 낭비 열 및 external을 잰다. step-cost-ns 1000000으로 스케줄 형태를 고정하고 실측 시간과 분리한다."
 
 [[record]]
 id = "ch09-waste-vs-blocksize-cpu"
 kind = "measured"
-command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --step-cost-ns 1000000 --trials 5 --table-out ch09_waste_blocksize.json"
+command = "mie serve --offline --trace bench/traces/ch09-burst.jsonl --kv paged --block-size 4 --block-size 8 --block-size 16 --block-size 32 --kv-budget 70778880B --max-batch 32 --admission final --dtype fp32 --device cpu --step-cost-ns 1000000 --trials 5 --table-out ch09_waste_blocksize.json"
 unit = "token"
-columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
-note = "실측(CPU) 진입점. paged 블록 크기 16에서 낭비 분류를 요약 표로 낸다. 다른 블록 크기는 --block-size를 바꾼 같은 명령으로 반복해 측정한다."
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch", "preemptions", "recomputed_tokens", "reserved_avg", "reserved_max", "internal_avg", "internal_max", "external", "paged_internal_avg", "paged_internal_max", "block_size", "kv"]
+note = "CPU에서 같은 ch09-burst 트레이스와 KV 예산 70778880B, max_batch 32, admission final로 paged 블록 크기 4·8·16·32를 반복 --block-size로 재생한다. block_size 열에 블록 토큰 수를 기록하고, reserved_avg·reserved_max·internal_avg·internal_max·external·paged_internal_avg·paged_internal_max를 단계 현재 길이의 시간 가중값으로 잰다. blocked_by_budget과 blocked_by_batch도 함께 집계한다."
+
+[[record]]
+id = "ch09-preemption-count-smollm2-135m-cpu"
+kind = "measured"
+command = "mie serve --offline --trace bench/traces/ch09-burst.jsonl --kv paged --block-size 16 --kv-budget 70778880B --kv-budget 35389440B --kv-budget 17694720B --max-batch 32 --admission current --preempt-on-pressure --dtype fp32 --device cpu --step-cost-ns 1000000 --trials 5 --table-out ch09_preemption_count.json"
+unit = "token"
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch", "preemptions", "recomputed_tokens", "reserved_avg", "reserved_max", "internal_avg", "internal_max", "external", "paged_internal_avg", "paged_internal_max", "kv_budget", "kv"]
+note = "CPU에서 ch09-burst 트레이스 32개, paged block_size 16, max_batch 32, admission current과 preempt_on_pressure로 KV 예산 70778880B·35389440B·17694720B를 반복 --kv-budget로 비교한다. kv_budget 열은 바이트 단위로 기록하고, preemptions·recomputed_tokens·max_concurrency와 낭비 열을 잰다. 1/4 예산에서 가장 긴 요청이 입장하고 완료하는지도 확인한다."
 
 [[record]]
 id = "ch09-step-latency-vs-blocksize-smollm2-135m-cpu"
 kind = "measured"
-command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 4 --block-size 8 --block-size 16 --kv-budget 256MiB --step-latency --warmup 1 --repeat 3 --trials 5 --table-out ch09_step_latency.json"
+command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv contiguous --kv paged --block-size 4 --block-size 8 --block-size 16 --kv-budget 256MiB --step-latency --schedule-step-ms 100 --warmup 1 --repeat 3 --trials 5 --table-out ch09_step_latency.json"
 unit = "s"
-columns = ["block_size", "position", "n", "median", "max"]
-note = "실측(CPU). 반복된 --block-size로 paged 재생을 돌리고 생성 위치별 단계 지연을 표로 낸다. 한 iteration의 batch 지연을 활성 요청의 다음 생성 위치에 표본으로 기록하며, max는 표본이 적은 경우의 최댓값이다."
+columns = ["block_size", "position", "n", "trials", "median", "max", "kv"]
+note = "실측(CPU). 같은 trace·KV 예산·max_batch·admission final에서 연속 할당 1행과 paged 블록 4·8·16 3행을 짝지은 조건으로 비교한다. 연속 행의 표시 block_size는 null이고 내부 scheduler와 replay에는 기존 기본 block size 16을 전달한다. decode step의 단계 지연만 생성 위치별 표본으로 기록하고 trials 전반의 원본 표본을 합쳐 n이 30개 이상인 위치만 median·max로 요약한다. n은 합친 원본 표본 수이고 trials는 회차 수다. 회차마다 시작 조건을 한 칸씩 회전해 측정한다. 네 조건이 같은 배치로 실행되도록 도착 시계를 단계마다 100 ms 로 고정했다"
 
 [[record]]
 id = "ch09-cow-blocks-cpu"
-kind = "measured"
+kind = "computed"
 command = "mie kv-sim --scenario cow-blocks --samples 4 --table-out ch09_cow_blocks.json"
 unit = "block"
-columns = ["samples", "independent_blocks", "used_blocks"]
-note = "CPU에서 CoW 공유 시뮬레이터의 할당기 상태를 실행해 샘플 수별 사용 블록 수를 측정한다. independent_blocks는 각 원본·fork 표가 공유 없이 각각 블록을 보유할 때의 기준 블록 수이고, used_blocks는 fork 후 할당기에 참조가 남은 실제 물리적 블록 수다. 실제 모델 샘플링의 측정값은 만들지 않는다."
+columns = ["samples", "shared_blocks", "independent_blocks", "used_blocks"]
+note = "할당기 상태를 계산한다. samples는 갈라진 횟수이며 답의 수보다 하나 적다. 실제 모델 샘플링을 측정하지 않는다. 초기 표는 세 블록을 갖고, 각 fork는 마지막 블록을 새 물리 블록으로 교체한다. shared_blocks는 참조가 두 개 이상인 물리 블록 수, independent_blocks는 공유 없이 각 원본·fork 표가 각각 보유할 때의 블록 수 합이다. used_blocks는 fork 후 할당기에 참조가 남은 실제 물리적 블록 수다."
 
 [[record]]
 id = "ch09-serving-paged-qwen3-8b-gpu"
 kind = "measured"
-command = "mie serve --offline --trace bench/traces/ch08.jsonl --kv paged --block-size 16 --kv-budget 256MiB --model Qwen/Qwen3-8B --device cuda --dtype bf16 --trials 5 --table-out ch09_serving_paged_gpu.json"
+command = "mie serve --offline --trace bench/traces/ch09-burst.jsonl --kv contiguous --kv paged --slot-tokens 384 --block-size 16 --kv-budget 226492416B --max-batch 32 --admission final --model Qwen/Qwen3-8B --device cuda --dtype bf16 --trials 5 --table-out ch09_serving_paged_gpu.json"
 unit = "req/s"
-columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "preemptions", "reserved", "internal", "external", "paged_internal", "kv"]
-note = "실측(GPU) 진입점. paged Qwen3-8B를 GPU에서 실행한 요약 표를 낸다. 빈 GPU 조건에서 한 번 돌리고 CPU로 대체하지 않는다."
+columns = ["n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s", "utilization", "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch", "preemptions", "recomputed_tokens", "reserved_avg", "reserved_max", "internal_avg", "internal_max", "external", "paged_internal_avg", "paged_internal_max", "kv"]
+note = "실측(GPU) 진입점. 연속·paged 두 방식을 같은 예산으로 비교하고 슬롯 4개를 사용한다. Qwen3-8B bf16 token당 KV 바이트는 2 × 36 × 8 × 128 × 2 = 147456이고, 예산은 147456 × 384 × 4 = 226492416B이다. 빈 GPU 조건에서 한 번 돌리고 CPU로 대체하지 않는다. 낭비 열은 단계별 현재 길이를 시간으로 가중한 평균과 최댓값이며, external은 같은 크기 슬롯 구조이므로 0을 유지한다."
 
 [[record]]
 id = "ch09-sim-example-illustrative"
 kind = "illustrative"
 command = "mie kv-sim --scenario fork --samples 4 --table-out ch09_sim_example.json"
 unit = "block"
-columns = ["event", "sample", "block_table", "refcount", "free_blocks"]
-note = "설명용 fork 시나리오. 기본 블록 표와 참조 횟수를 표 JSON으로 낸다. 녹화나 측정값 생성은 이 레코드에 포함하지 않는다."
+columns = ["event", "sample", "block_table", "refcount", "free_blocks", "shared_blocks", "independent_blocks"]
+note = "설명용 fork 시나리오. 세 블록으로 시작해 각 샘플이 갈라진 뒤의 블록 표·참조 횟수·free_blocks와 shared_blocks·independent_blocks를 표 JSON으로 낸다. 녹화나 측정값 생성은 이 레코드에 포함하지 않는다."
 # --- ch08 연속 배칭 ---
 
 [[record]]
@@ -970,43 +1019,43 @@ note = "한 단계 비용은 배치 크기와 관계없이 1로 둔다. prefill�
 
 [[command]]
 id = "ch12-trace-chat"
-command = "mie trace make --seed 12012 --n 4 --prompt-tokens 16 --output-len 4 --out bench/traces/ch12-chat.jsonl"
+command = "mie trace make --seed 12012 --n 32 --prompt-tokens 16 --output-len-min 16 --output-len-max 48 --out bench/traces/ch12-chat.jsonl"
 
 [[command]]
 id = "ch12-trace-sharedprefix"
-command = "mie trace make --seed 12013 --n 4 --prompt-tokens 32 --output-len 4 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
+command = "mie trace make --seed 12013 --n 32 --prompt-tokens 64 --output-len-min 16 --output-len-max 48 --shared-prefix-ratio 0.75 --out bench/traces/ch12-sharedprefix.jsonl"
 
 [[command]]
 id = "ch12-trace-longdoc"
-command = "mie trace make --seed 12014 --n 4 --prompt-tokens 16 --output-len 4 --long-prompt-ratio 0.25 --long-prompt-len 128 --out bench/traces/ch12-longdoc.jsonl"
+command = "mie trace make --seed 12014 --n 32 --prompt-tokens 16 --output-len-min 16 --output-len-max 48 --long-prompt-ratio 0.25 --long-prompt-len 512 --out bench/traces/ch12-longdoc.jsonl"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-chat-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
 
 [[command]]
 id = "ch12-ablation-smollm2-135m-longdoc-cpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
 
 [[command]]
 id = "ch12-ablation-qwen3-8b-longdoc-gpu"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
 
 [[command]]
 id = "ch12-vs-vllm-qwen3-8b-gpu"
-command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --trials 5 --table-out ch12_vs_vllm.json"
+command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_vllm.json"
 
 [[command]]
 id = "ch12-flags-equivalence-smollm2-135m-cpu"
@@ -1015,34 +1064,34 @@ command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table
 [[record]]
 id = "ch12-ablation-smollm2-135m-chat-cpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_chat.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(CPU). 짧은 대화 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(CPU). 짧은 대화 부하의 누적 기여도와 제거 기여도를 기록합니다. 이 trace는 32개 요청의 프롬프트가 16토큰이고 예산이 128토큰이라 요청당 조각이 1개이므로 prefill_chunks는 요청 수 32와 같습니다. chunked 단계는 prefill을 나누지 않으며, 그 단계의 차이는 조각 prefill 효과로 읽을 수 없습니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(CPU). 공통 앞부분이 많은 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(CPU). 공통 앞부분이 많은 부하의 누적 기여도와 제거 기여도를 기록합니다. 프롬프트 길이와 예산만 놓고 보면 전 요청이 한 번씩 prefill될 때 조각 수는 요청 수 32와 같은 관계이며, 공통 접두 적중은 조각 분할과 별개입니다. 실측 조각 수 총값은 표의 prefill_chunks 열로 확인합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-ablation-smollm2-135m-longdoc-cpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --threads 4 --trials 5 --table-out ch12_ablation_longdoc.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(CPU). 긴 문서 부하의 누적 기여도와 제거 기여도를 기록합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(CPU). 긴 문서 부하의 누적 기여도와 제거 기여도를 기록합니다. 이 trace에는 512토큰 긴 프롬프트 8개와 16토큰 짧은 프롬프트 24개가 있습니다. 프롬프트 길이와 예산 128토큰만 놓고 보면 긴 요청은 여러 조각, 짧은 요청은 한 조각이므로, 재계산 없이 모든 요청을 처리할 때 전체 조각 수는 요청 수 32보다 많습니다. 실측 조각 수 총값은 표의 prefill_chunks 열로 확인합니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-flags-equivalence-smollm2-135m-cpu"
 kind = "measured"
 command = "python bench/run_ch12_flags.py --threads 4 --max-new-tokens 8 --table-out ch12_flags_equivalence.json"
 unit = "token"
-columns = ["combo", "match", "tokens"]
-note = "실측(CPU). 플래그 조합과 기준 판의 greedy 토큰열 일치를 combo, match, tokens 열로 기록합니다. 공통 pinned_threads와 thread_metadata의 스레드 메타는 표 파일 안에 넣지 않고 표 옆 .meta.json 형제 파일에 기록합니다."
+columns = ["combo", "match", "tokens", "prefix_hit_tokens", "prefill_chunks", "effective"]
+note = "실측(CPU). 32개 플래그 조합을 replay_offline으로 재생해 두 요청의 greedy 출력이 캐시 없는 직접 생성과 같은지 combo, match, tokens 열로, prefix cache 적중 토큰 수와 chunked prefill 조각 수를 prefix_hit_tokens, prefill_chunks 열로 기록합니다. effective 열은 의존 관계를 적용한 kv, 스케줄러 종류·KV·배치 상한, prefix_cache, token_budget 등 실제 replay 구성을 JSON 문자열로 기록합니다. 두 요청은 앞부분이 같은 프롬프트이고 블록 4·예산 4에서 가상 도착 시각을 달리해 넣으며 step_cost_ns를 1,000,000으로 고정해 결정적으로 재생합니다. tokens는 비교한 두 요청 출력 토큰의 합입니다. prefix_cache를 켜고 kv_cache도 켠 조합에서 prefix_hit_tokens가 0이면 실패로 끝냅니다. 실제 token_budget이 켜진 조합에서 prefill_chunks가 요청 수보다 크지 않으면 실패로 끝내며, prefix 적중 후 남은 토큰이 요청당 한 예산 조각에 들어가는 경우는 예외로 계산합니다. 공통 pinned_threads와 thread_metadata의 스레드 메타는 표 파일 안에 넣지 않고 표 옆 .meta.json 형제 파일에 기록합니다."
 
 [[record]]
 id = "ch12-stage-time-smollm2-135m-cpu"
@@ -1050,7 +1099,7 @@ kind = "measured"
 command = "python bench/run_ch12_stage_time.py --threads 4 --trials 5 --table-out ch12_stage_time.json"
 unit = "s"
 columns = ["combo", "prefill", "decode", "sched", "other", "total"]
-note = "실측(CPU). 배치 1의 단계별 지연을 combo, prefill, decode, sched, other, total 열로 기록합니다. 네 단계 시간의 합이 total입니다. 공통 pinned_threads와 thread_metadata로 스레드 메타를 JSON에 기록합니다."
+note = "실측(CPU). 배치 1의 단계별 지연을 combo, prefill, decode, sched, other, total 열로 기록합니다. 조합마다 준비 실행을 한 번 버린 뒤 회차마다 조합 순서를 돌려 측정합니다. 토큰화는 측정 시작 전에 끝나므로 측정 시간과 네 단계에 포함하지 않습니다. 토큰 선택 시간은 일반 경로와 paged 특수 경로 모두 other에 귀속하며 other에는 토큰 선택·콜백·입출력 시간이 포함됩니다. 측정 중 블록 저장소를 만들고 블록을 할당하는 시간은 모든 조합에서 sched에 귀속합니다. 네 단계 시간의 합이 total이며 회차별 원 표본을 meta에 남깁니다. inputs, command, sha256과 공통 pinned_threads·thread_metadata도 sidecar에 기록합니다."
 
 [[record]]
 id = "ch12-amdahl-smollm2-135m-cpu"
@@ -1059,64 +1108,73 @@ command = "python bench/run_ch12_amdahl.py --inputs ch12_stage_time.json --input
 unit = "x"
 columns = ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"]
 inputs = "ch12-stage-time-smollm2-135m-cpu"
-note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON을 입력해 표와 sidecar meta에 inputs와 스레드 메타를 기록합니다. run2는 같은 명령의 입력 파일과 --input-id를 해당 run2 stage-time ID로 바꾼다. 공통 pinned_threads와 thread_metadata를 사용합니다."
+note = "측정 파생(CPU). inputs는 ch12-stage-time-smollm2-135m-cpu이며, stage-time JSON과 sidecar만 읽어 입력 id, command, sha256 및 배치 1 조건을 검사합니다. 회차별 원값은 stage-time 레코드에 유지합니다. _improved가 잡음 때문에 모든 대상 단계를 제외하면 predicted_speedup와 limit_speedup를 1.0 대신 null로 내고 null_reasons에 이유를 기록합니다. run2는 같은 명령의 입력 파일과 --input-id를 해당 run2 stage-time ID로 바꾼다. 공통 pinned_threads와 thread_metadata를 사용합니다."
+
+[[record]]
+id = "ch12-interaction-smollm2-135m-sharedprefix-cpu"
+kind = "computed"
+command = "python bench/run_ch12_interaction.py --inputs ch12_ablation_sharedprefix.json --input-id ch12-ablation-smollm2-135m-sharedprefix-cpu --threads 4 --table-out ch12_interaction_sharedprefix.json"
+unit = "s"
+columns = ["metric", "median", "min", "max", "sign_changed"]
+inputs = "ch12-ablation-smollm2-135m-sharedprefix-cpu"
+note = "측정 파생(CPU). inputs는 ch12-ablation-smollm2-135m-sharedprefix-cpu이며 ablation JSON과 sidecar만 읽어 입력 id, command, sha256을 검사합니다. meta.measurements.cumulative와 removal의 paged, prefix, without_prefix, chunked 원 표본을 회차별로 정렬해 I = chunked - prefix - without_prefix + paged를 TTFT p50과 TPOT p95 각각 계산하고 중앙값, 최솟값, 최댓값, 부호 변화를 냅니다. 부호 변화는 음수와 양수 회차가 모두 있을 때 1, 아니면 0입니다. 새 측정은 하지 않으며 회차별 원값이나 측정 메타가 없으면 오류로 끝냅니다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-chat-gpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-chat.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_chat_gpu.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(GPU). CPU 판과 같은 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(GPU). CPU 판과 같은 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. 이 trace는 32개 요청의 프롬프트가 16토큰이고 예산이 128토큰이라 요청당 조각이 1개이므로 prefill_chunks는 요청 수 32와 같습니다. chunked 단계는 prefill을 나누지 않으며, 그 단계의 차이는 조각 prefill 효과로 읽을 수 없습니다. GPU 종류와 드라이버를 meta에 기록한다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-sharedprefix-gpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-sharedprefix.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_sharedprefix_gpu.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(GPU). CPU 판과 같은 공통 앞부분 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(GPU). CPU 판과 같은 공통 앞부분 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. 프롬프트 길이와 예산만 놓고 보면 전 요청이 한 번씩 prefill될 때 조각 수는 요청 수 32와 같은 관계이며, 공통 접두 적중은 조각 분할과 별개입니다. 실측 조각 수 총값은 표의 prefill_chunks 열로 확인합니다. GPU 종류와 드라이버를 meta에 기록한다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-ablation-qwen3-8b-longdoc-gpu"
 kind = "measured"
-command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
+command = "python bench/run_ch12_ablation.py --trace bench/traces/ch12-longdoc.jsonl --steps nocache,kv,static,continuous,paged,prefix,chunked --model Qwen/Qwen3-8B --device cuda --dtype bf16 --threads 4 --trials 5 --table-out ch12_ablation_longdoc_gpu.json"
 unit = "req/s"
-columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution"]
-note = "실측(GPU). CPU 판과 같은 긴 문서 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. GPU 종류와 드라이버를 meta에 기록한다."
+columns = ["step", "combo", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency", "kv", "prefix_hit_rate", "prefill_chunks", "cumulative_throughput_req_s_contribution", "removal_throughput_req_s_contribution", "cumulative_ttft_p50_s_contribution", "removal_ttft_p50_s_contribution", "cumulative_ttft_p95_s_contribution", "removal_ttft_p95_s_contribution", "cumulative_tpot_p50_s_contribution", "removal_tpot_p50_s_contribution", "cumulative_tpot_p95_s_contribution", "removal_tpot_p95_s_contribution", "cumulative_throughput_req_s_contribution_min", "cumulative_throughput_req_s_contribution_max", "cumulative_throughput_req_s_contribution_sign_changed", "removal_throughput_req_s_contribution_min", "removal_throughput_req_s_contribution_max", "removal_throughput_req_s_contribution_sign_changed", "cumulative_ttft_p50_s_contribution_min", "cumulative_ttft_p50_s_contribution_max", "cumulative_ttft_p50_s_contribution_sign_changed", "removal_ttft_p50_s_contribution_min", "removal_ttft_p50_s_contribution_max", "removal_ttft_p50_s_contribution_sign_changed", "cumulative_ttft_p95_s_contribution_min", "cumulative_ttft_p95_s_contribution_max", "cumulative_ttft_p95_s_contribution_sign_changed", "removal_ttft_p95_s_contribution_min", "removal_ttft_p95_s_contribution_max", "removal_ttft_p95_s_contribution_sign_changed", "cumulative_tpot_p50_s_contribution_min", "cumulative_tpot_p50_s_contribution_max", "cumulative_tpot_p50_s_contribution_sign_changed", "removal_tpot_p50_s_contribution_min", "removal_tpot_p50_s_contribution_max", "removal_tpot_p50_s_contribution_sign_changed", "cumulative_tpot_p95_s_contribution_min", "cumulative_tpot_p95_s_contribution_max", "cumulative_tpot_p95_s_contribution_sign_changed", "removal_tpot_p95_s_contribution_min", "removal_tpot_p95_s_contribution_max", "removal_tpot_p95_s_contribution_sign_changed"]
+note = "실측(GPU). CPU 판과 같은 긴 문서 trace·단계로 Qwen3-8B bf16 ablation을 측정한다. 이 trace에는 512토큰 긴 프롬프트 8개와 16토큰 짧은 프롬프트 24개가 있습니다. 프롬프트 길이와 예산 128토큰만 놓고 보면 긴 요청은 여러 조각, 짧은 요청은 한 조각이므로, 재계산 없이 모든 요청을 처리할 때 전체 조각 수는 요청 수 32보다 많습니다. 실측 조각 수 총값은 표의 prefill_chunks 열로 확인합니다. GPU 종류와 드라이버를 meta에 기록한다. 모든 요청이 0초에 도착하므로 TTFT에 대기 시간이 포함됩니다. 일곱 단계는 같은 replay_offline 루프의 첫 요청 도착부터 마지막 토큰까지의 경과 시간과 출력 길이 16~48토큰(평균 32, seed로 뽑음)을 사용합니다. nocache와 kv는 배치 1, static부터는 공통 max_batch를 씁니다. static은 정적 배칭, continuous는 같은 배치의 연속 배칭이므로 static 기여도에는 배치 차이가, continuous 기여도에는 스케줄러 차이가 들어갑니다. without_continuous는 정적 배칭 8에 나머지를 켠 조합, without_prefix는 prefix만 끈 조합을 표에 추가하고 기여도 열은 null로 둡니다. without_chunked는 prefix 단계와 같은 조합이므로 따로 재지 않고 같은 표본을 씁니다. kv·paged·static은 서로 의존하거나 한 축이 아니라 혼자 끌 수 없으므로 removal_* 열이 null입니다. null은 해당 단계에 없는 지표(prefix_hit_rate는 paged 미만, prefill_chunks는 chunked 미만), 1토큰 요청의 TPOT, 유효 표본 부족(p50 10개·p95 30개 미만), 회차값에 null 포함 시 기여도 통계에서 나옵니다. 같은 라운드에 함께 입장한 동일 prefix는 등록 전에 조회하므로 서로 적중하지 않습니다."
 
 [[record]]
 id = "ch12-vs-vllm-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --trials 5 --table-out ch12_vs_vllm.json"
+command = "python bench/run_ch12_vs_vllm.py --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_vllm.json"
 unit = "req/s"
-columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
-note = "실측(GPU). 같은 model·trace로 mie HTTP와 고정 vLLM 이미지를 차례로 실행하고 같은 completions-stream 클라이언트로 비교한다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크(글자가 없어도 finish_reason만 있어도 포함)의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. usage 전용 청크·끝 표식·스트림이 닫힌 시각은 끝 시각으로 쓰지 않는다. 끝 시각은 청크 도착 시각이며 토큰 생성 시각이 아니고, 중간에 빈 글자 토큰이 있고 서버가 청크를 보내지 않는 경우는 이 정의로 볼 수 없다. 이미지 tag·digest·vLLM 버전과 GPU 종류·드라이버를 meta에 기록한다."
+columns = ["engine", "batch_limit", "token_budget", "budget_scope", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "generated_tokens", "client_max_inflight"]
+note = "실측(GPU). 같은 model·trace로 lab HTTP와 고정 vLLM 이미지를 비교한다. lab은 --max-batch 8, --kv paged, --num-blocks 2048, --token-budget 128으로 띄운다. vLLM 배치 1·8 행은 --max-num-seqs와 --max-num-batched-tokens 128을 주고 기본값 행은 두 옵션을 모두 생략한다. 모든 요청에 ignore_eos=true를 보내고 생성 토큰 수가 요청 output_len과 다르면 오류로 기록한다. 서버마다 준비 요청을 버리고 5회 측정에서 행 순서를 회전시키며 중앙값을 낸다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. generated_tokens와 client_max_inflight를 기록한다. ch12-chat은 32개 요청을 사용합니다. 옵션 출처: https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/engine/arg_utils.py#L616-L623 및 https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/config/scheduler.py#L362-L379; ignore_eos 출처: https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/entrypoints/openai/completion/protocol.py#L85"
 
 [[command]]
 id = "ch12-vs-sglang-qwen3-8b-gpu"
-command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
+command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_sglang.json"
 
 [[record]]
 id = "ch11-speedup-vs-batch-vllm-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch11_engine_batch.py --engine vllm --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 32 --gpu 2 --table-out ch11_speedup_vs_batch_vllm.json"
+command = "python bench/run_ch11_engine_batch.py --engine vllm --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 128 --gpu 2 --rounds 3 --table-out ch11_speedup_vs_batch_vllm.json"
 unit = "tokens/s"
-columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
-note = "실측(GPU). 고정된 16개 프롬프트와 출력 길이·온도 0을 배치 1,2,4,8,16에서 투기적 켬과 끔으로 비교한다. speedup은 tps_spec/tps_base이며 vLLM은 --per-request-spec-decode-metrics summary를 켜고 마지막 usage 청크의 metrics.speculative_decoding.draft_acceptance_rate를 읽는다. metrics가 여전히 없으면 acceptance는 null이며 ch11_speedup_vs_batch_vllm.json.meta.json의 acceptance_reasons에 응답에 수용률 metrics가 없다는 정확한 이유를 기록한다."
+columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance", "tps_spec_min", "tps_spec_max", "spec_rounds", "tps_base_min", "tps_base_max", "base_rounds", "length_match"]
+note = "실측(GPU). 배치 1,2,4,8,16마다 max(16, 4 × batch)개의 고정 seed 프롬프트를 출력 길이 128, 온도 0, ignore_eos=true로 투기적 켬과 끔에서 비교한다. prefix cache는 --disable-prefix-caching으로 끈다. rounds=3 이상이며 회차마다 모드와 배치 순서를 바꾸고 각 배치·동시성마다 버리는 warmup 1회를 둔다. tps_spec/tps_base는 중앙값, min/max와 spec_rounds/base_rounds를 남긴다. 생성 길이가 다르면 오류로 멈추고 length_match 열을 유지한다. vLLM은 --per-request-spec-decode-metrics summary를 켜고 acceptance를 읽는다. round_order·batch_order·engine_image_digest·GPU 정보와 acceptance_reasons를 ch11_speedup_vs_batch_vllm.json.meta.json에 남긴다."
 
 [[record]]
 id = "ch11-speedup-vs-batch-sglang-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch11_engine_batch.py --engine sglang --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 32 --gpu 2 --table-out ch11_speedup_vs_batch_sglang.json"
+command = "python bench/run_ch11_engine_batch.py --engine sglang --model Qwen/Qwen3-8B --draft-model Qwen/Qwen3-0.6B --gamma 4 --output-len 128 --gpu 2 --rounds 3 --table-out ch11_speedup_vs_batch_sglang.json"
 unit = "tokens/s"
-columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance"]
-note = "실측(GPU). STANDALONE 초안 모델 방식과 vLLM과 같은 프롬프트·출력 길이·온도·배치 조건을 사용한다. 수용률이 없으면 null과 ch11_speedup_vs_batch_sglang.json.meta.json의 acceptance_reasons 이유를 기록한다."
+columns = ["engine", "batch", "gamma", "tps_spec", "tps_base", "speedup", "acceptance", "tps_spec_min", "tps_spec_max", "spec_rounds", "tps_base_min", "tps_base_max", "base_rounds", "length_match"]
+note = "실측(GPU). STANDALONE 초안 모델 방식과 vLLM과 같은 고정 seed 프롬프트·출력 길이 128·온도 0·ignore_eos=true·배치 조건을 사용한다. prefix cache는 --disable-radix-cache로 끈다. rounds=3 이상이며 회차마다 모드와 배치 순서를 바꾸고 각 배치·동시성마다 버리는 warmup 1회를 둔다. 중앙값·min/max·spec_rounds/base_rounds와 length_match를 남기고 생성 길이가 다르면 오류로 멈춘다. round_order·batch_order·engine_image_digest·GPU 정보와 acceptance_reasons를 ch11_speedup_vs_batch_sglang.json.meta.json에 남긴다. 수용률이 없으면 null과 이유를 기록한다."
 
 [[record]]
 id = "ch12-vs-sglang-qwen3-8b-gpu"
 kind = "measured"
-command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --table-out ch12_vs_sglang.json"
+command = "python bench/run_ch12_vs_engine.py --engine sglang --model Qwen/Qwen3-8B --trace bench/traces/ch12-chat.jsonl --device cuda --dtype bf16 --gpu 2 --token-budget 128 --num-blocks 2048 --trials 5 --table-out ch12_vs_sglang.json"
 unit = "req/s"
-columns = ["engine", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "max_concurrency"]
-note = "실측(GPU). 기존 vLLM 비교와 같은 trace·completions-stream 클라이언트·열을 사용한다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크(글자가 없어도 finish_reason만 있어도 포함)의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. usage 전용 청크·끝 표식·스트림이 닫힌 시각은 끝 시각으로 쓰지 않는다. 끝 시각은 청크 도착 시각이며 토큰 생성 시각이 아니고, 중간에 빈 글자 토큰이 있고 서버가 청크를 보내지 않는 경우는 이 정의로 볼 수 없다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 ch12_vs_sglang.json.meta.json에 기록한다."
+columns = ["engine", "batch_limit", "token_budget", "budget_scope", "n", "completed", "errors", "throughput_req_s", "ttft_p50_s", "ttft_p95_s", "tpot_p50_s", "tpot_p95_s", "generated_tokens", "client_max_inflight"]
+note = "실측(GPU). 같은 trace·completions-stream 클라이언트로 lab HTTP와 고정 SGLang 이미지를 비교한다. lab은 --max-batch 8, --kv paged, --num-blocks 2048, --token-budget 128으로 띄운다. SGLang 배치 1·8 행은 최대 실행 요청 수를 제한하는 --max-running-requests, prefill 배치당 최대 토큰을 제한하는 --max-prefill-tokens 128, prefill 청크당 최대 토큰을 제한하는 --chunked-prefill-size 128을 준다. 기본값 행은 세 옵션을 모두 생략한다. 모든 요청에 ignore_eos=true를 보내고 생성 토큰 수가 요청 output_len과 다르면 오류로 기록한다. 서버마다 준비 요청을 버리고 5회 측정에서 행 순서를 회전시키며 중앙값을 낸다. TTFT는 글자가 있는 첫 청크가 도착한 시각까지이며 빈 청크·usage 전용 청크·글자 없는 종료 청크는 토큰 도착으로 세지 않는다. TPOT은 choices가 비어 있지 않은 마지막 청크의 도착 시각에서 첫 글자 청크 시각을 뺀 값을 usage의 completion_tokens-1로 나눈 값이고 completion_tokens가 1이거나 끝 시각이 첫 글자 시각과 같으면 null이다. generated_tokens와 client_max_inflight를 기록한다. ch12-chat은 32개 요청을 사용합니다. 각주: --max-prefill-tokens 128은 모델 최대 컨텍스트 길이와 비교해 실제 prefill 상한이 달라질 수 있습니다. 고정 SGLang 이미지의 버전·digest와 GPU 종류·드라이버를 ch12_vs_sglang.json.meta.json에 기록한다. 옵션 출처: --max-running-requests는 https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/arg_groups/fields/schedule.py#L31-L34, --max-prefill-tokens는 https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/arg_groups/fields/schedule.py#L67-L77, --chunked-prefill-size는 prefill 청크당 최대 토큰 제한의 출처인 https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/arg_groups/fields/schedule.py#L52-L55; ignore_eos 출처: https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/entrypoints/openai/protocol.py#L376"

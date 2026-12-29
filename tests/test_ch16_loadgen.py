@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from bench import loadgen
+from bench import run_ch16_saturation as saturation
 from bench.run_ch16_saturation import SATURATION_COLUMNS, parse_rates, run_sweep
 from mie import cli
 from mie.generate import CPU_THREADS
@@ -366,9 +367,9 @@ class TestSaturationSweep:
     def test_sweep_columns(self):
         assert SATURATION_COLUMNS == [
             "rate", "n", "completed", "errors", "throughput_req_s",
-            "p95_ttft_ms_log", "p95_ttft_ms_hist",
-            "kv_cache_usage_max", "num_preemptions", "queue_length_max",
-            "threads"]
+            "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max",
+            "threads",
+        ]
 
     def test_hist_p95_interpolates_within_bucket(self):
         # 결정론적 히스토그램: 경계 (1.0, 2.0], 관측 0.5·0.5·1.5·1.5 → 누적 [2, 4, 4].
@@ -380,19 +381,51 @@ class TestSaturationSweep:
             h.observe(v)
         assert _hist_p95_ms(h) == pytest.approx(1900.0)
 
-    def test_hist_p95_in_plus_inf_bucket_returns_last_finite_bound(self):
-        # 관측 0.5·0.5·1.5·3.0 → 누적 [2, 3, 4]. rank 3.8은 +Inf 버킷 → 마지막 유한 경계 2.0초.
-        from bench.run_ch16_saturation import _hist_p95_ms
+    def test_hist_p95_in_plus_inf_bucket_returns_none(self):
+        # 관측 0.5·0.5·1.5·3.0 → 누적 [2, 3, 4]. rank 3.8은 +Inf 버킷이므로 null이다.
+        from bench.run_ch16_saturation import _hist_p95_ms, _hist_p95_result
         from mie import metrics as M
         h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))
         for v in (0.5, 0.5, 1.5, 3.0):
             h.observe(v)
-        assert _hist_p95_ms(h) == pytest.approx(2000.0)
+        value, reason = _hist_p95_result(h)
+        assert value is None
+        assert "+Inf" in reason
+        assert _hist_p95_ms(h) is None
+
+    def test_hist_p95_rank_95_selects_plus_inf_bucket(self):
+        # 94개 유한 표본 다음 rank 95는 +Inf 버킷이므로 null이어야 한다.
+        # rank 0.90으로 바꾸면 유한 버킷을 선택해 이 계약을 깨뜨린다.
+        from bench.run_ch16_saturation import _hist_p95_ms, _hist_p95_result
+        from mie import metrics as M
+        h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))
+        for value in [0.5] * 94 + [3.0] * 6:
+            h.observe(value)
+        value, reason = _hist_p95_result(h)
+        assert value is None
+        assert reason == "+Inf bucket"
+        assert _hist_p95_ms(h) is None
+
+    def test_hist_p95_finite_upper_bound_is_not_null(self):
+        # 총 20개 중 rank 19가 (30, 60] 버킷의 19번째 표본과 같아 정확히 60000ms로 보간된다.
+        from bench.run_ch16_saturation import _hist_p95_ms, _hist_p95_result
+        from mie import metrics as M
+        h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (30.0, 60.0))
+        for v in [45.0] * 19 + [120.0]:
+            h.observe(v)
+        value, reason = _hist_p95_result(h)
+        assert value == pytest.approx(60000.0)
+        assert reason is None
+        assert _hist_p95_ms(h) == pytest.approx(60000.0)
 
     def test_hist_p95_empty_histogram_is_none(self):
-        from bench.run_ch16_saturation import _hist_p95_ms
+        from bench.run_ch16_saturation import _hist_p95_ms, _hist_p95_result
         from mie import metrics as M
-        assert _hist_p95_ms(M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))) is None
+        h = M.ClassicHistogram("mie:ttft_seconds", "TTFT", (1.0, 2.0))
+        value, reason = _hist_p95_result(h)
+        assert value is None
+        assert "empty" in reason
+        assert _hist_p95_ms(h) is None
 
     def test_run_sweep_collects_rows_and_metrics(self, tmp_path):
         trace = _write_trace(tmp_path / "t.jsonl", 32, rate=2.0, arrival_step=0.01)
@@ -406,14 +439,35 @@ class TestSaturationSweep:
             assert row["p95_ttft_ms_log"] is not None
             assert row["p95_ttft_ms_hist"] is not None
             assert row["p95_ttft_ms_hist"] >= 0
-            assert row["kv_cache_usage_max"] == pytest.approx(0.5)
-            assert row["num_preemptions"] == 0
+            assert "kv_cache_usage_max" not in row
+            assert "num_preemptions" not in row
             assert 0 <= row["queue_length_max"] <= 32
+            assert row["p95_null_reasons"] == []
             # 지시서: 측정 명령은 스레드 수를 고정하고 결과에 기록한다.
             assert row["threads"] == CPU_THREADS
             assert set(row["thread_env"]) == set(loadgen.THREAD_ENV_KEYS)
         # 도착률이 두 배면 같은 트레이스의 대기 열적이 다르다(열이 비어 있지는 않다).
         assert all(row["n"] == row["completed"] for row in rows)
+
+    def test_main_writes_p95_null_reasons_by_rate(self, tmp_path, monkeypatch):
+        row = {name: 1 for name in saturation.SATURATION_COLUMNS}
+        row.update({
+            "rate": 1.0,
+            "thread_env": {},
+            "p95_null_reasons": [
+                {"column": "p95_ttft_ms_hist", "reason": "+Inf bucket"},
+            ],
+        })
+        monkeypatch.setattr(saturation, "run_sweep", lambda *args, **kwargs: [row])
+        monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+
+        assert saturation.main("unused.jsonl", "1", table_out="saturation.json") == 0
+        meta = json.loads((tmp_path / "saturation.json.meta.json").read_text(encoding="utf-8"))
+        assert meta["p95_null_reasons"] == [{
+            "rate": 1.0,
+            "column": "p95_ttft_ms_hist",
+            "reason": "+Inf bucket",
+        }]
 
     def test_run_sweep_applies_requested_threads(self, tmp_path):
         trace = _write_trace(tmp_path / "t.jsonl", 1, rate=2.0)

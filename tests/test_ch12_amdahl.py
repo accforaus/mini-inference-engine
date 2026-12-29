@@ -1,5 +1,6 @@
 """ch12 Amdahl calculations, vectors, and injected stage-time records."""
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -10,6 +11,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 INPUT_ID = "ch12-stage-time-smollm2-135m-cpu"
 STAGE_COLUMNS = ["combo", "prefill", "decode", "sched", "other", "total"]
+STAGE_COMMAND = (
+    "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+    "--table-out ch12_stage_time.json"
+)
+
+
+def _table_sha256(document):
+    payload = {"columns": document["columns"], "rows": document["rows"]}
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _stage_row(combo, prefill, decode, sched, other, total=None):
@@ -26,7 +37,7 @@ def _stage_row(combo, prefill, decode, sched, other, total=None):
 
 
 def _stage_document(rows, measurements=None):
-    return {
+    document = {
         "columns": [{"name": name} for name in STAGE_COLUMNS],
         "rows": [[row[name] for name in STAGE_COLUMNS] for row in rows],
         "meta": {
@@ -35,6 +46,11 @@ def _stage_document(rows, measurements=None):
             "measurements": measurements or {},
         },
     }
+    document["meta"].update({
+        "command": STAGE_COMMAND,
+        "sha256": _table_sha256(document),
+    })
+    return document
 
 
 def test_amdahl_speedup_uses_fraction_and_speedup_axes():
@@ -158,16 +174,21 @@ def test_amdahl_table_excludes_other_and_serializes_full_coverage_as_null():
     json.dumps(table, allow_nan=False)
 
 
-def test_amdahl_table_excludes_other_even_when_other_changes():
+def test_amdahl_table_excludes_other_and_returns_null_when_no_target_improves():
     from bench.run_ch12_amdahl import build_amdahl_table
 
     baseline = _stage_row("nocache", 8, 4, 2, 6, 20)
     optimized = _stage_row("nocache+kv", 8, 4, 2, 10, 24)
     table = build_amdahl_table(_stage_document([baseline, optimized]))
 
-    assert table["rows"][1][1] == pytest.approx(1.0)
+    assert table["rows"][1][1] is None
     assert table["rows"][1][2] == pytest.approx(20 / 24)
-    assert table["rows"][1][3] == pytest.approx(1.0)
+    assert table["rows"][1][3] is None
+    assert table["meta"]["null_reasons"] == [{
+        "combo": "nocache+kv",
+        "fields": ["predicted_speedup", "limit_speedup"],
+        "reason": "no stage improved beyond the repeat-sample noise",
+    }]
 
 
 def test_amdahl_table_rejects_a_stage_sum_that_does_not_match_total():
@@ -204,3 +225,65 @@ def test_amdahl_cli_reads_injected_stage_json(tmp_path, capsys):
     ]
     assert output["rows"] == [["nocache", 1.0, 1.0, 1.0]]
     assert output["meta"]["inputs"] == INPUT_ID
+
+
+def test_amdahl_input_rejects_a_different_input_id():
+    from bench.run_ch12_amdahl import build_amdahl_table
+
+    row = _stage_row("nocache", 8, 4, 2, 6, 20)
+    document = _stage_document([row])
+    with pytest.raises(ValueError, match="id"):
+        build_amdahl_table(document, input_id="another-stage-time-record")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("command", "python bench/run_ch12_stage_time.py --threads 1"),
+        ("sha256", "0" * 64),
+        ("batch_size", 2),
+    ],
+)
+def test_amdahl_input_rejects_mismatched_command_hash_and_batch(field, value):
+    from bench.run_ch12_amdahl import build_amdahl_table
+
+    row = _stage_row("nocache", 8, 4, 2, 6, 20)
+    document = _stage_document([row])
+    document["meta"][field] = value
+    with pytest.raises(ValueError):
+        build_amdahl_table(document)
+
+
+def test_amdahl_input_hash_covers_row_values_not_just_metadata():
+    from bench.run_ch12_amdahl import build_amdahl_table
+
+    row = _stage_row("nocache", 8, 4, 2, 6, 20)
+    document = _stage_document([row])
+    document["rows"][0][1] += 1
+    document["rows"][0][4] -= 1
+    with pytest.raises(ValueError, match="sha256"):
+        build_amdahl_table(document)
+
+
+def test_amdahl_noise_only_row_is_null_with_a_reason_not_one():
+    from bench.run_ch12_amdahl import build_amdahl_table
+
+    baseline = _stage_row("nocache", 8, 4, 2, 6, 20)
+    optimized = _stage_row("nocache+kv", 8, 4, 2, 6, 20)
+    measurements = {
+        "nocache": [baseline, baseline],
+        "nocache+kv": [optimized, optimized],
+    }
+    table = build_amdahl_table(_stage_document(
+        [baseline, optimized], measurements,
+    ))
+
+    assert table["rows"][0][1:] == [1.0, 1.0, 1.0]
+    assert table["rows"][1][1] is None
+    assert table["rows"][1][2] == pytest.approx(1.0)
+    assert table["rows"][1][3] is None
+    assert table["meta"]["null_reasons"] == [{
+        "combo": "nocache+kv",
+        "fields": ["predicted_speedup", "limit_speedup"],
+        "reason": "no stage improved beyond the repeat-sample noise",
+    }]

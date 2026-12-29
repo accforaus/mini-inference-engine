@@ -25,12 +25,12 @@ Sleep 90s
 Screenshot recordings/out/ch11-spec-decode.png
 Sleep 2s
 
-# 2단계: 온도 1, γ별 수용률 표.
-Type "uv run mie generate --model HuggingFaceTB/SmolLM2-360M --draft-model HuggingFaceTB/SmolLM2-135M --temperature 1 --seed 0 --gamma 2,4,8 --stats"
+# 2단계: 온도 1, 회차 seed와 수용률 범위를 포함한 γ별 표.
+Type "python bench/run_ch11_spec.py --gammas 2,4,8 --temps 1 --trials 2 --max-new-tokens 16 --json --main acceptance --table-out ch11_acceptance.json"
 Enter
 Sleep 180s
 
-# 4단계: ch11 시험. 모두 통과해야 한다.
-Type "uv run pytest tests/test_ch11_distribution.py tests/test_ch11_greedy.py -q"
+# 4단계: ch11 시험. 엔진 전체 분포와 greedy 동등성도 함께 통과해야 한다.
+Type "uv run pytest tests/test_ch11_distribution.py tests/test_ch11_engine_distribution.py tests/test_ch11_greedy.py -q"
 Enter
-Sleep 20s
+Sleep 120s

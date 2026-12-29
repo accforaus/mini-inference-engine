@@ -280,7 +280,45 @@ def _run_stdout_command(main, argv, args, parser) -> int:
     return _aggregate_stdout(parser, outputs)
 
 
-def run_command(main, argv, args, parser) -> int:
+def _merge_ch16_meta(tables: list[dict]) -> dict:
+    """ch16 trial meta를 server_load 첫 시작·마지막 끝과 원 값으로 합친다."""
+    metas = [table.get("meta") or {} for table in tables]
+    if any("server_load" not in meta for meta in metas):
+        raise ValueError("trial마다 server_load가 있어야 한다")
+    if any("p95_null_reasons" not in meta for meta in metas):
+        raise ValueError("trial마다 p95_null_reasons가 있어야 한다")
+    for meta in metas:
+        server_load = meta["server_load"]
+        if not isinstance(server_load, dict) or not {"start", "end"}.issubset(server_load):
+            raise ValueError("trial server_load에는 start와 end가 있어야 한다")
+        if not isinstance(meta["p95_null_reasons"], list):
+            raise ValueError("trial p95_null_reasons는 목록이어야 한다")
+
+    reasons = []
+    for trial_index, meta in enumerate(metas, start=1):
+        for reason in meta["p95_null_reasons"]:
+            if not isinstance(reason, dict):
+                raise ValueError("p95 null 사유는 객체여야 한다")
+            reasons.append({**reason, "trial": trial_index})
+    merged = {
+        "server_load": {
+            "start": metas[0]["server_load"]["start"],
+            "end": metas[-1]["server_load"]["end"],
+        },
+        "p95_null_reasons": reasons,
+    }
+    if any("kv_pressure_trials" in meta for meta in metas):
+        if not all(isinstance(meta.get("kv_pressure_trials"), list) for meta in metas):
+            raise ValueError("trial마다 kv_pressure_trials가 목록이어야 한다")
+        merged["kv_pressure_trials"] = [
+            rows
+            for meta in metas
+            for rows in meta["kv_pressure_trials"]
+        ]
+    return merged
+
+
+def run_command(main, argv, args, parser, *, merge_ch16_meta=False) -> int:
     """Run a command repeatedly, preserving its single-trial entry point."""
     trials = args.trials
     if trials < 1:
@@ -301,13 +339,11 @@ def run_command(main, argv, args, parser) -> int:
     original_argv = list(sys.argv[1:] if argv is None else argv)
     once_argv = _once_argv(original_argv)
     original_directory = os.environ["EVIDENCE_TABLE_DIR"]
-    temporary_root = Path.home() / "tmp" / "kb-F178-trials"
-    temporary_root.mkdir(parents=True, exist_ok=True)
     tables = []
     first_stdout = ""
     try:
         for trial_index in range(trials):
-            with tempfile.TemporaryDirectory(prefix=f"trial-{trial_index}-", dir=temporary_root) as directory:
+            with tempfile.TemporaryDirectory(prefix=f"trial-{trial_index}-") as directory:
                 os.environ["EVIDENCE_TABLE_DIR"] = directory
                 stdout = io.StringIO()
                 stderr = io.StringIO()
@@ -328,6 +364,8 @@ def run_command(main, argv, args, parser) -> int:
 
     try:
         table = report.median_trial_tables(tables)
+        if merge_ch16_meta:
+            table["meta"].update(_merge_ch16_meta(tables))
         report.write_table(
             table_out, table["columns"], table["rows"], table.get("meta"),
         )

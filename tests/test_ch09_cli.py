@@ -183,6 +183,38 @@ def test_cli_serve_offline_with_tiny_model(monkeypatch, capsys, tmp_path, kv):
     assert summary["n"] == 2
 
 
+def test_cli_ch09_final_replay_exposes_zero_recomputed_tokens_in_order(
+    monkeypatch, capsys, tmp_path,
+):
+    from bench.workload import write_trace
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args, **kwargs: (model, model.cfg, None),
+    )
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "paged",
+        "--block-size", "2", "--kv-budget", "1KiB",
+    ])
+
+    assert rc == 0
+    lines = capsys.readouterr().out.splitlines()
+    columns = lines[-3].split("\t")
+    assert columns == [
+        "n", "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s",
+        "p95_ttft_s", "utilization", "iterations", "max_concurrency",
+        "blocked_by_budget", "blocked_by_batch", "preemptions", "recomputed_tokens",
+        "reserved_avg", "reserved_max", "internal_avg", "internal_max",
+        "external", "paged_internal_avg", "paged_internal_max", "kv",
+    ]
+    summary = json.loads(lines[-1])
+    assert summary["recomputed_tokens"] == 0
+
+
 def test_cli_serve_rejects_empty_trace_before_model_load(monkeypatch, tmp_path):
     empty = tmp_path / "empty.jsonl"
     empty.write_text("", encoding="utf-8")
@@ -249,10 +281,10 @@ def test_cli_kv_sim_cow_blocks_literal_columns_and_rows(monkeypatch, tmp_path):
     assert rc == 0
     document = json.loads((tmp_path / "cow_blocks.json").read_text(encoding="utf-8"))
     assert [column["name"] for column in document["columns"]] == [
-        "samples", "independent_blocks", "used_blocks",
+        "samples", "shared_blocks", "independent_blocks", "used_blocks",
     ]
     assert document["rows"] == [
-        [1, 1, 1], [2, 2, 1], [3, 3, 1], [4, 4, 1],
+        [1, 2, 6, 4], [2, 2, 9, 5], [3, 2, 12, 6], [4, 2, 15, 7],
     ]
 
 
@@ -368,22 +400,26 @@ def test_cli_serve_step_latency_sweeps_block_sizes(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
     trace = tmp_path / "trace.jsonl"
-    write_trace(trace, _trace_doc())
+    document = _trace_doc()
+    for request in document["requests"]:
+        request["output_len"] = 2
+    write_trace(trace, document)
     rc = cli.main([
         "serve", "--offline", "--trace", str(trace), "--kv", "paged",
         "--block-size", "2", "--block-size", "4", "--kv-budget", "1KiB",
-        "--step-latency", "--warmup", "0", "--repeat", "2",
+        "--step-latency", "--warmup", "0", "--repeat", "30",
         "--table-out", "steps.json",
     ])
     assert rc == 0
     document = json.loads((tmp_path / "steps.json").read_text(encoding="utf-8"))
     assert [column["name"] for column in document["columns"]] == [
-        "block_size", "position", "n", "median", "max",
+        "block_size", "position", "n", "trials", "median", "max", "kv",
     ]
     assert [row[0] for row in document["rows"]] == [2, 4]
-    assert [row[1] for row in document["rows"]] == [1, 1]
-    assert [row[2] for row in document["rows"]] == [4, 4]
-    assert all(row[3] >= 0 and row[4] >= row[3] for row in document["rows"])
+    assert [row[1] for row in document["rows"]] == [2, 2]
+    assert [row[2] for row in document["rows"]] == [60, 60]
+    assert [row[3] for row in document["rows"]] == [1, 1]
+    assert all(row[4] >= 0 and row[5] >= row[4] for row in document["rows"])
 
 
 def test_p95_nearest_rank_literal():
@@ -628,7 +664,8 @@ def test_cli_serve_step_latency_median_repeat_and_sort(monkeypatch, tmp_path):
         duration = values[run] if run < len(values) else 999
         return {
             "step_timings": [
-                {"duration_s": duration, "positions": {0: 1, 1: 2}},
+                {"duration_s": duration, "kind": "decode", "positions": {0: 1, 1: 2}}
+                for _ in range(30)
             ],
         }
 
@@ -643,8 +680,409 @@ def test_cli_serve_step_latency_median_repeat_and_sort(monkeypatch, tmp_path):
     assert calls == {4: 4, 2: 4}
     document = json.loads((tmp_path / "steps.json").read_text(encoding="utf-8"))
     assert document["rows"] == [
-        [2, 1, 3, 2, 10],
-        [2, 2, 3, 2, 10],
-        [4, 1, 3, 5, 6],
-        [4, 2, 3, 5, 6],
+        [2, 1, 90, 1, 2, 10, "paged"],
+        [2, 2, 90, 1, 2, 10, "paged"],
+        [4, 1, 90, 1, 5, 6, "paged"],
+        [4, 2, 90, 1, 5, 6, "paged"],
     ]
+    meta = json.loads((tmp_path / "steps.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["round_order"] == [[["paged", 2], ["paged", 4]]]
+
+
+def test_cli_step_latency_pairs_kv_and_block_conditions(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args, **kwargs: (model, model.cfg, None),
+    )
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    document = _trace_doc()
+    for request in document["requests"]:
+        request["output_len"] = 2
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, document)
+
+    real_replay = offline.replay_offline
+    calls = []
+    summaries = []
+    decode_shapes = []
+
+    def recording_replay(model, requests, scheduler, **kwargs):
+        calls.append({
+            "kv": kwargs["kv"],
+            "block_size": kwargs["block_size"],
+            "budget": kwargs["kv_budget"],
+            "max_batch": scheduler.max_batch,
+            "admission": scheduler.admission,
+        })
+        result = real_replay(model, requests, scheduler, **kwargs)
+        summaries.append(result["summary"])
+        decode_shapes.append([
+            (timing["kind"], timing["positions"])
+            for timing in result["step_timings"]
+            if timing["kind"] == "decode"
+        ])
+        return result
+
+    monkeypatch.setattr(offline, "replay_offline", recording_replay)
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace),
+        "--kv", "contiguous", "--kv", "paged",
+        "--block-size", "4", "--block-size", "8", "--block-size", "16",
+        "--kv-budget", "1KiB", "--step-latency", "--warmup", "0",
+        "--repeat", "30", "--trials", "1", "--max-batch", "8",
+        "--admission", "final", "--table-out", "steps.json",
+    ])
+
+    assert rc == 0
+    conditions = list(dict.fromkeys(
+        (call["kv"], call["block_size"]) for call in calls
+    ))
+    assert conditions == [
+        ("contiguous", 16), ("paged", 4), ("paged", 8), ("paged", 16),
+    ]
+    assert len(calls) == 120
+    assert all(call["budget"] == 1024 for call in calls)
+    assert all(call["max_batch"] == 8 and call["admission"] == "final" for call in calls)
+    assert all(summary["blocked_by_budget"] == 0 for summary in summaries)
+    assert decode_shapes and all(shape == decode_shapes[0] for shape in decode_shapes)
+
+    output = json.loads((tmp_path / "steps.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in output["columns"]] == [
+        "block_size", "position", "n", "trials", "median", "max", "kv",
+    ]
+    assert [row[0] for row in output["rows"]] == [None, 4, 8, 16]
+    assert [row[-1] for row in output["rows"]] == [
+        "contiguous", "paged", "paged", "paged",
+    ]
+    assert all(row[2] == 60 and row[3] == 1 for row in output["rows"])
+    meta = json.loads((tmp_path / "steps.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["round_order"] == [[
+        ["contiguous", None], ["paged", 4], ["paged", 8], ["paged", 16],
+    ]]
+
+
+def test_ch09_dual_clock_uses_fixed_schedule_and_weighted_columns(
+    monkeypatch, tmp_path, capsys,
+):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args, **kwargs: (model, model.cfg, None),
+    )
+    calls = []
+
+    def summary(fixed):
+        if fixed:
+            values = {
+                "time_s": 100, "throughput_req_s": 0.01,
+                "p50_e2e_s": 100, "p95_e2e_s": 101, "p95_ttft_s": 102,
+                "utilization": 0.1, "iterations": 5, "max_concurrency": 6,
+                "blocked_by_budget": 2, "blocked_by_batch": 1,
+                "preemptions": 3, "recomputed_tokens": 4,
+                "reserved": 90, "internal": 91, "external": 0,
+                "paged_internal": 92, "reserved_avg": 10, "reserved_max": 11,
+                "internal_avg": 12, "internal_max": 13,
+                "paged_internal_avg": 14, "paged_internal_max": 15,
+            }
+        else:
+            values = {
+                "time_s": 2, "throughput_req_s": 0.5,
+                "p50_e2e_s": 2, "p95_e2e_s": 3, "p95_ttft_s": 4,
+                "utilization": 0.8, "iterations": 25, "max_concurrency": 26,
+                "blocked_by_budget": 20, "blocked_by_batch": 21,
+                "preemptions": 23, "recomputed_tokens": 24,
+                "reserved": 90, "internal": 91, "external": 0,
+                "paged_internal": 92, "reserved_avg": 20, "reserved_max": 21,
+                "internal_avg": 22, "internal_max": 23,
+                "paged_internal_avg": 24, "paged_internal_max": 25,
+            }
+        return {"n": 1, "kv": "contiguous", **values}
+
+    def fake_replay(model, requests, scheduler, **kwargs):
+        calls.append(kwargs)
+        return {
+            "requests": [],
+            "summary": summary(kwargs.get("step_cost_ns") is not None),
+        }
+
+    monkeypatch.setattr(offline, "replay_offline", fake_replay)
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "contiguous",
+        "--kv-budget", "1KiB", "--step-cost-ns", "1000000",
+    ])
+
+    assert rc == 0
+    assert [call.get("summary_contract") for call in calls] == ["ch09", "ch09"]
+    output = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert output["reserved_avg"] == 10
+    assert output["reserved_max"] == 11
+    assert output["internal_avg"] == 12
+    assert output["internal_max"] == 13
+    assert output["paged_internal_avg"] == 14
+    assert output["paged_internal_max"] == 15
+    assert output["blocked_by_budget"] == 2
+    assert output["blocked_by_batch"] == 1
+    assert output["preemptions"] == 3
+    assert output["recomputed_tokens"] == 4
+    assert output["time_s"] == 2
+    assert output["throughput_req_s"] == 0.5
+    assert "reserved" not in output
+    assert "internal" not in output
+    assert "paged_internal" not in output
+
+    clocks = output["meta"]["clock_by_column"]
+    for key in (
+        "iterations", "max_concurrency", "blocked_by_budget", "blocked_by_batch",
+        "preemptions", "recomputed_tokens", "reserved_avg", "reserved_max",
+        "internal_avg", "internal_max", "external", "paged_internal_avg",
+        "paged_internal_max",
+    ):
+        assert clocks[key] == "fixed", key
+    for key in (
+        "time_s", "throughput_req_s", "p50_e2e_s", "p95_e2e_s", "p95_ttft_s",
+        "utilization",
+    ):
+        assert clocks[key] == "real", key
+
+
+def _install_fake_sweep_replay(monkeypatch, calls):
+    from mie.engine import offline
+
+    model = _tiny_model()
+    monkeypatch.setattr(
+        cli, "_load_engine_and_tokenizer",
+        lambda *args, **kwargs: (model, model.cfg, None),
+    )
+
+    def fake_replay(model, requests, scheduler, **kwargs):
+        calls.append((requests, scheduler, kwargs))
+        return {
+            "requests": [],
+            "summary": {
+                "n": 2, "time_s": 1.0, "throughput_req_s": 2.0,
+                "p50_e2e_s": 1.0, "p95_e2e_s": 1.0, "p95_ttft_s": 1.0,
+                "utilization": 0.5, "iterations": 1, "max_concurrency": 2,
+                "blocked_by_budget": 1, "blocked_by_batch": 0,
+                "preemptions": 0, "recomputed_tokens": 0,
+                "reserved_avg": 1.0, "reserved_max": 2,
+                "internal_avg": 0.0, "internal_max": 0, "external": 0,
+                "paged_internal_avg": 0.0, "paged_internal_max": 0,
+                "kv": scheduler.kv,
+            },
+        }
+
+    monkeypatch.setattr(offline, "replay_offline", fake_replay)
+
+
+def test_cli_summary_kv_sweep_scopes_slot_and_uses_fresh_state(
+        monkeypatch, tmp_path,
+):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    calls = []
+    _install_fake_sweep_replay(monkeypatch, calls)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace),
+        "--kv", "contiguous", "--kv", "paged", "--slot-tokens", "4",
+        "--block-size", "2", "--kv-budget", "1KiB", "--max-batch", "2",
+        "--step-cost-ns", "1000000", "--table-out", "kv.json",
+    ])
+
+    assert rc == 0
+    assert len(calls) == 4
+    configurations = [
+        (scheduler.kv, scheduler.slot_tokens, scheduler.block_size, scheduler.kv_budget)
+        for _requests, scheduler, _kwargs in calls
+    ]
+    assert configurations == [
+        ("contiguous", 4, 2, 1024), ("contiguous", 4, 2, 1024),
+        ("paged", None, 2, 1024), ("paged", None, 2, 1024),
+    ]
+    request_objects = [request for requests, _scheduler, _kwargs in calls for request in requests]
+    assert len({id(request) for request in request_objects}) == len(request_objects)
+    assert all(not request.generated for request in request_objects)
+    assert all(call[2]["summary_contract"] == "ch09" for call in calls)
+
+    document = json.loads((tmp_path / "kv.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]][-2:] == [
+        "paged_internal_max", "kv",
+    ]
+    assert [row[-1] for row in document["rows"]] == ["contiguous", "paged"]
+    meta = json.loads((tmp_path / "kv.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["axis_columns"] == ["kv"]
+    assert meta["slot_tokens_by_row"] == [4, None]
+
+
+def test_cli_summary_block_size_sweep_forwards_each_row(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    calls = []
+    _install_fake_sweep_replay(monkeypatch, calls)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "paged",
+        "--block-size", "2", "--block-size", "4", "--kv-budget", "1KiB",
+        "--table-out", "blocks.json",
+    ])
+
+    assert rc == 0
+    assert [scheduler.block_size for _requests, scheduler, _kwargs in calls] == [2, 4]
+    assert [kwargs["block_size"] for _requests, _scheduler, kwargs in calls] == [2, 4]
+    document = json.loads((tmp_path / "blocks.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]][-3:] == [
+        "paged_internal_max", "block_size", "kv",
+    ]
+    assert [row[-2] for row in document["rows"]] == [2, 4]
+    meta = json.loads((tmp_path / "blocks.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["axis_columns"] == ["block_size"]
+    assert meta["slot_tokens_by_row"] == [None, None]
+
+
+@pytest.mark.parametrize(
+    "axis_args, table_name",
+    [
+        (["--kv", "contiguous", "--kv", "paged"], "kv-no-budget.json"),
+        (["--block-size", "2", "--block-size", "4"], "blocks-no-budget.json"),
+    ],
+)
+def test_cli_summary_repeat_axis_without_budget_is_unlimited(
+        monkeypatch, tmp_path, axis_args, table_name):
+    from bench.workload import write_trace
+
+    calls = []
+    _install_fake_sweep_replay(monkeypatch, calls)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), *axis_args,
+        "--table-out", table_name,
+    ])
+
+    assert rc == 0
+    assert len(calls) == 2
+    assert all(scheduler.kv_budget is None for _requests, scheduler, _kwargs in calls)
+    assert all(kwargs["kv_budget"] is None for _requests, _scheduler, kwargs in calls)
+
+
+def test_cli_summary_kv_budget_sweep_preserves_byte_values(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+    from mie.engine import offline
+
+    calls = []
+    _install_fake_sweep_replay(monkeypatch, calls)
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    rc = cli.main([
+        "serve", "--offline", "--trace", str(trace), "--kv", "paged",
+        "--block-size", "2", "--kv-budget", "1KiB", "--kv-budget", "2KiB",
+        "--admission", "current", "--preempt-on-pressure",
+        "--table-out", "budgets.json",
+    ])
+
+    assert rc == 0
+    assert [scheduler.kv_budget for _requests, scheduler, _kwargs in calls] == [1024, 2048]
+    assert [kwargs["kv_budget"] for _requests, _scheduler, kwargs in calls] == [1024, 2048]
+    document = json.loads((tmp_path / "budgets.json").read_text(encoding="utf-8"))
+    assert [column["name"] for column in document["columns"]][-3:] == [
+        "paged_internal_max", "kv_budget", "kv",
+    ]
+    assert [row[-2] for row in document["rows"]] == [1024, 2048]
+    meta = json.loads((tmp_path / "budgets.json.meta.json").read_text(encoding="utf-8"))
+    assert meta["axis_columns"] == ["kv_budget"]
+
+
+def test_cli_summary_rejects_missing_table_for_repeat_axis(monkeypatch, tmp_path):
+    from bench.workload import write_trace
+
+    trace = tmp_path / "trace.jsonl"
+    write_trace(trace, _trace_doc())
+
+    def unexpected_load(*args, **kwargs):
+        raise AssertionError("모델을 로드하면 안 된다")
+
+    monkeypatch.setattr(cli, "_load_engine_and_tokenizer", unexpected_load)
+    with pytest.raises(SystemExit):
+        cli.main([
+            "serve", "--offline", "--trace", str(trace),
+            "--kv", "contiguous", "--kv", "paged", "--kv-budget", "1KiB",
+        ])
+
+
+def test_ch09_burst_first_two_real_model_token_ids_match(tmp_path):
+    import time
+
+    from bench.workload import load_trace, write_trace
+    from mie.engine.offline import replay_offline
+    from mie.engine.request import Request
+    from mie.engine.scheduler import ContinuousScheduler
+
+    source = load_trace(ROOT / "bench" / "traces" / "ch09-burst.jsonl")
+    rows = source.get("requests", source.get("rows"))[:2]
+    assert [row["id"] for row in rows] == [0, 1]
+    for row in rows:
+        row["output_len"] = 4
+    header = dict(source["header"])
+    header["n"] = 2
+    trace = tmp_path / "ch09-burst-first-two.jsonl"
+    write_trace(trace, {"header": header, "rows": rows})
+    rows = load_trace(trace)["rows"]
+
+    model, _cfg, _tokenizer = cli._load_engine_and_tokenizer(
+        "smollm2-135m", "fp32", "cpu",
+    )
+    budget = 70778880
+
+    def replay(kv):
+        requests = [
+            Request(
+                int(row["id"]), float(row["arrival"]), list(row["prompt_ids"]),
+                int(row["output_len"]),
+            )
+            for row in rows
+        ]
+        scheduler = ContinuousScheduler(
+            max_batch=32, kv_budget=budget, block_size=16, kv=kv,
+            admission="final",
+        )
+        started = time.perf_counter()
+        result = replay_offline(
+            model, requests, scheduler, kv=kv, block_size=16,
+            kv_budget=budget, summary_contract="ch09",
+        )
+        elapsed = time.perf_counter() - started
+        assert result["summary"]["blocked_by_budget"] == 0
+        return {request.id: list(request.generated) for request in requests}, elapsed
+
+    started = time.perf_counter()
+    contiguous, contiguous_seconds = replay("contiguous")
+    paged, paged_seconds = replay("paged")
+    total_seconds = time.perf_counter() - started
+    print(
+        f"D6 contiguous_seconds={contiguous_seconds:.6f} "
+        f"paged_seconds={paged_seconds:.6f} total_seconds={total_seconds:.6f}"
+    )
+    assert all(len(tokens) == 4 for tokens in contiguous.values())
+    assert contiguous == paged

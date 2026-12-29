@@ -10,6 +10,20 @@ from pathlib import Path
 PACKAGES = ["mini-inference-engine", "numpy", "pytest"]
 
 
+def server_load_snapshot(loadavg=None, logical_cores=None) -> dict:
+    """서버 부하 meta에 필요한 loadavg와 논리 CPU 수만 읽는다."""
+    if loadavg is None:
+        loadavg = os.getloadavg()
+    if logical_cores is None:
+        logical_cores = os.cpu_count() or 1
+    return {
+        "loadavg_1m": float(loadavg[0]),
+        "loadavg_5m": float(loadavg[1]),
+        "loadavg_15m": float(loadavg[2]),
+        "logical_cores": logical_cores,
+    }
+
+
 def read_cpu_model(cpuinfo_path: Path) -> tuple[str | None, str | None]:
     try:
         text = Path(cpuinfo_path).read_text()

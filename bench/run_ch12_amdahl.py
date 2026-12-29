@@ -8,11 +8,15 @@ from pathlib import Path
 import sys
 
 from bench.run_ch12_stage_time import COLUMNS as STAGE_COLUMNS
-from bench.run_ch12_stage_time import coerce_stage_row
+from bench.run_ch12_stage_time import coerce_stage_row, table_sha256
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count, thread_metadata
 from sim.amdahl import amdahl_limit, amdahl_speedup
 
 INPUT_ID = "ch12-stage-time-smollm2-135m-cpu"
+STAGE_COMMAND = (
+    "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+    "--table-out ch12_stage_time.json"
+)
 COLUMNS = ("combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup")
 TARGET_STAGES = ("prefill", "decode", "sched")
 
@@ -79,6 +83,23 @@ def _improved(baseline_samples, combo_samples, name: str) -> bool:
     return combo_mean < baseline_mean - tolerance - 1e-12
 
 
+def _validate_input(document: dict, input_id: str | None) -> None:
+    meta = document.get("meta")
+    if not isinstance(meta, dict):
+        raise ValueError("stage-time 입력에 meta가 없다")
+    record_id = meta.get("inputs")
+    if not isinstance(record_id, str) or not record_id:
+        raise ValueError("stage-time 입력에 레코드 id가 없다")
+    if input_id is not None and input_id != record_id:
+        raise ValueError(f"stage-time 입력 id가 다르다: {input_id!r} != {record_id!r}")
+    if meta.get("command") != STAGE_COMMAND:
+        raise ValueError("stage-time 입력 명령이 기록된 레코드 명령과 다르다")
+    if meta.get("batch_size") != 1:
+        raise ValueError("Amdahl 계산은 배치 크기 1의 stage-time 입력만 받는다")
+    if meta.get("sha256") != table_sha256(document):
+        raise ValueError("stage-time 입력 sha256이 표 내용과 다르다")
+
+
 def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
     """Build predicted, measured, and limit speedups from stage-time rows.
 
@@ -88,8 +109,7 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
     values remain the source of the fractions and measured combined speedups.
     """
     rows = _rows(document)
-    if (document.get("meta") or {}).get("batch_size", 1) != 1:
-        raise ValueError("Amdahl 계산은 배치 크기 1의 stage-time 입력만 받는다")
+    _validate_input(document, input_id)
     measurements = _measurement_map(document)
     samples = {row["combo"]: _samples(measurements, row) for row in rows}
     baseline = rows[0]
@@ -99,6 +119,7 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
     output_rows = []
     included_stages = {}
     fraction_sums = {}
+    null_reasons = []
     for index, row in enumerate(rows):
         if row["total"] <= 0.0:
             raise ValueError(f"{row['combo']}의 total은 양수여야 한다")
@@ -118,11 +139,22 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
                 speedups.append(before / after)
         included_stages[row["combo"]] = included
         fraction_sums[row["combo"]] = math.fsum(fractions)
+        if index > 0 and not included:
+            predicted = None
+            limit = None
+            null_reasons.append({
+                "combo": row["combo"],
+                "fields": ["predicted_speedup", "limit_speedup"],
+                "reason": "no stage improved beyond the repeat-sample noise",
+            })
+        else:
+            predicted = amdahl_speedup(fractions, speedups)
+            limit = amdahl_limit(fractions)
         output_rows.append([
             row["combo"],
-            amdahl_speedup(fractions, speedups),
+            predicted,
             baseline["total"] / row["total"],
-            amdahl_limit(fractions),
+            limit,
         ])
 
     meta = {
@@ -134,6 +166,8 @@ def build_amdahl_table(document: dict, input_id: str | None = None) -> dict:
     meta["batch_size"] = 1
     meta["included_stages"] = included_stages
     meta["fraction_sum"] = fraction_sums
+    if null_reasons:
+        meta["null_reasons"] = null_reasons
     return {
         "columns": [
             {"name": "combo"},

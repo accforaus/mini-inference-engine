@@ -1,5 +1,6 @@
 """GPU-free contracts for F178 replay clocks and ch12 derived tables."""
 
+import hashlib
 import json
 import shlex
 import tomllib
@@ -40,11 +41,21 @@ def _stage_row(combo, prefill, decode, sched, other, total):
 
 def _stage_document(rows):
     names = ["combo", "prefill", "decode", "sched", "other", "total"]
-    return {
+    document = {
         "columns": [{"name": name} for name in names],
         "rows": [[row[name] for name in names] for row in rows],
         "meta": {"inputs": "ch12-stage-time-smollm2-135m-cpu", "batch_size": 1},
     }
+    payload = {"columns": document["columns"], "rows": document["rows"]}
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    document["meta"].update({
+        "command": (
+            "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+            "--table-out ch12_stage_time.json"
+        ),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    })
+    return document
 
 
 def _fake_serve(monkeypatch, argv):
@@ -89,6 +100,7 @@ def test_f178_fixed_step_cost_is_selected_only_for_schedule_shape_records():
     fixed_ids = {
         "ch09-max-concurrency-smollm2-135m-cpu",
         "ch09-waste-vs-blocksize-cpu",
+        "ch09-preemption-count-smollm2-135m-cpu",
     }
     actual_fixed_ids = {
         record_id
@@ -103,8 +115,8 @@ def test_f178_fixed_step_cost_is_selected_only_for_schedule_shape_records():
         assert "--trials" in argv, record_id
         assert int(argv[argv.index("--trials") + 1]) >= 5, record_id
 
-    # Timing records keep the real clock.  The two records above instead use
-    # separate fixed-shape and real-time replays; their time columns are not
+    # Timing records keep the real clock.  The fixed-shape records above instead
+    # use separate fixed-shape and real-time replays; their time columns are not
     # supposed to become fixed-clock measurements.
     real_time_ids = {
         "ch09-step-latency-vs-blocksize-smollm2-135m-cpu",
@@ -174,26 +186,34 @@ def test_replay_fixed_cost_never_reads_the_wall_clock(monkeypatch):
     assert result["step_timings"][0]["duration_s"] == 2.0
 
 
-def test_ablation_trials_derive_contributions_from_median_raw_metrics(monkeypatch):
+def test_ablation_trials_derive_contributions_from_round_differences(monkeypatch):
     from bench import run_ch12_ablation as runner
 
     steps = ("nocache", "kv")
     trial_count = 3
-    # Each group is one configuration's samples in measurement order.  The
-    # median of per-trial differences would be 5 and 0, not the required 10 and 30.
-    groups = [
-        [_row(value) for value in (10, 20, 100)],
-        [_row(value) for value in (15, 30, 40)],
-        [_row(value) for value in (10, 50, 60)],
-        [_row(value) for value in (10, 20, 100)],
-    ]
-    call_count = [0]
+    combo_by_flags = {
+        tuple(sorted(flags.items())): combo
+        for _step, flags, combo in runner.cumulative_configs(steps)
+    }
+    values = {
+        "nocache": [10.0, 20.0, 10.0],
+        "nocache+kv": [15.0, 35.0, 20.0],
+    }
+    design = [combo for _step, _flags, combo in runner.cumulative_configs(steps)]
+    calls = []
+    round_slot = {}
 
-    def fake_measure(*args, **kwargs):
-        index = call_count[0]
-        call_count[0] += 1
-        group = groups[index // trial_count]
-        return dict(group[index % trial_count])
+    def fake_measure(_model, _cfg, _rows, flags, **_kwargs):
+        combo = combo_by_flags[tuple(sorted(flags.items()))]
+        index = len(calls) // len(design)
+        calls.append(combo)
+        if len(calls) <= len(design):
+            return _row(999)
+        if combo not in round_slot or round_slot[combo][0] != index:
+            round_slot[combo] = (index, 0)
+        order_index, seen = round_slot[combo]
+        round_slot[combo] = (order_index, seen + 1)
+        return _row(values[combo][order_index - 1])
 
     monkeypatch.setattr(runner, "measure_configuration", fake_measure)
     trace = {"rows": [{"id": 0, "arrival": 0.0, "prompt_ids": [1], "output_len": 1}]}
@@ -203,10 +223,23 @@ def test_ablation_trials_derive_contributions_from_median_raw_metrics(monkeypatc
 
     names = [column["name"] for column in table["columns"]]
     kv_row = table["rows"][1]
-    assert kv_row[names.index("throughput_req_s")] == 30
-    assert kv_row[names.index("cumulative_throughput_req_s_contribution")] == 10
-    assert kv_row[names.index("removal_throughput_req_s_contribution")] == 30
+    assert kv_row[names.index("throughput_req_s")] == 20.0
+    assert kv_row[names.index("cumulative_throughput_req_s_contribution")] == 10.0
+    assert kv_row[names.index("cumulative_throughput_req_s_contribution_min")] == 5.0
+    assert kv_row[names.index("cumulative_throughput_req_s_contribution_max")] == 15.0
+    sign_changed = kv_row[names.index("cumulative_throughput_req_s_contribution_sign_changed")]
+    assert sign_changed == 0
+    assert type(sign_changed) is int
+    assert kv_row[names.index("removal_throughput_req_s_contribution")] is None
+    assert kv_row[names.index("removal_throughput_req_s_contribution_max")] is None
+    removal_sign = kv_row[names.index("removal_throughput_req_s_contribution_sign_changed")]
+    assert removal_sign is None
     assert table["meta"]["trials"]["n"] == trial_count
+    assert table["meta"]["warmup"] == design
+    assert table["meta"]["round_order"] == [
+        runner._rotate(design, index) for index in range(trial_count)
+    ]
+    assert len(calls) == len(design) + trial_count * len(design)
     assert all(
         "ratio" not in name and "/" not in name
         for name in names if name.endswith("_contribution")

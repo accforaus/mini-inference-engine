@@ -15,8 +15,8 @@
   : 3.6, 4.6, 5.4절에 적힌 책 확장안 신규 id(메모가 kind를 주지 않는 id)
 4. 01-llm-inference.md @ 777ce54a7f5989c49ecde8c91de2345e92913943
   : ch06 레코드 표(kind)
-5. 01-llm-inference.md @ f3d0a2fbd6df9e1615a3aca7d89b6f1a4826ed93
-  : ch16 레코드 표(kind, 열 이름). 옮긴 시각: 2026-12-19(티켓 F155).
+5. 01-llm-inference.md @ 7c34c092aad9688da71724089d9628e94c351618
+  : ch16 레코드 표(kind, 열 이름). 옮긴 시각: 2026-12-28.
 6. 01-llm-inference.md @ 71fa302e87d9086e58d55e727340f74a77ec2ed6
   : ch09 레코드 표(kind 열)
 
@@ -96,9 +96,10 @@
 
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |
 |---|---|---|---|
-| `ch16-metrics-vs-log-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표로 추정한 TTFT 분위수와 오프라인 로그 분위수. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max`, `threads` | CPU |
-| `ch16-metrics-overhead-smollm2-135m-cpu` | measured | 표 레코드(S14). 지표 켬·끔 처리량. 열 `n`, `completed`, `errors`, `throughput_req_s`, `p50_ttft_ms`, `p95_ttft_ms`, `threads` | CPU |
-| `ch16-saturation-sweep-smollm2-135m-cpu` | measured | 표 레코드(S14). 도착률별 p95 TTFT, KV 사용률, 선점 수, 대기열 길이. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `kv_cache_usage_max`, `num_preemptions`, `queue_length_max`, `threads` | CPU |
+| `ch16-metrics-vs-log-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 지표로 추정한 TTFT 분위수와 오프라인 로그 분위수. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `queue_length_max`, `threads` | CPU |
+| `ch16-metrics-overhead-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 지표 켬·끔 짝 비교와 쌍별 차이. 열 `metrics`, `round`, `n`, `completed`, `errors`, `throughput_req_s`, `p50_ttft_ms`, `p95_ttft_ms`, `threads`, `delta_metric`, `delta_pct_median`, `delta_pct_min`, `delta_pct_max`, `sign_flipped` | CPU |
+| `ch16-saturation-sweep-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 도착률별 대기열·TTFT·errors. 열 `rate`, `n`, `completed`, `errors`, `throughput_req_s`, `p95_ttft_ms_log`, `p95_ttft_ms_hist`, `queue_length_max`, `threads` | CPU |
+| `ch16-kv-pressure-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 같은 KV 예산의 실제 블록 사용률·대기열·선점 관찰. 열 `rate`, `kv_budget`, `n`, `completed`, `errors`, `block_usage_max`, `queue_length_max`, `preemptions`, `recomputed_tokens`, `p95_ttft_ms`, `threads` | CPU |
 ## series 01 문서 ch08 레코드 표
 
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |
@@ -163,9 +164,10 @@
 
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |
 |---|---|---|---|
-| `ch12-flags-equivalence-smollm2-135m-cpu` | measured | 표 레코드(S14). 플래그 조합별 행. 열: `combo`(x), `match`(조합과 기준 판의 greedy 토큰열 일치 0/1), `tokens`(비교한 토큰 수). 그림은 `y="match"`로 그린다(기본 규칙대로면 `match`가 빠진다) | CPU |
-| `ch12-stage-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 요청 하나의 단계별 시간과 비율. 배치 크기 고정. 기능 조합별 행이고, 첫 행은 기준 판(모든 최적화를 끈 판)이다. 단계 열은 `prefill`, `decode`, `sched`(스케줄링 오버헤드), `other`(전체 지연에서 앞 세 단계를 뺀 나머지: 토큰화, 샘플링, 입출력)다. 네 열의 합이 전체 지연이다. 비율 \(f_i\)는 기준 판 행에서 계산한다 | CPU |
+| `ch12-flags-equivalence-smollm2-135m-cpu` | measured | 표 레코드(S14). 플래그 조합별 행. 열: `combo`(x), `match`(조합과 기준 판의 greedy 토큰열 일치 0/1), `tokens`(비교한 토큰 수), `prefix_hit_tokens`, `prefill_chunks`, `effective`(의존 관계 적용 구성). 그림은 `y="match"`로 그린다(기본 규칙대로면 `match`가 빠진다) | CPU |
+| `ch12-stage-time-smollm2-135m-cpu` | measured | 표 레코드(S14). 요청 하나의 단계별 시간과 비율. 배치 크기 고정. 기능 조합별 행이고, 첫 행은 기준 판(모든 최적화를 끈 판)이다. 단계 열은 `prefill`, `decode`, `sched`(스케줄링 오버헤드, 블록 저장소와 블록 할당 시간), `other`(전체 지연에서 앞 세 단계를 뺀 나머지: 토큰 선택·콜백·입출력; 토큰화는 측정 시작 전에 끝나므로 제외)다. 네 열의 합이 전체 지연이다. 비율 \(f_i\)는 기준 판 행에서 계산한다 | CPU |
 | `ch12-amdahl-smollm2-135m-cpu` | computed (측정 파생, 4.1절) | 표 레코드(S14). 기능 조합별 행. 열: `combo`(x), `predicted_speedup`, `measured_latency_ratio`, `limit_speedup`. 단위는 모두 배이고, 세 열 모두 1보다 크면 빨라진 것이다. 열 정의는 아래 목록에 있다. `inputs` = `ch12-stage-time-smollm2-135m-cpu` | CPU |
+| `ch12-interaction-smollm2-135m-sharedprefix-cpu` | computed (측정 파생, 4.1절) | 표 레코드(S14). paged·prefix·without_prefix·chunked 네 조건의 회차별 상호작용을 TTFT와 TPOT에 계산한다. 열: `metric`, `median`, `min`, `max`, `sign_changed`. `inputs` = `ch12-ablation-smollm2-135m-sharedprefix-cpu` | CPU |
 
 ## series 01 문서 ch15 레코드 표
 
@@ -194,13 +196,13 @@
 | 레코드 id | kind | 무엇을 어떻게 | 환경 |
 |---|---|---|---|
 | `ch13-weight-bytes-smollm2-135m-model` | computed | **(신규)** 표 레코드(S14). dtype별 가중치 바이트. 열 `dtype`, `bytes` | 계산 |
-| `ch13-ppl-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 가중치 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl` | CPU |
+| `ch13-ppl-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). 가중치 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl`, `n_tokens` | CPU |
 | `ch13-greedy-agree-int8-smollm2-135m-cpu` | measured | **(신규)** 스칼라. int8과 기준 판의 greedy 토큰 일치율 | CPU |
-| `ch13-decode-step-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). dtype별 단계 지연과 반복 수. 열 `position`, `mode`, `n`, `median`, `p95` | CPU |
-| `ch13-kv-bytes-int8-smollm2-135m-model` | computed | **(신규)** 표 레코드(S14). K·V dtype별 캐시 바이트. 열 `seq`, `bytes` | 계산 |
+| `ch13-decode-step-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). dtype별 단계 지연과 반복 수. 열 `position`, `mode`, `n`, `median`, `trial_min`, `trial_max` | CPU |
+| `ch13-kv-bytes-int8-smollm2-135m-model` | computed | **(신규)** 표 레코드(S14). K·V dtype별 캐시 바이트. 열 `seq`, `k_code_bytes`, `k_scale_bytes`, `k_residual_bytes`, `v_code_bytes`, `v_scale_bytes`, `bytes`, `bf16_bytes`, `per_element_bytes` | 계산 |
 | `ch13-kv-int8-logits-maxabs-smollm2-135m-cpu` | measured | **(신규)** 스칼라. KV int8과 기준 판의 로짓 최대 절대 오차 | CPU |
-| `ch13-ppl-kv-int8-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). KV 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl` | CPU |
-| `ch13-plan-kv-int8-qwen3-8b-24gib-model` | computed | **(신규)** 표 레코드(S14). 24 GiB 예산 preset의 문맥·동시 요청 수. 활성값·오버헤드는 가정값이며 실제 GPU 측정이 아니다. 열 `kv_dtype`, `weights_dtype`, `budget_gib`, `util`, `weight_bytes`, `activation_assumed`, `overhead_assumed`, `available_bytes`, `per_token_bytes`, `max_context`, `max_concurrent_requests` | 계산 |
+| `ch13-ppl-kv-int8-smollm2-135m-cpu` | measured | **(신규)** 표 레코드(S14). KV 방식별 퍼플렉서티. 열 `weights`, `kv_dtype`, `ppl`, `n_tokens`, `k_quantized_tokens` | CPU |
+| `ch13-plan-kv-int8-qwen3-8b-24gib-model` | computed | **(신규)** 표 레코드(S14). 24 GiB 예산 preset의 문맥·동시 요청 수. 활성값·오버헤드는 가정값이며 실제 GPU 측정이 아니다. 열 `kv_dtype`, `weights_dtype`, `budget_gib`, `util`, `weight_bytes`, `activation_assumed`, `overhead_assumed`, `available_bytes`, `per_token_bytes`, `max_context`, `kv_bytes_at_max_context`, `bf16_bytes_at_max_context`, `per_element_bytes_at_max_context`, `max_concurrent_requests` | 계산 |
 
 ## series 01 문서 ch14 레코드 표
 
@@ -219,6 +221,6 @@
 | `ch09-max-concurrency-smollm2-135m-cpu` | measured | 표 레코드(S14). 같은 예산에서 최대 동시 요청 수 | CPU |
 | `ch09-waste-vs-blocksize-cpu` | measured | 표 레코드(S14). 할당기 통계로 본 낭비율(분류별) | CPU |
 | `ch09-step-latency-vs-blocksize-smollm2-135m-cpu` | measured | 표 레코드(S14). 블록 크기별 단계 지연 | CPU |
-| `ch09-cow-blocks-cpu` | measured | 표 레코드(S14). 샘플 수별 사용 블록 수 | CPU |
+| `ch09-cow-blocks-cpu` | computed | 표 레코드(S14). 샘플 수별 사용 블록 수 | 계산 |
 | `ch09-serving-paged-qwen3-8b-gpu` | measured | 표 레코드(S14). ch08 실험에 paged 추가 | **GPU** |
 | `ch09-sim-example-illustrative` | illustrative | 표 레코드(S14). 시뮬레이터 기본 시나리오 | 계산 |

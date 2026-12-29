@@ -15,22 +15,71 @@ import json
 import queue
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mie import metrics as M
+from mie.constrained_decoding import build_vocab_index
+from mie.generate import decode_step, prefill
+from mie.kv.contiguous import ContiguousKVCache
+from mie.schema import SchemaError, compile_schema
 
 MIE_VERSION = "0.0.4"  # /metrics 응답의 버전 표시(책 ch16 기준점)
 
 _DEFAULT_OUTPUT_LEN = 8
+_SCHEMA_INDEX_CACHE_LIMIT = 4
+
+
+def _schema_kwargs(body):
+    if "schema" in body:
+        return {"schema": body["schema"]}
+    return {}
+
+
+def _normalize_schema_for_cache(value, *, preserve_object_order=False):
+    """스키마 키 순서는 정규화하되 객체 property 선언 순서는 보존한다."""
+    if isinstance(value, dict):
+        keys = list(value) if preserve_object_order else sorted(value, key=str)
+        return {
+            key: _normalize_schema_for_cache(
+                value[key], preserve_object_order=(key == "properties"))
+            for key in keys
+        }
+    if isinstance(value, list):
+        return [_normalize_schema_for_cache(item) for item in value]
+    return value
+
+
+def _schema_cache_key(schema):
+    normalized = _normalize_schema_for_cache(schema)
+    return json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+
+
+def _content_ids(new_ids, eos_id):
+    """EOS 앞의 토큰만 남긴다. EOS 자체는 본문에 포함하지 않는다."""
+    content = []
+    for token_id in new_ids:
+        if eos_id is not None and token_id == eos_id:
+            break
+        content.append(token_id)
+    return content
+
+
+def _model_logits(output):
+    if hasattr(output, "logits"):
+        return output.logits
+    if isinstance(output, (tuple, list)):
+        return output[0]
+    return output
 
 
 class _Job:
     __slots__ = (
         "prompt_ids", "output_len", "arrival_ns", "first_ns", "done", "result", "error",
-        "on_token",
+        "on_token", "schema",
     )
 
-    def __init__(self, prompt_ids, output_len, arrival_ns, on_token=None):
+    def __init__(self, prompt_ids, output_len, arrival_ns, on_token=None, schema=None):
         self.prompt_ids = prompt_ids
         self.output_len = output_len
         self.arrival_ns = arrival_ns
@@ -39,6 +88,7 @@ class _Job:
         self.result = None
         self.error = None
         self.on_token = on_token
+        self.schema = schema
 
 
 class ServingEngine:
@@ -72,7 +122,7 @@ class ServingEngine:
 
     # -- 요청 접수 -----------------------------------------------------------
 
-    def submit(self, prompt_ids, output_len, *, on_token=None):
+    def submit(self, prompt_ids, output_len, *, on_token=None, schema=None):
         """요청을 대기열에 넣고 완료될 때까지 기다린다. {"text", "ttft_s", "e2e_s"}를 돌려준다.
 
         on_token을 주면 생성기마다 다른 콜백 시그니처를 유지하면서 토큰 id를 순서대로 받는다.
@@ -80,7 +130,7 @@ class ServingEngine:
         with self._submit_lock:
             if self._shutdown.is_set():
                 raise RuntimeError("엔진이 내보내진 상태다")
-            job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns(), on_token)
+            job = _Job(list(prompt_ids), int(output_len), time.monotonic_ns(), on_token, schema)
             self._jobs.add(job)
             self.started.inc()
             self._queue.put(job)
@@ -162,6 +212,8 @@ class ServingEngine:
                 generate_kwargs = {"on_first_token": on_first_token}
                 if job.on_token is not None:
                     generate_kwargs["on_token"] = on_token
+                if job.schema is not None:
+                    generate_kwargs["schema"] = job.schema
                 text, kv_usage = self.generator.generate(
                     job.prompt_ids, job.output_len, **generate_kwargs)
                 end_ns = time.monotonic_ns()
@@ -176,7 +228,11 @@ class ServingEngine:
                     if self.metrics_enabled:
                         self.ttft.observe(ttft_s)
                         self.completed.inc()
-                    job.result = {"text": text, "ttft_s": ttft_s, "e2e_s": e2e_s}
+                    result = {"text": text, "ttft_s": ttft_s, "e2e_s": e2e_s}
+                    if job.schema is not None:
+                        result["finish_reason"] = getattr(
+                            self.generator, "last_finish_reason", "length")
+                    job.result = result
                     job.done.set()
                     self._jobs.discard(job)
             except Exception as exc:  # noqa: BLE001 - 요청 단위 오류는 결과로 돌려준다
@@ -239,6 +295,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(stream, bool):
             self._send_json(400, {"error": "stream은 bool이어야 한다"})
             return
+        schema_kwargs = _schema_kwargs(body)
         tokenizer = getattr(serving.generator, "tokenizer", None)
         if tokenizer is None:
             self._send_json(500, {"error": "생성기에 토크나이저가 없다"})
@@ -253,7 +310,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not stream:
             try:
-                result = serving.submit(prompt_ids, max_tokens)
+                result = serving.submit(prompt_ids, max_tokens, **schema_kwargs)
             except Exception as exc:  # noqa: BLE001
                 self._send_json(500, {"error": str(exc)})
                 return
@@ -281,7 +338,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_sse({"choices": [{"delta": {"content": piece}}]})
 
         try:
-            serving.submit(prompt_ids, max_tokens, on_token=on_token)
+            result = serving.submit(
+                prompt_ids, max_tokens, on_token=on_token, **schema_kwargs)
         except Exception as exc:  # noqa: BLE001 - 이미 SSE 헤더를 보낸 후 오류를 알린다
             self._send_sse({"error": str(exc)})
         else:
@@ -289,6 +347,10 @@ class _Handler(BaseHTTPRequestHandler):
                 piece = tokenizer.decode(pending_ids)
                 if piece:
                     self._send_sse({"choices": [{"delta": {"content": piece}}]})
+            if "finish_reason" in result:
+                self._send_sse({"choices": [{
+                    "delta": {}, "finish_reason": result["finish_reason"],
+                }]})
         self._send_sse("[DONE]")
 
     def _do_v1_completions(self, serving, body):
@@ -306,6 +368,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(stream, bool):
             self._send_json(400, {"error": "stream은 bool이어야 한다"})
             return
+        schema_kwargs = _schema_kwargs(body)
         tokenizer = getattr(serving.generator, "tokenizer", None)
         if tokenizer is None:
             self._send_json(500, {"error": "생성기에 토크나이저가 없다"})
@@ -319,13 +382,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         if not stream:
             try:
-                result = serving.submit(prompt_ids, max_tokens, on_token=count_token)
+                result = serving.submit(
+                    prompt_ids, max_tokens, on_token=count_token, **schema_kwargs)
             except Exception as exc:  # noqa: BLE001
                 self._send_json(500, {"error": str(exc)})
                 return
             self._send_json(200, {
                 "choices": [{
-                    "text": result["text"], "index": 0, "finish_reason": "length",
+                    "text": result["text"], "index": 0,
+                    "finish_reason": result.get("finish_reason", "length"),
                 }],
                 "usage": {"completion_tokens": token_count},
             })
@@ -339,14 +404,16 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         pending_ids = []
+        buffered = False
 
         def on_stream_token(token):
-            nonlocal token_count
+            nonlocal token_count, buffered
             token_count += 1
             pending_ids.append(token)
             piece = tokenizer.decode(pending_ids)
             if "\ufffd" in piece:
                 piece = ""
+                buffered = True
             else:
                 pending_ids.clear()
             if piece:
@@ -355,17 +422,27 @@ class _Handler(BaseHTTPRequestHandler):
                 }]})
 
         try:
-            serving.submit(prompt_ids, max_tokens, on_token=on_stream_token)
+            result = serving.submit(
+                prompt_ids, max_tokens, on_token=on_stream_token, **schema_kwargs)
         except Exception as exc:  # noqa: BLE001 - SSE 헤더 이후에는 이벤트로 오류를 알린다
             self._send_sse({"error": str(exc)})
             self._send_sse("[DONE]")
             return
         if pending_ids:
             piece = tokenizer.decode(pending_ids)
-            if piece and "\ufffd" not in piece:
+            if piece:
                 self._send_sse({"choices": [{
                     "text": piece, "index": 0, "finish_reason": None,
                 }]})
+        batch_completions = getattr(serving, "max_batch", 1) > 1
+        if "finish_reason" in result or buffered or batch_completions:
+            self._send_sse({"choices": [{
+                "text": "", "index": 0,
+                "finish_reason": (
+                    getattr(serving.generator, "last_finish_reason", "length")
+                    if batch_completions else result.get("finish_reason", "length")
+                ),
+            }]})
         self._send_sse({"choices": [], "usage": {"completion_tokens": token_count}})
         self._send_sse("[DONE]")
 
@@ -383,6 +460,20 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_json(400, {"error": "본문은 객체여야 한다"})
             return
+        if "schema" in body and getattr(serving, "max_batch", 1) > 1:
+            self._send_json(400, {"error": "배치 서빙은 schema 요청을 지원하지 않는다"})
+            return
+        if "schema" in body:
+            try:
+                prepare = getattr(serving.generator, "prepare_schema", None)
+                if prepare is not None:
+                    # 스트리밍 헤더 전에 색인 구축과 어휘 도달성을 끝낸다.
+                    prepare(body["schema"])
+                else:
+                    compile_schema(body["schema"])
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
         if self.path == "/v1/completions":
             self._do_v1_completions(serving, body)
             return
@@ -407,8 +498,9 @@ class _Handler(BaseHTTPRequestHandler):
                 or output_len < 1):
             self._send_json(400, {"error": "output_len은 1 이상의 정수여야 한다"})
             return
+        schema_kwargs = _schema_kwargs(body)
         try:
-            result = serving.submit(prompt_ids, output_len)
+            result = serving.submit(prompt_ids, output_len, **schema_kwargs)
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": str(exc)})
             return
@@ -447,11 +539,136 @@ class GenerationEngine:
                                                        device=device)).eval()
         self.tokenizer = Tokenizer.from_pretrained(path)
         self.engine = Engine(self.model, config if config is not None else EngineConfig())
+        self._schema_index_cache = OrderedDict()
+        self._schema_index_lock = threading.Lock()
+        self.last_finish_reason = "length"
+        self.last_kv_usage = 0.0
 
-    def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None):
-        """프롬프트 id 목록으로 output_len개 생성한다. (텍스트, kv_cache_usage)를 돌려준다."""
-        new_ids = self.engine.generate(
-            prompt_ids, output_len, on_first_token=on_first_token, on_token=on_token,
+    def _cache_state(self):
+        """__new__로 만든 가짜 생성기도 같은 캐시 초기화를 거치게 한다."""
+        if not hasattr(self, "_schema_index_cache"):
+            self._schema_index_cache = OrderedDict()
+        if not hasattr(self, "_schema_index_lock"):
+            self._schema_index_lock = threading.Lock()
+
+    def prepare_schema(self, schema):
+        """정규화한 스키마 JSON당 어휘 색인 하나를 만들고 제한된 개수만 보관한다."""
+        self._cache_state()
+        try:
+            key = _schema_cache_key(schema)
+        except (TypeError, ValueError) as exc:
+            raise SchemaError(f"스키마를 정규화할 수 없다: {exc}") from exc
+        with self._schema_index_lock:
+            cached = self._schema_index_cache.get(key)
+            if cached is not None:
+                self._schema_index_cache.move_to_end(key)
+                return cached
+
+            # 캐시가 없는 경우에만 변환·색인 구축을 한다. 이 오류는 HTTP 접수
+            # 단계에서 400으로 바뀌고 스트리밍 헤더가 나가기 전에 끝난다.
+            fsm = compile_schema(schema)
+            decoded = self.tokenizer.decoded_token_texts()
+            token_ids = sorted(decoded)
+            vocab = [decoded[token_id] for token_id in token_ids]
+            config = getattr(self.model, "config", None) or getattr(self, "cfg", None)
+            vocab_size = getattr(config, "vocab_size", None)
+            eos_id = getattr(self.tokenizer, "eos_id", None)
+            if vocab_size is None:
+                highest = token_ids + ([eos_id] if eos_id is not None else [])
+                vocab_size = max(highest, default=-1) + 1
+            device = getattr(self.model, "device", getattr(self, "device", "cpu"))
+            index = build_vocab_index(
+                fsm, vocab, token_ids=token_ids, eos_id=eos_id,
+                vocab_size=vocab_size, device=device,
+            )
+            while len(self._schema_index_cache) >= _SCHEMA_INDEX_CACHE_LIMIT:
+                self._schema_index_cache.popitem(last=False)
+            self._schema_index_cache[key] = index
+            return index
+
+    def generate(self, prompt_ids, output_len, *, on_first_token=None, on_token=None,
+                 schema=None):
+        """프롬프트 id 목록으로 생성한다. (텍스트, 실제 KV 사용률)를 돌려준다."""
+        if schema is None:
+            # schema가 없는 legacy 경로는 기존 engine 호출과 응답을 그대로 유지한다.
+            new_ids = self.engine.generate(
+                prompt_ids, output_len, on_first_token=on_first_token, on_token=on_token,
+            )
+            text = self.tokenizer.decode(new_ids)
+            return text, self.engine.last_kv_usage
+
+        index = self.prepare_schema(schema)
+        new_ids = self._generate_constrained(
+            prompt_ids, output_len, schema, index=index,
+            on_first_token=on_first_token, on_token=on_token,
         )
-        text = self.tokenizer.decode(new_ids)
-        return text, self.engine.last_kv_usage
+        eos_id = getattr(self.tokenizer, "eos_id", None)
+        text = self.tokenizer.decode(_content_ids(new_ids, eos_id))
+        return text, self.last_kv_usage
+
+    def _generate_constrained(self, prompt_ids, output_len, schema, *, index=None,
+                              on_first_token=None, on_token=None):
+        """구축한 색인과 기존 prefill/decode_step KV 경로로 greedy 생성한다."""
+        import torch
+
+        if output_len < 1:
+            raise ValueError("output_len은 1 이상이어야 한다")
+        if index is None:
+            index = self.prepare_schema(schema)
+        fsm = index.fsm
+        eos_id = index.eos_id
+        prompt_ids = list(prompt_ids)
+        device = getattr(self.model, "device", getattr(self, "device", "cpu"))
+        dtype = getattr(self.model, "dtype", getattr(self, "_torch_dtype", torch.float32))
+        cache_cfg = getattr(self, "cfg", None) or getattr(self.model, "cfg", None)
+        if cache_cfg is None:
+            cache_cfg = getattr(self.model, "config", None)
+        if cache_cfg is None:
+            raise ValueError("모델 설정을 찾을 수 없어 KV 캐시를 만들 수 없다")
+        max_seq = len(prompt_ids) + output_len
+        cache = ContiguousKVCache(
+            cache_cfg, batch=1, dtype=dtype, impl="prealloc", max_seq=max_seq,
+            device=device,
+        )
+        ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+        new_ids = []
+        states = fsm.start
+        first = False
+        self.last_finish_reason = "length"
+
+        def emit(token):
+            nonlocal first
+            if not first:
+                if on_first_token is not None:
+                    on_first_token()
+                first = True
+            if on_token is not None:
+                on_token(token)
+
+        with torch.no_grad():
+            logits = _model_logits(prefill(self.model, ids, cache))
+            while len(new_ids) < output_len:
+                last = logits[0, -1]
+                mask = index.mask(states, device=last.device)
+                if mask.shape != last.shape:
+                    raise ValueError("색인 어휘 크기와 모델 로짓 크기가 다르다")
+                last = last.masked_fill(~mask, float("-inf"))
+                if not torch.isfinite(last).any():
+                    raise ValueError("현재 FSM 상태에 허용할 토큰이 없다")
+                token = int(torch.argmax(last).item())
+                new_ids.append(token)
+                emit(token)
+                if eos_id is not None and token == eos_id:
+                    self.last_finish_reason = "stop"
+                    break
+                states = index.next_state(states, token)
+                if states is None:
+                    raise ValueError("허용되지 않은 토큰으로 FSM이 전이됐다")
+                if len(new_ids) == output_len:
+                    break
+                logits = _model_logits(decode_step(self.model, token, cache))
+
+        self.last_kv_usage = min(1.0, cache.seq_len / max_seq)
+        if hasattr(self, "engine"):
+            self.engine.last_kv_usage = self.last_kv_usage
+        return new_ids

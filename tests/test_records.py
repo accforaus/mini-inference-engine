@@ -14,6 +14,7 @@ ch06 레코드 표에 나오는 레코드 id 전부가 표에 있어야 한다(�
 레코드 중 표를 내는 명령은 실제로 돌려 낸 열 이름과 표의 열을 대조한다.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -31,7 +32,7 @@ NO_COMMAND = "없음"
 
 # 메모 3.6절(ch01 6개), 4.6절(ch02 6개), 5.4절(ch03 10개), 6.6절(ch04 11개),
 # ch05 6개, ch06 레코드 표 7개, ch07 5개, 시리즈 문서 ch10 레코드 표 6개, ch11 레코드 표 6개, ch13 8개,
-# 시리즈 문서 ch14 레코드 표 4개, ch16 레코드 표 3개, ch15 5개, ch09 7개, ch08 6개. MEMO_IDS 총 96개, F149_IDS 2개.
+# 시리즈 문서 ch14 레코드 표 4개, ch16 레코드 표 4개, ch15 5개, ch09 7개, ch08 6개. MEMO_IDS 총 97개, F149_IDS 2개.
 MEMO_IDS = [
     "ch01-step-latency-smollm2-135m-nocache-cpu",
     "ch01-tokens-per-sample-ko-en-cpu",
@@ -112,6 +113,7 @@ MEMO_IDS = [
     "ch16-metrics-vs-log-smollm2-135m-cpu",
     "ch16-metrics-overhead-smollm2-135m-cpu",
     "ch16-saturation-sweep-smollm2-135m-cpu",
+    "ch16-kv-pressure-smollm2-135m-cpu",
     "ch15-rope-wavelength-smollm2-135m-model",
     "ch15-passkey-smollm2-135m-cpu",
     "ch15-ppl-vs-length-smollm2-135m-cpu",
@@ -138,6 +140,11 @@ F149_IDS = [
     "ch02-layer-error-smollm2-135m-bf16-cpu",
 ]
 
+# F198 결정 5가 지시서부터 추가하는 ch13 측정 레코드.
+F198_IDS = [
+    "ch13-activation-outliers-smollm2-135m-cpu",
+]
+
 AUXILIARY_RECORD_IDS = [
     "ch01-sampling-dist-test-cpu",
     "ch02-greedy-same-context-smollm2-135m-bf16-cpu",
@@ -147,7 +154,7 @@ AUXILIARY_RECORD_IDS = [
 ]
 AUXILIARY_RECORD_NOTE = "설계¦서 표 밖 보조 레코드".replace("¦", "")
 
-# ch12 record table: six CPU entries and four GPU follow-up entries.
+# ch12 record table: seven CPU entries and four GPU follow-up entries.
 CH12_IDS = [
     "ch12-ablation-smollm2-135m-chat-cpu",
     "ch12-ablation-smollm2-135m-sharedprefix-cpu",
@@ -155,6 +162,7 @@ CH12_IDS = [
     "ch12-flags-equivalence-smollm2-135m-cpu",
     "ch12-stage-time-smollm2-135m-cpu",
     "ch12-amdahl-smollm2-135m-cpu",
+    "ch12-interaction-smollm2-135m-sharedprefix-cpu",
     "ch12-ablation-qwen3-8b-chat-gpu",
     "ch12-ablation-qwen3-8b-sharedprefix-gpu",
     "ch12-ablation-qwen3-8b-longdoc-gpu",
@@ -176,6 +184,12 @@ F178_IDS = [
 # F183 adds the large-SRAM HBM traffic record without changing the memo fixture.
 F183_IDS = [
     "ch06-hbm-traffic-model-large-sram",
+]
+
+# F194 adds the two direct cost-ratio records without changing the memo fixture.
+F194_IDS = [
+    "ch11-cost-ratio-smollm2-360m-135m-cpu",
+    "ch11-cost-ratio-qwen3-8b-06b-gpu",
 ]
 
 # F184 adds M sweep and GEMV rotate comparison records without changing the memo fixture.
@@ -211,6 +225,50 @@ F186_IDS = [
 
 
 BURST_ADMISSION_NOTE = "모든 요청이 0초에 도착해 입장할 때 자리가 비지 않는 조건이며, 실행 내내 8자리가 차 있다는 뜻은 아니다"
+
+# F193 adds the current-block admission and recomputation preemption record.
+F193_IDS = [
+    "ch09-preemption-count-smollm2-135m-cpu",
+]
+
+# F208 adds the combined prefix-cache/chunked-prefill record.  The fixture is
+# historical, so the ticket's kind and column changes stay in this test file.
+F208_IDS = [
+    "ch10-prefix-chunked-combined-smollm2-135m-cpu",
+]
+F208_KIND_OVERRIDES = {
+    "ch10-hit-rate-cpu": "computed",
+    F208_IDS[0]: "measured",
+}
+F208_COLUMN_OVERRIDES = {
+    "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu": [
+        "shared_prefix_ratio", "prefix_cache", "ttft_p50_s", "ttft_p95_s",
+        "prefill_p50_s", "prefill_p95_s", "hit_token_ratio",
+    ],
+    "ch10-itl-p95-chunked-smollm2-135m-cpu": [
+        "token_budget", "itl_p50_s", "itl_p95_s", "itl_p99_s", "itl_max_s",
+        "prefill_tokens_between_p50", "prefill_tokens_between_p95",
+        "prefill_tokens_between_max", "n_long", "n_itl",
+    ],
+    "ch10-ttft-long-chunked-smollm2-135m-cpu": [
+        "token_budget", "ttft_long_p50_s", "ttft_long_p95_s",
+        "wait_long_p50_s", "wait_long_p95_s", "prefill_long_p50_s",
+        "prefill_long_p95_s", "itl_p95_other_s",
+        "prefill_tokens_between_p50", "prefill_tokens_between_p95",
+        "prefill_tokens_between_max", "n_long", "n_itl",
+    ],
+    "ch10-serving-qwen3-8b-gpu": [
+        "token_budget", "ttft_long_p50_s", "ttft_long_p95_s",
+        "wait_long_p50_s", "wait_long_p95_s", "prefill_long_p50_s",
+        "prefill_long_p95_s", "itl_p95_other_s",
+        "prefill_tokens_between_p50", "prefill_tokens_between_p95",
+        "prefill_tokens_between_max", "n_long", "n_itl",
+    ],
+    F208_IDS[0]: [
+        "config", "itl_p50_s", "itl_p95_s", "itl_p99_s", "itl_max_s",
+        "ttft_long_p50_s", "ttft_long_p95_s", "hit_rate",
+    ],
+}
 
 
 def _load():
@@ -331,15 +389,117 @@ def test_ids_match_memo_exactly():
     """표의 id가 메모의 id와 같다: 빠짐 0, 남음 0, 중복 0."""
     records = _load()["record"]
     ids = [r["id"] for r in records]
-    expected = (set(MEMO_IDS) | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
-                | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
-                | set(F187_IDS) | set(F222_IDS))
+    expected = (
+        set(MEMO_IDS) | set(F149_IDS) | set(F198_IDS) | set(CH12_IDS)
+        | set(F170_IDS) | set(F178_IDS) | set(F183_IDS) | set(F184_IDS)
+        | set(F186_IDS) | set(F187_IDS) | set(F193_IDS) | set(F194_IDS)
+        | set(F208_IDS) | set(F222_IDS)
+    )
     missing = sorted(expected - set(ids))
     extra = sorted(set(ids) - expected)
     duplicates = sorted({i for i in ids if ids.count(i) > 1})
     assert not missing, f"표에 없는 메모 id(빠짐): {missing}"
     assert not extra, f"메모에 없는 표 id(남음): {extra}"
     assert not duplicates, f"중복된 id: {duplicates}"
+
+
+def test_f208_combined_record_exists_with_contract_columns():
+    records = {row["id"]: row for row in _load()["record"]}
+    record = records[F208_IDS[0]]
+
+    assert record["kind"] == "measured"
+    assert record["columns"] == F208_COLUMN_OVERRIDES[F208_IDS[0]]
+    assert "--trace bench/traces/ch10-long-shared.jsonl" in record["command"]
+    assert "ch10-long-mixed.jsonl" not in record["command"]
+    assert "256" in record["note"]
+    assert "prefix cache" in record["note"]
+    assert "chunked" in record["note"]
+
+
+def test_f208_fix1_notes_name_fixed_input_and_remove_stale_gpu_claim():
+    records = {row["id"]: row for row in _load()["record"]}
+    combined = records[F208_IDS[0]]
+    gpu = records["ch10-serving-qwen3-8b-gpu"]
+
+    assert "ch10-long-shared.jsonl" in combined["note"]
+    assert "준비 실행" in combined["note"]
+    assert "회차" in combined["note"]
+    for record_id in [
+        "ch10-itl-p95-chunked-smollm2-135m-cpu",
+        "ch10-ttft-long-chunked-smollm2-135m-cpu",
+        "ch10-serving-qwen3-8b-gpu",
+    ]:
+        note = records[record_id]["note"]
+        assert "고정 입력" in note
+        assert "F193 고정 입력" not in note
+    assert "GPU는 실행하지 않았다." not in gpu["note"]
+    for record_id in [
+        "ch10-itl-p95-chunked-smollm2-135m-cpu",
+        "ch10-ttft-long-chunked-smollm2-135m-cpu",
+        "ch10-serving-qwen3-8b-gpu",
+    ]:
+        assert "--trace bench/traces/ch10-long-mixed.jsonl" in records[record_id]["command"]
+
+
+def test_f208_shared_trace_note_reproduces_committed_bytes(tmp_path):
+    records = {row["id"]: row for row in _load()["record"]}
+    note = records["ch10-prefix-chunked-combined-smollm2-135m-cpu"]["note"]
+
+    assert "복원된" not in note
+    assert "잘못된 `shared_prefix_ratio=0.5`" not in note
+    match = re.search(r"재생성 명령: `([^`]+)`", note)
+    assert match is not None
+    tokens = shlex.split(match.group(1))
+    assert tokens[:3] == ["mie", "trace", "make"]
+    output = tmp_path / "ch10-long-shared.jsonl"
+    tokens[tokens.index("--out") + 1] = str(output)
+    completed = subprocess.run(
+        [sys.executable, "-m", "mie.cli", *tokens[1:]],
+        cwd=ROOT, capture_output=True, text=True, timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert output.read_bytes() == (
+        ROOT / "bench" / "traces" / "ch10-long-shared.jsonl"
+    ).read_bytes()
+
+
+def test_f208_changed_kinds_columns_and_notes():
+    records = {row["id"]: row for row in _load()["record"]}
+
+    for record_id, columns in F208_COLUMN_OVERRIDES.items():
+        assert records[record_id]["columns"] == columns, record_id
+    assert records["ch10-hit-rate-cpu"]["kind"] == "computed"
+    hit_rate_note = records["ch10-hit-rate-cpu"]["note"]
+    assert "첫 요청" in hit_rate_note
+    assert "(n−1)/n · r" in hit_rate_note
+
+    prefix_note = records[
+        "ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu"
+    ]["note"]
+    assert "prefix cache 끔" in prefix_note
+    assert "준비 실행" in prefix_note
+    assert "순서" in prefix_note
+
+    for record_id in [
+        "ch10-itl-p95-chunked-smollm2-135m-cpu",
+        "ch10-ttft-long-chunked-smollm2-135m-cpu",
+    ]:
+        note = records[record_id]["note"]
+        assert "무제한" in note
+        assert "도착 배율" in note
+        assert "도착 평균 간격" in note
+
+    cpu_ttft = records["ch10-ttft-long-chunked-smollm2-135m-cpu"]
+    gpu = records["ch10-serving-qwen3-8b-gpu"]
+    assert gpu["columns"] == cpu_ttft["columns"]
+    assert "--trials 5" in gpu["command"]
+    assert "--trace bench/traces/ch10-long-mixed.jsonl" in gpu["command"]
+    assert "n_long과 n_itl은 표본 수이다" in cpu_ttft["note"]
+    assert "n_long과 n_itl은 표본 수이다" in gpu["note"]
+    for record in records.values():
+        if record["id"].startswith("ch10-"):
+            assert "ch10-long-f193.jsonl" not in record["command"]
 
 
 def test_each_record_has_required_fields():
@@ -466,9 +626,13 @@ def test_kinds_match_memo():
     """레코드마다 kind가 메모의 kind와 같다. 메모가 kind를 안 주는 id는 대조에서 뺀다."""
     records = {r["id"]: r for r in _load()["record"]}
     kind, _columns, no_kind = _parse_memo_fixture()
-    covered = (set(kind) | no_kind | set(F149_IDS) | set(CH12_IDS) | set(F170_IDS)
-               | set(F178_IDS) | set(F183_IDS) | set(F184_IDS) | set(F186_IDS)
-               | set(F187_IDS) | set(F222_IDS))
+    kind.update(F208_KIND_OVERRIDES)
+    covered = (
+        set(kind) | no_kind | set(F149_IDS) | set(F198_IDS) | set(CH12_IDS)
+        | set(F170_IDS) | set(F178_IDS) | set(F183_IDS) | set(F184_IDS)
+        | set(F186_IDS) | set(F187_IDS) | set(F193_IDS) | set(F194_IDS)
+        | set(F208_IDS) | set(F222_IDS)
+    )
     assert set(records) == covered, (
         f"표와 메모의 id가 다르다: 빠짐 {sorted(covered - set(records))}, "
         f"남음 {sorted(set(records) - covered)}"
@@ -483,6 +647,7 @@ def test_columns_match_memo():
     """메모가 출력 열을 정한 레코드는 열 이름과 개수가 메모와 같다."""
     records = {r["id"]: r for r in _load()["record"]}
     _kind, columns, _no_kind = _parse_memo_fixture()
+    columns.update(F208_COLUMN_OVERRIDES)
     checked = 0
     for rid, memo in sorted(columns.items()):
         table_cols = records[rid]["columns"]
@@ -508,13 +673,92 @@ def test_columns_match_memo():
     assert checked, "메모 열 대조가 한 번도 돌지 않았다"
 
 
+def test_ch12_memo_fixture_has_current_stage_classification_and_interaction():
+    lines = MEMO_FIXTURE.read_text(encoding="utf-8").splitlines()
+    stage = next(
+        line for line in lines
+        if line.startswith("| `ch12-stage-time-smollm2-135m-cpu`")
+    )
+    assert "블록 저장소와 블록 할당 시간" in stage
+    assert "토큰화는 측정 시작 전에 끝나므로 제외" in stage
+
+    interaction_id = "ch12-interaction-smollm2-135m-sharedprefix-cpu"
+    interaction = next(
+        (line for line in lines if line.startswith(f"| `{interaction_id}`")),
+        None,
+    )
+    assert interaction is not None
+    assert "computed (측정 파생, 4.1절)" in interaction
+    assert "`inputs` = `ch12-ablation-smollm2-135m-sharedprefix-cpu`" in interaction
+    _kind, columns, _no_kind = _parse_memo_fixture()
+    assert columns[interaction_id] == ["metric", "median", "min", "max", "sign_changed"]
+
+
+def test_ch16_fixture_rows_start_with_new_marker():
+    section = "series 01 문서 ch16 레코드 표"
+    expected_ids = {
+        "ch16-metrics-vs-log-smollm2-135m-cpu",
+        "ch16-metrics-overhead-smollm2-135m-cpu",
+        "ch16-saturation-sweep-smollm2-135m-cpu",
+        "ch16-kv-pressure-smollm2-135m-cpu",
+    }
+    rows = []
+    current_section = ""
+    for line in MEMO_FIXTURE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            current_section = line[3:].strip()
+            continue
+        if current_section != section or not line.startswith("| `ch"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        rows.append((cells[0].strip().strip("`"), cells[2]))
+
+    assert sorted(rid for rid, _cell in rows) == sorted(expected_ids)
+    for rid, cell in rows:
+        assert cell.startswith("**(신규)** "), rid
+
+
+def test_ch16_record_contracts_match_final_commands():
+    records = {r["id"]: r for r in _load()["record"]}
+    contracts = {
+        "ch16-metrics-vs-log-smollm2-135m-cpu": (
+            "python bench/run_ch16_saturation.py --table-out ch16_metrics_vs_log.json",
+            ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads"],
+            ("도착률에 따라 볼 신호는 `queue_length_max`와 TTFT입니다.", "두 p95 열은 실패한 요청을 뺀 성공 요청만으로 계산합니다."),
+        ),
+        "ch16-metrics-overhead-smollm2-135m-cpu": (
+            "python bench/run_ch16_overhead.py --trace bench/traces/ch08.jsonl --trials 5 --table-out ch16_overhead.json",
+            ["metrics", "round", "n", "completed", "errors", "throughput_req_s", "p50_ttft_ms", "p95_ttft_ms", "threads", "delta_metric", "delta_pct_median", "delta_pct_min", "delta_pct_max", "sign_flipped"],
+            ("준비 실행 1회", "round_order", "pair_deltas", "원 표본"),
+        ),
+        "ch16-saturation-sweep-smollm2-135m-cpu": (
+            "python bench/run_ch16_saturation.py --trials 5 --table-out ch16_saturation.json",
+            ["rate", "n", "completed", "errors", "throughput_req_s", "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads"],
+            ("도착률에 따라 볼 신호는 `queue_length_max`와 TTFT입니다.", "`errors`가 실패 요청 수이며"),
+        ),
+        "ch16-kv-pressure-smollm2-135m-cpu": (
+            "python bench/run_ch16_kv_pressure.py --trace bench/traces/ch08.jsonl --rates 1,2,4 --kv-budget 16MiB --trials 5 --table-out ch16_kv_pressure.json",
+            ["rate", "kv_budget", "n", "completed", "errors", "block_usage_max", "queue_length_max", "preemptions", "recomputed_tokens", "p95_ttft_ms", "threads"],
+            ("같은 kv_budget", "len(usage())", "회차별 원 값"),
+        ),
+    }
+    for record_id, (command, columns, note_parts) in contracts.items():
+        record = records[record_id]
+        assert record["command"] == command, record_id
+        assert record["columns"] == columns, record_id
+        for part in note_parts:
+            assert part in record["note"], (record_id, part)
+
+
 def test_series_column_contracts_include_inherited_and_structural_columns():
     records = {r["id"]: r for r in _load()["record"]}
     _kind, columns, _no_kind = _parse_memo_fixture()
     expected = {
         "ch04-step-latency-smollm2-135m-cpu": ["position", "mode", "n", "median", ["p95", "max"]],
         "ch04-cache-impl-latency-smollm2-135m-cpu": ["position", "mode", "n", "median", ["p95", "max"]],
-        "ch12-flags-equivalence-smollm2-135m-cpu": ["combo", "match", "tokens"],
+        "ch12-flags-equivalence-smollm2-135m-cpu": [
+            "combo", "match", "tokens", "prefix_hit_tokens", "prefill_chunks", "effective",
+        ],
         "ch12-stage-time-smollm2-135m-cpu": ["combo", "prefill", "decode", "sched", "other", "total"],
         "ch12-amdahl-smollm2-135m-cpu": ["combo", "predicted_speedup", "measured_latency_ratio", "limit_speedup"],
     }
@@ -592,8 +836,37 @@ def test_computed_table_commands_emit_table_columns(tmp_path):
                 "rows": [["nocache", 8, 4, 2, 6, 20]],
                 "meta": {"inputs": r["inputs"], "batch_size": 1},
             }
+            payload = {
+                "columns": stage_doc["columns"],
+                "rows": stage_doc["rows"],
+            }
+            stage_doc["meta"].update({
+                "command": (
+                    "python bench/run_ch12_stage_time.py --threads 4 --trials 5 "
+                    "--table-out ch12_stage_time.json"
+                ),
+                "sha256": hashlib.sha256(
+                    (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                ).hexdigest(),
+            })
             (tmp_path / "ch12_stage_time.json").write_text(
                 json.dumps(stage_doc), encoding="utf-8"
+            )
+        if r["id"] == "ch12-interaction-smollm2-135m-sharedprefix-cpu":
+            from ch12_interaction_fixtures import make_input_document
+
+            ablation_doc = make_input_document()
+            ablation_meta = ablation_doc.pop("meta")
+            input_name = "ch12_ablation_sharedprefix.json"
+            (tmp_path / input_name).write_text(
+                json.dumps({
+                    "columns": ablation_doc["columns"],
+                    "rows": ablation_doc["rows"],
+                }),
+                encoding="utf-8",
+            )
+            (tmp_path / (input_name + ".meta.json")).write_text(
+                json.dumps(ablation_meta), encoding="utf-8",
             )
         env = {**os.environ, "EVIDENCE_TABLE_DIR": str(tmp_path)}
         result = subprocess.run(
@@ -677,24 +950,67 @@ def test_ch09_r1_records_have_executable_commands_and_columns():
     assert step["command"] != NO_COMMAND
     assert shlex.split(step["command"])[0] == "mie"
     assert "--step-latency" in shlex.split(step["command"])
-    assert step["columns"] == ["block_size", "position", "n", "median", "max"]
+    assert step["columns"] == ["block_size", "position", "n", "trials", "median", "max", "kv"]
     waste = records["ch09-waste-contig-vs-paged-model"]
-    assert "--lengths" in shlex.split(waste["command"])
-    assert waste["columns"] == [
-        "samples", "length", "max_length", "current_length", "reserved",
-        "internal", "external", "paged_internal",
+    assert waste["command"] == (
+        "mie kv-sim --scenario waste --samples 1 --lengths 6,9,5 --max-length 16 "
+        "--current-length 4 --block-size 4 --block-size 8 --block-size 16 "
+        "--table-out ch09_waste_model.json"
+    )
+    waste_argv = shlex.split(waste["command"])
+    assert "--lengths" in waste_argv
+    assert [value for index, value in enumerate(waste_argv)
+            if index > 0 and waste_argv[index - 1] == "--block-size"] == [
+        "4", "8", "16",
     ]
+    assert waste["columns"] == [
+        "block_size", "samples", "length", "max_length", "current_length",
+        "reserved", "internal", "external", "paged_internal", "n",
+    ]
+
+
+def test_ch09_fix2_records_use_one_repeated_axis_per_command():
+    records = {row["id"]: row for row in _load()["record"]}
+    cases = (
+        (
+            "ch09-max-concurrency-smollm2-135m-cpu", "--kv",
+            ["contiguous", "paged"], ["kv"],
+        ),
+        (
+            "ch09-waste-vs-blocksize-cpu", "--block-size",
+            ["4", "8", "16", "32"], ["block_size", "kv"],
+        ),
+        (
+            "ch09-preemption-count-smollm2-135m-cpu", "--kv-budget",
+            ["70778880B", "35389440B", "17694720B"], ["kv_budget", "kv"],
+        ),
+    )
+    for record_id, option, expected_values, axis_columns in cases:
+        record = records[record_id]
+        argv = shlex.split(record["command"])
+        values = [
+            value for index, value in enumerate(argv)
+            if index and argv[index - 1] == option
+        ]
+        assert values == expected_values, record_id
+        assert record["columns"][-len(axis_columns):] == axis_columns
+        assert "계약만 정한다" not in record["note"]
+        assert "측정값은 만들지 않는다" not in record["note"]
 
 
 def test_ch09_cow_blocks_record_command_and_columns():
     records = {r["id"]: r for r in _load()["record"]}
     record = records["ch09-cow-blocks-cpu"]
-    assert record["kind"] == "measured"
+    assert record["kind"] == "computed"
+    assert "갈라진 횟수" in record["note"]
+    assert "답의 수보다 하나 적" in record["note"]
     assert record["command"] == (
         "mie kv-sim --scenario cow-blocks --samples 4 "
         "--table-out ch09_cow_blocks.json"
     )
-    assert record["columns"] == ["samples", "independent_blocks", "used_blocks"]
+    assert record["columns"] == [
+        "samples", "shared_blocks", "independent_blocks", "used_blocks",
+    ]
 
 
 def _manual_softmax(logits: list[float], temperature: float) -> list[float]:
@@ -852,6 +1168,25 @@ def test_ch15_passkey_record_marks_yarn_overview_scale():
     note = records["ch15-passkey-smollm2-135m-cpu"]["note"]
     assert "yarn" in note
     assert "개관용 제곱근" in note
+
+
+def test_f193_notes_keep_restored_input_and_comparison_reason():
+    records = {r["id"]: r for r in _load()["record"]}
+    record_ids = [
+        "ch10-itl-p95-chunked-smollm2-135m-cpu",
+        "ch10-ttft-long-chunked-smollm2-135m-cpu",
+        "ch10-serving-qwen3-8b-gpu",
+    ]
+    for record_id in record_ids:
+        note = records[record_id]["note"]
+        assert "1024토큰" in note
+        assert "SmolLM2-135M 문맥 8192토큰" in note
+        assert "Qwen3-8B 문맥 40960토큰" in note
+        assert "예산 512·256·64" in note
+        assert "2·4·16" in note
+        assert "2048→1024→640→544→520" not in note
+        assert "5분" not in note
+        assert "축소" not in note
 
 
 def test_f222_warmup_time_record_contract():

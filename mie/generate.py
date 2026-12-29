@@ -135,9 +135,9 @@ def _generate_nocache(
     _sync_if_cuda(device)
     start = time.perf_counter_ns()
     logits = forward(ids)
+    first = sample(logits[0, -1], sampling, rng)
     _sync_if_cuda(device)
     prefill_ns = time.perf_counter_ns() - start
-    first = sample(logits[0, -1], sampling, rng)
 
     new_ids = [first]
     step_ns: list[int] = []
@@ -186,10 +186,10 @@ def _generate_cached(
     _sync_if_cuda(device)
     start = time.perf_counter_ns()
     logits = prefill(forward, ids, cache)
+    first = sample(logits[0, -1], sampling, rng)
     _sync_if_cuda(device)
     end = time.perf_counter_ns()
     prefill_ns = end - start
-    first = sample(logits[0, -1], sampling, rng)
     record()
 
     new_ids = [first]

@@ -34,19 +34,39 @@ def table_path(name: str) -> Path:
     return Path(root) / name
 
 
+def _validate_table_cells(columns: list[dict], rows: list[list]) -> None:
+    """Reject cells whose JSON type is ambiguous for a measurement table."""
+    names = [column.get("name", index) for index, column in enumerate(columns)]
+    for row_index, row in enumerate(rows):
+        row_name = row[0] if row else row_index
+        for column_index, value in enumerate(row):
+            if isinstance(value, (bool, list, dict)):
+                column_name = (
+                    names[column_index] if column_index < len(names) else column_index
+                )
+                raise ValueError(
+                    f"표 행 {row_index}(행 이름 {row_name!r})의 {column_name!r} "
+                    "열 셀은 bool·list·dict를 허용하지 않는다"
+                )
+
+
 def write_table(name: str, columns: list[dict], rows: list[list], meta: dict | None = None) -> Path:
     """표 JSON(columns·rows만)을 쓰고 경로를 돌려준다.
 
     meta가 주어지면 표 옆 형제 파일 `<이름>.meta.json`에 따로 쓴다. 표 문서
     안에는 meta를 넣지 않는다(증거 스키마의 table은 columns·rows만 허용).
     """
+    _validate_table_cells(columns, rows)
     path = table_path(name)
     doc = {"columns": columns, "rows": rows}
-    text = json.dumps(doc, ensure_ascii=False)
+    text = json.dumps(doc, ensure_ascii=False, allow_nan=False)
     path.write_text(text + "\n", encoding="utf-8")
     if meta is not None:
         meta_path = table_path(name + ".meta.json")
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False) + "\n", encoding="utf-8")
+        meta_path.write_text(
+            json.dumps(meta, ensure_ascii=False, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
     return path
 
 
@@ -137,6 +157,18 @@ def median_trial_tables(tables: list[dict]) -> dict:
         if len(table["rows"]) != len(tables[0]["rows"]):
             raise ValueError("trial마다 행 수가 다르다")
 
+    axis_columns = list((tables[0].get("meta") or {}).get("axis_columns") or [])
+    for table in tables[1:]:
+        current_axes = list((table.get("meta") or {}).get("axis_columns") or [])
+        if current_axes != axis_columns:
+            raise ValueError("trial마다 axis_columns가 다르다")
+    if len(set(axis_columns)) != len(axis_columns):
+        raise ValueError("axis_columns에 같은 열이 반복되면 안 된다")
+    unknown_axes = [name for name in axis_columns if name not in names]
+    if unknown_axes:
+        raise ValueError(f"axis_columns에 표에 없는 열이 있다: {unknown_axes}")
+    axis_names = set(axis_columns)
+
     stage_time = names == _STAGE_TIME_COLUMNS
     phase = names == _PHASE_COLUMNS
     selection_key = "total" if stage_time else "e2e_ms" if phase else None
@@ -160,6 +192,15 @@ def median_trial_tables(tables: list[dict]) -> dict:
         nullable_columns = set()
         for column_index, name in enumerate(names):
             values = [table["rows"][row_index][column_index] for table in tables]
+            if name in axis_names:
+                first_value = values[0]
+                if any(
+                    type(value) is not type(first_value) or value != first_value
+                    for value in values[1:]
+                ):
+                    raise ValueError(f"trial {name!r} 축 값이 다르다")
+                output_row.append(first_value)
+                continue
             numeric = [
                 isinstance(value, Real) and not isinstance(value, bool)
                 for value in values
@@ -265,6 +306,7 @@ def write_table_with_meta_sidecar(
     name: str, columns: list[dict], rows: list[list], meta: dict,
 ) -> Path:
     """Write columns/rows only and put meta in ``<name>.meta.json``."""
+    _validate_table_cells(columns, rows)
     path = write_table(name, columns, rows)
     meta_path = table_path(name + ".meta.json")
     meta_path.write_text(

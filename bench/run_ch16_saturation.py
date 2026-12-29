@@ -2,8 +2,8 @@
 
 각 도착률마다:
 - 같은 트레이스를 기준 도착률 대비 목표 도착률 비율로 압축해 개방 루프로 재생한다.
-- 서버 지표를 받는다: 처리량, TTFT p95(서버 로그 기준과 히스토그램 보간 기준을
-  나란히 놓고 두 값이 같은지를 확인한다), KV 캐시 사용률 최댓값, 선점 수, 대기열 최댓값.
+- 서버 지표를 받는다: 처리량, TTFT p95(리플레이 로그 기준과 히스토그램 보간 기준을
+  나란히 놓고 두 값이 같은지를 확인한다), 대기열 최댓값.
 - 히스토그램 분위는 관측값을 다시 보지 않고 bucket 경계와 누적 개수만으로도
   계산할 수 있다는 것(ch16 본문)을 보이는 열이다.
 
@@ -13,11 +13,12 @@
 
 from __future__ import annotations
 
+import math
 import sys
 import threading
 import time
 
-from bench import loadgen, trials
+from bench import loadgen, sysinfo, trials
 from bench.threads import DEFAULT_THREADS, pinned_threads, thread_count
 from mie import stats
 from mie.engine.api import GenerationEngine, ServingEngine, make_server
@@ -26,9 +27,7 @@ from sim.histogram_quantile import histogram_quantile
 
 SATURATION_COLUMNS = [
     "rate", "n", "completed", "errors", "throughput_req_s",
-    "p95_ttft_ms_log", "p95_ttft_ms_hist",
-    "kv_cache_usage_max", "num_preemptions", "queue_length_max",
-    "threads",
+    "p95_ttft_ms_log", "p95_ttft_ms_hist", "queue_length_max", "threads",
 ]
 
 
@@ -51,16 +50,34 @@ def parse_rates(text):
     return rates
 
 
-def _hist_p95_ms(histogram) -> float | None:
-    """히스토그램 누적 개수만으로 TTFT p95를 계산한다(관측값 재계산 없음)."""
-    bounds = list(histogram.bounds) + [float("inf")]
-    counts = [count for _, count in histogram.bucket_counts()]
+def _hist_p95_result(histogram) -> tuple[float | None, str | None]:
+    """TTFT p95 값과 null 사유를 함께 돌려준다."""
     if histogram.total == 0:
-        return None
-    quantile = histogram_quantile(0.95, bounds, counts)
-    if quantile != quantile:  # NaN
-        return None
-    return quantile * 1000.0
+        return None, "empty histogram"
+    pairs = histogram.bucket_counts()
+    rank = 0.95 * histogram.total
+    selected = next(
+        (index for index, (_bound, count) in enumerate(pairs) if count >= rank),
+        None,
+    )
+    if selected is None:
+        return None, "rank does not reach any bucket"
+    if math.isinf(pairs[selected][0]):
+        return None, "+Inf bucket"
+    quantile = histogram_quantile(
+        0.95,
+        [bound for bound, _count in pairs],
+        [count for _bound, count in pairs],
+    )
+    if math.isnan(quantile):
+        return None, "undefined interpolation"
+    return quantile * 1000.0, None
+
+
+def _hist_p95_ms(histogram) -> float | None:
+    """기존 호출 호환을 위해 _hist_p95_result 중 값만 돌려준다."""
+    value, _reason = _hist_p95_result(histogram)
+    return value
 
 
 def run_sweep(trace_path, rates, *, engine_factory=None, threads=DEFAULT_THREADS):
@@ -86,12 +103,11 @@ def _run_sweep(trace_path, rates, *, engine_factory, threads):
         url = f"http://{host}:{port}"
 
         scaled = loadgen.scale_arrivals(requests, base_rate=base_rate, target_rate=rate)
-        peak = {"kv": 0.0, "queue": 0.0}
+        peak = {"queue": 0.0}
         stop = threading.Event()
 
         def poll():
             while not stop.is_set():
-                peak["kv"] = max(peak["kv"], serving.kv_gauge.value)
                 peak["queue"] = max(peak["queue"], serving.queue_gauge.value)
                 time.sleep(0.002)
 
@@ -101,15 +117,33 @@ def _run_sweep(trace_path, rates, *, engine_factory, threads):
         stop.set()
         poller.join(timeout=2)
         # 마지막 표본(재생이 끝난 뒤의 게이지 값도 최댓값에 포함한다)
-        peak["kv"] = max(peak["kv"], serving.kv_gauge.value)
         peak["queue"] = max(peak["queue"], serving.queue_gauge.value)
 
         summary = loadgen.summarize_results(results, elapsed)
         ttft_ns = [round(r["ttft_s"] * 1e9) for r in results
                    if r["ok"] and r["ttft_s"] is not None]
         p95_log = None
-        if len(ttft_ns) >= stats.P95_MIN_N:
-            p95_log = stats.summarize(ttft_ns).p95 / 1e6
+        p95_null_reasons = []
+        if len(ttft_ns) < stats.P95_MIN_N:
+            p95_null_reasons.append({
+                "column": "p95_ttft_ms_log",
+                "reason": "fewer than P95_MIN_N successful TTFT samples",
+            })
+        else:
+            log_p95 = stats.summarize(ttft_ns).p95
+            if log_p95 is None:
+                p95_null_reasons.append({
+                    "column": "p95_ttft_ms_log",
+                    "reason": "undefined log p95",
+                })
+            else:
+                p95_log = log_p95 / 1e6
+        p95_hist, hist_reason = _hist_p95_result(serving.ttft)
+        if hist_reason is not None:
+            p95_null_reasons.append({
+                "column": "p95_ttft_ms_hist",
+                "reason": hist_reason,
+            })
 
         rows.append({
             "rate": rate,
@@ -118,12 +152,11 @@ def _run_sweep(trace_path, rates, *, engine_factory, threads):
             "errors": summary["errors"],
             "throughput_req_s": summary["throughput_req_s"],
             "p95_ttft_ms_log": p95_log,
-            "p95_ttft_ms_hist": _hist_p95_ms(serving.ttft),
-            "kv_cache_usage_max": peak["kv"],
-            "num_preemptions": int(serving.preemptions.value),
+            "p95_ttft_ms_hist": p95_hist,
             "queue_length_max": peak["queue"],
             "threads": meta["threads"],
             "thread_env": meta["thread_env"],
+            "p95_null_reasons": p95_null_reasons,
         })
         httpd.shutdown()
         thread.join()
@@ -141,10 +174,16 @@ def main(trace, rates_text, table_out=None, threads=DEFAULT_THREADS):
     except ValueError as exc:
         print(f"도착률을 읽을 수 없다: {exc}", file=sys.stderr)
         return 1
+    server_load = {}
     try:
+        server_load["start"] = sysinfo.server_load_snapshot()
         rows = run_sweep(trace, rates, threads=threads)
+        server_load["end"] = sysinfo.server_load_snapshot()
     except loadgen.LoadgenError as exc:
         print(f"트레이스를 읽을 수 없다: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"서버 부하를 읽을 수 없다: {exc}", file=sys.stderr)
         return 1
     for row in rows:
         print(row)
@@ -154,10 +193,19 @@ def main(trace, rates_text, table_out=None, threads=DEFAULT_THREADS):
                 rows[0]["thread_env"] if rows
                 else loadgen.thread_metadata(threads)["thread_env"]
             )
+            p95_null_reasons = [
+                {"rate": row["rate"], **reason}
+                for row in rows
+                for reason in row.get("p95_null_reasons", [])
+            ]
             path = write_table(
                 table_out, [{"name": name} for name in SATURATION_COLUMNS],
                 [[row[name] for name in SATURATION_COLUMNS] for row in rows],
-                {"thread_env": thread_env},
+                {
+                    "thread_env": thread_env,
+                    "p95_null_reasons": p95_null_reasons,
+                    "server_load": server_load,
+                },
             )
         except (ValueError, OSError) as exc:
             print(f"표를 쓸 수 없다: {exc}", file=sys.stderr)
@@ -180,7 +228,9 @@ def _cli(argv=None) -> int:
     trials.add_argument(parser)
     args = parser.parse_args(argv)
     if args.trials != 1:
-        return trials.run_command(_cli, argv, args, parser)
+        return trials.run_command(
+            _cli, argv, args, parser, merge_ch16_meta=True,
+        )
     return main(args.trace, args.rates, table_out=args.table_out, threads=args.threads)
 
 

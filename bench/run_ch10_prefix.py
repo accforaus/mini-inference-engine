@@ -1,6 +1,6 @@
 """ch10 prefix cache 적중률·TTFT 실험 진입점.
 
-레코드 ch10-hit-rate-model(계산), ch10-hit-rate-cpu(실측 스칼라),
+레코드 ch10-hit-rate-model(계산), ch10-hit-rate-cpu(계산 스칼라),
 ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu(실측 표)의 진입점이다.
 
 모드:
@@ -8,7 +8,7 @@ ch10-ttft-vs-prefix-ratio-smollm2-135m-cpu(실측 표)의 진입점이다.
                     floor(L_shared/k)·k / L_prompt를 mie.kv.prefix_cache의
                     expected_hit_rate로 낸다.
     hit-rate        커밋된 트레이스(ch10-prefix.jsonl)로 prefix cache를 켠 서빙을
-                    돌려 실제 적중률 스칼라를 stdout JSON으로 낸다.
+                    돌려 첫 요청 빗나감을 포함한 계산 적중률을 stdout JSON으로 낸다.
     ttft-sweep      공통 앞부분 비율을 바꿔 가며 TTFT 분위수 표를 낸다.
 
 사용:
@@ -89,6 +89,24 @@ def _emit(table: dict, table_out: str | None) -> None:
         print(json.dumps(table, ensure_ascii=False, indent=2))
 
 
+def _hit_rate_from_results(results, block_size=None) -> float:
+    """첫 요청 빗나감을 포함해 `(n−1)/n · r`로 계산한다."""
+    if block_size is None:
+        from mie.engine.paged_serve import DEFAULT_BLOCK_SIZE
+        block_size = DEFAULT_BLOCK_SIZE
+    if not results:
+        raise ValueError("적중률 계산에는 요청 결과가 필요하다")
+    if len(results) == 1:
+        return 0.0
+    subsequent = results[1:]
+    prompt_tokens = sum(result.prompt_len for result in subsequent)
+    if prompt_tokens <= 0:
+        raise ValueError("적중률 계산에는 이후 요청의 프롬프트 토큰이 필요하다")
+    hit_tokens = sum(result.hit_blocks for result in subsequent) * block_size
+    subsequent_rate = hit_tokens / prompt_tokens
+    return (len(results) - 1) / len(results) * subsequent_rate
+
+
 def _hit_rate(args) -> int:
     with pinned_threads(args.threads):
         from mie.engine.paged_serve import DEFAULT_BLOCK_SIZE, serve_offline
@@ -97,9 +115,9 @@ def _hit_rate(args) -> int:
         trace = _prefix_trace()
         results = serve_offline(model, cfg, trace, prefix_cache=True,
                                 dtype=dtype, device=args.device)
+        hit_rate = _hit_rate_from_results(results)
         hit_tokens = sum(r.hit_blocks for r in results) * DEFAULT_BLOCK_SIZE
         prompt_tokens = sum(r.prompt_len for r in results)
-        hit_rate = hit_tokens / prompt_tokens
         meta = thread_metadata(args.threads)
     print(json.dumps({"hit_rate": hit_rate,
                       # stdout.value 계약(evidence.py 285-299): 주값은 hit_rate(unit ratio).
@@ -111,25 +129,84 @@ def _hit_rate(args) -> int:
 
 
 def _ttft_sweep(args) -> int:
+    trial_count = getattr(args, "trials", 1)
+    if trial_count < 1:
+        raise ValueError(f"--trials는 1 이상이어야 한다(받은 것: {trial_count})")
+
     with pinned_threads(args.threads):
         from bench.workload import make_trace
-        from mie.engine.paged_serve import percentile, serve_offline
+        from mie.engine.paged_serve import (
+            DEFAULT_BLOCK_SIZE, percentile, serve_offline,
+        )
+        from mie.report import median_trial_tables
 
         model, cfg, dtype = _load_model(args)
         columns = [
             {"name": "shared_prefix_ratio"},
+            {"name": "prefix_cache"},
             {"name": "ttft_p50_s", "unit": "s"},
             {"name": "ttft_p95_s", "unit": "s"},
+            {"name": "prefill_p50_s", "unit": "s"},
+            {"name": "prefill_p95_s", "unit": "s"},
+            {"name": "hit_token_ratio", "unit": "ratio"},
         ]
-        rows = []
-        for ratio in SWEEP_RATIOS:
-            trace = make_trace(seed=0, n=SWEEP_N, shared_prefix_ratio=ratio)
-            results = serve_offline(model, cfg, trace, prefix_cache=True,
-                                    dtype=dtype, device=args.device)
-            ttfts = [r.ttft_s for r in results]
-            rows.append([ratio, percentile(ttfts, 50), percentile(ttfts, 95)])
+        conditions = [
+            (ratio, enabled)
+            for ratio in SWEEP_RATIOS
+            for enabled in (False, True)
+        ]
+
+        # 모델과 캐시를 준비하는 실행은 측정 표에 넣지 않는다.
+        warmup_trace = make_trace(
+            seed=0, n=1, shared_prefix_ratio=conditions[0][0],
+        )
+        serve_offline(
+            model, cfg, warmup_trace, prefix_cache=False, round_robin=True,
+            max_batch=1, dtype=dtype, device=args.device,
+        )
+
+        trial_tables = []
+        for trial_index in range(trial_count):
+            # 비율마다 한 트레이스를 만들고 끔/켬 조건에 같은 객체를 쓴다.
+            traces = {
+                ratio: make_trace(seed=0, n=SWEEP_N, shared_prefix_ratio=ratio)
+                for ratio in SWEEP_RATIOS
+            }
+            rows_by_condition = {}
+            order = conditions if trial_index % 2 == 0 else list(reversed(conditions))
+            for ratio, enabled in order:
+                results = serve_offline(
+                    model, cfg, traces[ratio], prefix_cache=enabled,
+                    round_robin=True, max_batch=1, dtype=dtype, device=args.device,
+                )
+                ttfts = [r.ttft_s for r in results]
+                prefills = [r.prefill_s for r in results]
+                if any(value is None for value in prefills):
+                    raise ValueError("재생 결과에 prefill_s가 없다")
+                hit_tokens = sum(r.hit_blocks for r in results) * DEFAULT_BLOCK_SIZE
+                prompt_tokens = sum(r.prompt_len for r in results)
+                rows_by_condition[(ratio, enabled)] = [
+                    ratio,
+                    json.dumps(enabled),
+                    percentile(ttfts, 50),
+                    percentile(ttfts, 95),
+                    percentile(prefills, 50),
+                    percentile(prefills, 95),
+                    hit_tokens / prompt_tokens if prompt_tokens else 0.0,
+                ]
+            trial_tables.append({
+                "columns": columns,
+                "rows": [rows_by_condition[condition] for condition in conditions],
+            })
+
         meta = thread_metadata(args.threads)
-    _emit({"columns": columns, "rows": rows, "meta": meta}, args.table_out)
+        for table in trial_tables:
+            table["meta"] = dict(meta)
+        table = (
+            trial_tables[0] if trial_count == 1
+            else median_trial_tables(trial_tables)
+        )
+    _emit(table, args.table_out)
     return 0
 
 
@@ -145,6 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--table-out", default=None, help="$EVIDENCE_TABLE_DIR/<이름>에 표를 쓴다")
     trials.add_argument(parser)
     args = parser.parse_args(argv)
+    if args.mode == "ttft-sweep":
+        if not args.table_out:
+            parser.error("--ttft-sweep에는 --table-out이 필요하다")
+        # 조건 순서를 회차마다 바꾸고 표도 한 번에 집계해야 한다.
+        return _ttft_sweep(args)
     if args.trials != 1:
         return trials.run_command(main, argv, args, parser)
 
@@ -153,10 +235,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.mode == "hit-rate":
         return _hit_rate(args)
-    if args.mode == "ttft-sweep":
-        if not args.table_out:
-            parser.error("--ttft-sweep에는 --table-out이 필요하다")
-        return _ttft_sweep(args)
     raise AssertionError(f"도달할 수 없는 모드: {args.mode}")
 
 

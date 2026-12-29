@@ -24,9 +24,10 @@ def test_seq_zero_is_zero_bytes():
 
 
 @pytest.mark.parametrize(
-    "dtype,expected", [("fp32", 8), ("bf16", 4), ("fp16", 4), ("fp8", 2), ("int8", 2), ("int4", 1)]
+    "dtype,expected", [("fp32", 8), ("bf16", 4), ("fp16", 4), ("fp8", 2), ("int8", 9), ("int4", 1)]
 )
 def test_all_ones_per_dtype(dtype, expected):
+    # int8 seq=1은 K 잔여 fp32 4 B + V 코드 1 B + V 스케일 4 B다.
     assert kv_bytes(layers=1, kv_heads=1, head_dim=1, seq=1, batch=1, dtype=dtype) == expected
 
 

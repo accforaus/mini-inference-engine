@@ -34,35 +34,51 @@ class Transformer(nn.Module):
             }))
 
     def forward(self, ids: Tensor, *, cache=None, start_pos: int = 0,
-                return_hidden: bool = False) -> Tensor | tuple[Tensor, list[Tensor]]:
+                return_hidden: bool = False,
+                return_projection_inputs: bool = False) -> Tensor | tuple[Tensor, list[Tensor]]:
         """cache를 주면 위치 start_pos부터의 새 토큰만 넣고 K, V를 캐시에 붙인다.
 
         cache=None이면 기존처럼 전체 문맥을 다시 계산한다(캐시 없는 판).
         정책 캐시는 토큰을 순서대로 처리해 축출 전에 필요한 과거 key를 잃지 않는다.
+        return_projection_inputs는 LLM.int8() PDF 7쪽 §4.1의 대상 행렬 입력을 층별로 반환한다.
+        각 층의 세 텐서는 q/k/v 입력, output projection 입력, FFN expansion 입력 순서다.
+        attention function과 FFN contraction 입력은 제외한다.
         """
+        if return_hidden and return_projection_inputs:
+            raise ValueError("return_hidden과 return_projection_inputs를 함께 쓸 수 없다")
         if cache is not None and getattr(cache, "policy", None) is not None:
-            return self._forward_policy(ids, cache=cache, start_pos=start_pos, return_hidden=return_hidden)
+            return self._forward_policy(
+                ids, cache=cache, start_pos=start_pos, return_hidden=return_hidden,
+                return_projection_inputs=return_projection_inputs)
         batch, seq = ids.shape
         x = self.embed_weight[ids]  # [B, S, H]
         positions = torch.arange(start_pos, start_pos + seq, device=x.device)
         cos, sin = rope_cos_sin(positions, self.cfg.head_dim, self.cfg.rope_theta, dtype=x.dtype)
         hidden = [x]
+        projection_hidden = [[] for _ in self.blocks] if return_projection_inputs else None
         for i, block in enumerate(self.blocks):
-            x = block(x, cos, sin, cache=cache, layer=i, start_pos=start_pos)
+            block_kwargs = {"cache": cache, "layer": i, "start_pos": start_pos}
+            if projection_hidden is not None:
+                block_kwargs["projection_inputs"] = projection_hidden[i]
+            x = block(x, cos, sin, **block_kwargs)
             hidden.append(x)
         x = self.final_norm(x)
         hidden.append(x)
         logits = F.linear(x, self.lm_head_weight)
+        if return_projection_inputs:
+            return logits, projection_hidden
         if return_hidden:
             return logits, hidden
         return logits
 
-    def _forward_policy(self, ids: Tensor, *, cache, start_pos: int, return_hidden: bool):
+    def _forward_policy(self, ids: Tensor, *, cache, start_pos: int, return_hidden: bool,
+                        return_projection_inputs: bool = False):
         """정책 캐시를 한 토큰씩 처리하고 원래 forms의 hidden 목록을 복원한다."""
         batch, seq = ids.shape
         if batch != 1 or seq < 1:
             raise ValueError("정책 캐시는 batch=1과 1개 이상의 토큰이 필요하다")
         hidden_tokens = []
+        projection_tokens = []
         logit_tokens = []
         for index in range(seq):
             token_start = start_pos + index
@@ -75,16 +91,31 @@ class Transformer(nn.Module):
             positions = torch.tensor(rope_positions, device=x.device)
             cos, sin = rope_cos_sin(positions, self.cfg.head_dim, self.cfg.rope_theta, dtype=x.dtype)
             hidden = [x]
+            token_projection = [[] for _ in self.blocks] if return_projection_inputs else None
             for layer, block in enumerate(self.blocks):
-                x = block(x, cos, sin, cache=cache, layer=layer, start_pos=token_start)
+                block_kwargs = {
+                    "cache": cache, "layer": layer, "start_pos": token_start,
+                }
+                if token_projection is not None:
+                    block_kwargs["projection_inputs"] = token_projection[layer]
+                x = block(x, cos, sin, **block_kwargs)
                 hidden.append(x)
             x = self.final_norm(x)
             hidden.append(x)
             hidden_tokens.append(hidden)
+            if token_projection is not None:
+                projection_tokens.append(token_projection)
             logit_tokens.append(F.linear(x, self.lm_head_weight))
         hidden = [torch.cat([token_hidden[i] for token_hidden in hidden_tokens], dim=1)
                   for i in range(len(hidden_tokens[0]))]
         logits = torch.cat(logit_tokens, dim=1)
+        if return_projection_inputs:
+            projection_hidden = [
+                [torch.cat([token[layer][index] for token in projection_tokens], dim=1)
+                 for index in range(3)]
+                for layer in range(len(self.blocks))
+            ]
+            return logits, projection_hidden
         if return_hidden:
             return logits, hidden
         return logits
@@ -124,10 +155,14 @@ class _Block(nn.Module):
         self.mlp = SwiGLU(weights["mlp.gate_proj.weight"], weights["mlp.up_proj.weight"], weights["mlp.down_proj.weight"])
 
     def forward(self, x: Tensor, cos: Tensor, sin: Tensor, *, cache=None,
-                layer: int = 0, start_pos: int = 0) -> Tensor:
+                layer: int = 0, start_pos: int = 0,
+                projection_inputs: list[Tensor] | None = None) -> Tensor:
         batch, seq, _ = x.shape
         cfg = self.cfg
         h = self.input_norm(x)
+        if projection_inputs is not None:
+            # PDF 7쪽 §4.1: q/k/v 투영의 공통 입력이다.
+            projection_inputs.append(h)
         q = F.linear(h, self.q_weight).view(batch, seq, cfg.num_attention_heads, cfg.head_dim).transpose(1, 2)
         k = F.linear(h, self.k_weight).view(batch, seq, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
         v = F.linear(h, self.v_weight).view(batch, seq, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
@@ -173,13 +208,16 @@ class _Block(nn.Module):
             k = apply_rope(k, cos, sin)
             if cache is not None:
                 k_all, v_all = cache.append(layer, k, v)
-                if hasattr(cache, "k_pool") and hasattr(cache, "v_pool") and hasattr(cache, "block_table"):
-                    attn = attention_paged(q, cache.k_pool[layer], cache.v_pool[layer],
-                                           block_table=cache.block_table, q_start=start_pos)
-                else:
-                    attn = attention_cached(q, k_all, v_all, q_start=start_pos)
+                attn = attention_cached(q, k_all, v_all, q_start=start_pos)
             else:
                 attn = attention_naive(q, k, v, causal=True)
         attn = attn.transpose(1, 2).reshape(batch, seq, cfg.num_attention_heads * cfg.head_dim)
+        if projection_inputs is not None:
+            # output projection 입력이다. attention function 자체는 분석 대상이 아니다.
+            projection_inputs.append(attn)
         x = x + F.linear(attn, self.o_weight)
-        return x + self.mlp(self.post_norm(x))
+        ffn_input = self.post_norm(x)
+        if projection_inputs is not None:
+            # FFN expansion(first sub-layer) 입력이다. contraction 입력은 제외한다.
+            projection_inputs.append(ffn_input)
+        return x + self.mlp(ffn_input)

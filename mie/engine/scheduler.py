@@ -91,6 +91,8 @@ class ContinuousScheduler:
         kv: str = "contiguous",
         preempt_on_pressure: bool = False,
         on_preempt=None,
+        slot_tokens: int | None = None,
+        admission: str = "final",
     ):
         self.max_batch = _positive_int(max_batch, "max_batch")
         if max_total_tokens is not None:
@@ -98,8 +100,18 @@ class ContinuousScheduler:
         self.max_total_tokens = max_total_tokens
         if kv not in ("contiguous", "paged"):
             raise ValueError(f"kv는 contiguous 또는 paged여야 한다: {kv!r}")
+        if kv == "paged" and slot_tokens is not None:
+            raise ValueError("paged KV 캐시에는 slot_tokens를 사용할 수 없다")
+        if admission not in ("final", "current"):
+            raise ValueError(f"admission은 final 또는 current여야 한다: {admission!r}")
+        if admission == "current" and kv != "paged":
+            raise ValueError("admission='current'은 paged KV 캐시에서만 사용할 수 있다")
         self.kv = kv
+        self.admission = admission
         self.block_size = _positive_int(block_size, "block_size")
+        if slot_tokens is not None:
+            _positive_int(slot_tokens, "slot_tokens")
+        self.slot_tokens = slot_tokens
         if kv_budget is not None:
             _positive_number(kv_budget, "kv_budget")
         if kv_bytes_per_token is not None:
@@ -113,39 +125,108 @@ class ContinuousScheduler:
         self.waiting: list[Request] = []
         self.running: list[Request] = []
         self.preemptions = 0
+        self.recomputed_tokens = 0
+        self.blocked_by_budget = 0
+        self.blocked_by_batch = 0
         self._known_ids: set[int] = set()
 
-    @staticmethod
-    def _need_tokens(request: Request) -> int:
-        return len(request.prompt_ids) + request.output_len
+    def _validate_slot_request(self, request: Request) -> None:
+        if self.kv == "paged" and self.slot_tokens is not None:
+            raise ValueError("paged KV 캐시에는 slot_tokens를 사용할 수 없다")
+        if self.slot_tokens is None:
+            return
+        length = len(request.prompt_ids) + request.output_len
+        if length > self.slot_tokens:
+            raise ValueError(
+                f"요청 {request.id}의 최종 길이 {length}가 "
+                f"slot_tokens {self.slot_tokens}보다 크다"
+            )
+
+    def _need_tokens(self, request: Request) -> int:
+        self._validate_slot_request(request)
+        current_length = len(request.prompt_ids) + len(request.generated)
+        final_length = len(request.prompt_ids) + request.output_len
+        if self.kv == "paged":
+            length = current_length if self.admission == "current" else final_length
+            return ((length + self.block_size - 1) // self.block_size) * self.block_size
+        if self.slot_tokens is None:
+            return final_length
+        return self.slot_tokens
 
     def _need_bytes(self, request: Request) -> Real:
+        tokens = self._need_tokens(request)
         if self.kv_bytes_per_token is None:
             return 0
-        tokens = self._need_tokens(request)
         if self.kv == "paged":
             blocks = (tokens + self.block_size - 1) // self.block_size
             return blocks * self.block_size * self.kv_bytes_per_token
         return tokens * self.kv_bytes_per_token
 
-    def _reserved_tokens(self) -> int:
+    def _pressure_need_tokens(self, request: Request) -> int:
+        if self.admission != "current":
+            return self._need_tokens(request)
+        final_length = len(request.prompt_ids) + request.output_len
+        next_length = min(
+            len(request.prompt_ids) + len(request.generated) + 1,
+            final_length,
+        )
+        return ((next_length + self.block_size - 1) // self.block_size) * self.block_size
+
+    def _pressure_need_bytes(self, request: Request) -> Real:
+        tokens = self._pressure_need_tokens(request)
+        if self.kv_bytes_per_token is None:
+            return 0
+        if self.kv == "paged":
+            blocks = (tokens + self.block_size - 1) // self.block_size
+            return blocks * self.block_size * self.kv_bytes_per_token
+        return tokens * self.kv_bytes_per_token
+
+    def _fits_empty(self, request: Request, *, pressure: bool = False) -> bool:
+        running = self.running
+        self.running = []
+        try:
+            return self._fits(request, pressure=pressure)
+        finally:
+            self.running = running
+
+    def _reserved_tokens(self, *, pressure: bool = False) -> int:
+        if pressure:
+            return sum(self._pressure_need_tokens(request) for request in self.running)
         return sum(self._need_tokens(request) for request in self.running)
 
-    def _reserved_bytes(self) -> Real:
+    def _reserved_bytes(self, *, pressure: bool = False) -> Real:
+        if pressure:
+            return sum((self._pressure_need_bytes(request) for request in self.running), 0)
         return sum((self._need_bytes(request) for request in self.running), 0)
 
-    def _fits(self, request: Request) -> bool:
-        tokens = self._reserved_tokens() + self._need_tokens(request)
+    def _fits(self, request: Request, *, pressure: bool = False) -> bool:
+        if pressure:
+            tokens = self._reserved_tokens(pressure=True) + self._pressure_need_tokens(request)
+            request_bytes = self._pressure_need_bytes(request)
+            reserved_bytes = self._reserved_bytes(pressure=True)
+        else:
+            tokens = self._reserved_tokens() + self._need_tokens(request)
+            request_bytes = self._need_bytes(request)
+            reserved_bytes = self._reserved_bytes()
         if self.max_total_tokens is not None and tokens > self.max_total_tokens:
             return False
         if self.kv_budget is not None and self.kv_bytes_per_token is None \
                 and tokens > self.kv_budget:
             return False
         if self.kv_budget is not None and self.kv_bytes_per_token is not None:
-            used = self._reserved_bytes() + self._need_bytes(request)
-            if used > self.kv_budget:
+            if reserved_bytes + request_bytes > self.kv_budget:
                 return False
         return True
+
+    def _over_capacity(self) -> bool:
+        if self.max_total_tokens is not None \
+                and self._reserved_tokens(pressure=True) > self.max_total_tokens:
+            return True
+        if self.kv_budget is None:
+            return False
+        if self.kv_bytes_per_token is None:
+            return self._reserved_tokens(pressure=True) > self.kv_budget
+        return self._reserved_bytes(pressure=True) > self.kv_budget
 
     def submit(self, request: Request) -> None:
         if not isinstance(request, Request):
@@ -154,6 +235,7 @@ class ContinuousScheduler:
             raise ValueError(f"대기 상태 요청만 넣을 수 있다: {request.id} ({request.status})")
         if request.id in self._known_ids:
             raise ValueError(f"같은 id 요청이 이미 스케줄러에 있다: {request.id}")
+        self._validate_slot_request(request)
         self._known_ids.add(request.id)
         self.waiting.append(request)
 
@@ -183,55 +265,65 @@ class ContinuousScheduler:
             self._on_preempt(request)
         return request
 
-    def _admit(self, skip: frozenset[int] = frozenset(),
-               _preempted: list[Request] | None = None) -> int:
-        owns_preemptions = _preempted is None
-        if owns_preemptions:
-            _preempted = []
+    def _preempt_for_pressure(self) -> bool:
+        if not self.preempt_on_pressure or not self.running or not self._over_capacity():
+            return False
+        for request in self.running:
+            if not self._fits_empty(request, pressure=True):
+                raise ValueError(
+                    f"KV 예산이 부족해 요청을 끝낼 수 없다: "
+                    f"실행 요청 {request.id}의 다음 토큰을 담을 수 없다"
+                )
+        preempted = False
+        while self._over_capacity():
+            if self.preempt_latest() is None:
+                break
+            preempted = True
+        if self._over_capacity():
+            raise ValueError("KV 예산이 부족해 요청을 끝낼 수 없다")
+        return preempted
+
+    def _admit_current(self, skip: frozenset[int] = frozenset(),
+                       _preempted: list[Request] | None = None) -> int:
+        del _preempted
         self.waiting.sort(key=lambda item: (item.arrival, item.id))
         admitted = 0
         for request in list(self.waiting):
             if request.id in skip:
                 continue
-            if len(self.running) >= self.max_batch:
+            if not self._fits(request, pressure=self.preempt_on_pressure):
+                self.blocked_by_budget += 1
                 break
-            if not self._fits(request):
-                if self.preempt_on_pressure and self.running:
-                    running_before = list(self.running)
-                    waiting_before = list(self.waiting)
-                    statuses = {
-                        item.id: item.status for item in self.running + self.waiting
-                    }
-                    preemptions_before = self.preemptions
-                    preempted_count = len(_preempted)
-                    preempted = self._move_latest_to_waiting()
-                    if preempted is not None:
-                        _preempted.append(preempted)
-                        recursive = self._admit(
-                            skip | {preempted.id}, _preempted,
-                        )
-                        if recursive and request.status == RUNNING:
-                            admitted += recursive
-                            if owns_preemptions and self._on_preempt is not None:
-                                for item in _preempted:
-                                    self._on_preempt(item)
-                            return admitted
-                        # 재입장이 실패하면 콜백 전에 목록·상태· 참조 수를 복구한다.
-                        self.running[:] = running_before
-                        self.waiting[:] = waiting_before
-                        for item in self.running + self.waiting:
-                            item.status = statuses[item.id]
-                        self.preemptions = preemptions_before
-                        del _preempted[preempted_count:]
-                # 예산에 못 들어가는 요청 뒤에 있는 요청을 건너뛰지 않는다.
+            if len(self.running) >= self.max_batch:
+                self.blocked_by_batch += 1
                 break
             self.waiting.remove(request)
             request.status = RUNNING
             self.running.append(request)
             admitted += 1
-        if owns_preemptions and self._on_preempt is not None:
-            for item in _preempted:
-                self._on_preempt(item)
+        return admitted
+
+    def _admit(self, skip: frozenset[int] = frozenset(),
+               _preempted: list[Request] | None = None) -> int:
+        del _preempted
+        if self.admission == "current":
+            return self._admit_current(skip)
+        self.waiting.sort(key=lambda item: (item.arrival, item.id))
+        admitted = 0
+        for request in list(self.waiting):
+            if request.id in skip:
+                continue
+            if not self._fits(request):
+                self.blocked_by_budget += 1
+                # 예산에 못 들어가는 요청 뒤에 있는 요청을 건너뛰지 않는다.
+                break
+            if len(self.running) >= self.max_batch:
+                self.blocked_by_batch += 1
+                break
+            self.waiting.remove(request)
+            request.status = RUNNING
+            self.running.append(request)
+            admitted += 1
         return admitted
 
     def schedule(self, *, skip: frozenset[int] = frozenset()) -> list[Request]:
@@ -241,7 +333,9 @@ class ContinuousScheduler:
         다시 구체화하지 않게 하는 내부 용도다. 일반 호출은 인자 없이 쓴다.
         """
         self._prune_finished()
-        self._admit(frozenset(skip))
+        preempted = self._preempt_for_pressure()
+        if not preempted:
+            self._admit(frozenset(skip))
         return list(self.running)
 
     @property
@@ -265,9 +359,11 @@ class StaticScheduler(ContinuousScheduler):
         for request in list(self.waiting):
             if request.id in skip:
                 continue
-            if len(self.running) >= self.max_batch:
-                break
             if not self._fits(request):
+                self.blocked_by_budget += 1
+                break
+            if len(self.running) >= self.max_batch:
+                self.blocked_by_batch += 1
                 break
             self.waiting.remove(request)
             request.status = RUNNING

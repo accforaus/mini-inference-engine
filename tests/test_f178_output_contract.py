@@ -119,11 +119,16 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
         "ch14-tpot-overhead-smollm2-135m-cpu",
         "ch16-metrics-overhead-smollm2-135m-cpu",
         "ch16-saturation-sweep-smollm2-135m-cpu",
+        "ch16-kv-pressure-smollm2-135m-cpu",
     }
     for record_id in sorted(trial_ids):
         argv = shlex.split(records[record_id]["command"])
         assert "--trials" in argv, record_id
         assert int(argv[argv.index("--trials") + 1]) >= 5, record_id
+
+    assert "ch16-metrics-vs-log-smollm2-135m-cpu" not in trial_ids
+    vs_log_argv = shlex.split(records["ch16-metrics-vs-log-smollm2-135m-cpu"]["command"])
+    assert "--trials" not in vs_log_argv
 
     computed_ids = {
         "ch03-ridge-point-cpu",
@@ -134,6 +139,7 @@ def test_f178_trial_record_commands_cover_measured_targets_only():
         "ch07-plan-quant-qwen3-8b-24gib-model",
         "ch08-static-waste-model",
         "ch09-waste-contig-vs-paged-model",
+        "ch09-cow-blocks-cpu",
         "ch10-hit-rate-model",
         "ch11-expected-tokens-model",
         "ch12-amdahl-smollm2-135m-cpu",
@@ -376,7 +382,7 @@ def test_f178_env_redacts_actual_cpu_model(monkeypatch, capsys):
     assert json.loads(captured.out)["cpu"]["model"] == "x86_64 server CPU"
 
 
-def test_f178_ch11_gpu_record_emits_speedup_value(monkeypatch, capsys):
+def test_f212_ch11_gpu_record_emits_speedup_value(monkeypatch, capsys, tmp_path):
     import bench.run_ch11_spec as runner
     import mie.kv.contiguous as contiguous
     import mie.spec.spec_engine as spec_engine
@@ -410,7 +416,9 @@ def test_f178_ch11_gpu_record_emits_speedup_value(monkeypatch, capsys):
     assert argv[argv.index("--main") + 1] == "speedup"
     argv[argv.index("--device") + 1] = "cpu"
     argv[argv.index("--trials") + 1] = "1"
+    monkeypatch.setenv("EVIDENCE_TABLE_DIR", str(tmp_path))
 
     assert runner.main(argv[2:]) == 0
+    assert (tmp_path / argv[argv.index("--table-out") + 1]).is_file()
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert json.loads(lines[-1]) == {"value": 2.0}
