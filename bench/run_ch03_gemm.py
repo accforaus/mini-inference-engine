@@ -86,9 +86,20 @@ def gemm_callable(m: int, k: int, n: int, *, n_sets: int = 1):
         _check_int(name, value, 1)
     import numpy as np
 
-    a = [np.zeros((m, k), dtype=np.float32) for _ in range(n_sets)]
-    b = [np.zeros((k, n), dtype=np.float32) for _ in range(n_sets)]
-    c = [np.zeros((m, n), dtype=np.float32) for _ in range(n_sets)]
+    rng = np.random.default_rng(0)
+    # 측정 버퍼가 주 메모리에 머물도록 0이 아닌 난수와 fill로 모두 쓴다.
+    # c는 empty 후 fill(0)으로 모든 페이지를 한 번 쓴다.
+    a = [
+        rng.random((m, k), dtype=np.float32) + np.float32(0.5)
+        for _ in range(n_sets)
+    ]
+    b = [
+        rng.random((k, n), dtype=np.float32) + np.float32(0.5)
+        for _ in range(n_sets)
+    ]
+    c = [np.empty((m, n), dtype=np.float32) for _ in range(n_sets)]
+    for output in c:
+        output.fill(0)
     state = [0]
 
     def run():

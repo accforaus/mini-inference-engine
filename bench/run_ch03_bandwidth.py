@@ -15,16 +15,17 @@ TRAFFIC_FACTOR = 2                      # STREAM copy: 원본 읽기 + 대상 �
 
 
 def copy_callable(nbytes: int):
-    """한 번 부를 때마다 nbytes를 복사하는 호출 가능한 값을 돌려준다."""
+    """한 번 부를 때마다 nbytes를 torch CPU 텐서의 copy_로 복사하는 호출 가능한 값을 돌려준다."""
     if type(nbytes) is not int or nbytes < 1:
         raise ValueError(f"nbytes는 1 이상의 정수여야 한다: {nbytes!r}")
-    import numpy as np
+    import torch
 
-    src = np.empty(nbytes, dtype=np.uint8)
-    dst = np.empty_like(src)
+    # 측정 전에 src와 dst를 0이 아닌 서로 다른 값으로 전부 쓴다.
+    src = torch.full((nbytes,), 1, dtype=torch.uint8, device="cpu")
+    dst = torch.full((nbytes,), 2, dtype=torch.uint8, device="cpu")
 
     def run():
-        np.copyto(dst, src)
+        dst.copy_(src)
 
     return run
 
@@ -61,7 +62,8 @@ def warmup_table(*, warmup: int = 0, repeat: int = 30, nbytes: int = WARMUP_BYTE
                  threads: int = DEFAULT_THREADS) -> dict:
     """워밍업 효과 표(책 확장안 ch03-warmup-effect-cpu). 열은 iteration, ns다.
 
-    워밍업 호출을 표본에 섞지 않는다(warmup=0): 첫 반복의 느림이 그대로 드러난다.
+    워밍업 호출을 표본에 섞지 않는다(warmup=0): iteration 0은 버퍼를
+    준비한 뒤 처음으로 측정한 복사 호출이다. src·dst 준비는 측정 밖이다.
     행 수는 repeat과 같고 iteration은 0부터 센다.
     """
     with pinned_threads(threads):
